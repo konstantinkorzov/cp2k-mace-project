@@ -901,6 +901,18 @@ distinct isomers (consensus fingerprint, `NOVELTY_DELTA_ANG`) in
 still shows the lowest-energy sane one. `search.workers > 1` runs starts in a
 process pool from a picklable calculator spec (MACE or ASE test calculators).
 
+**Structure and diversity analysis (`mace_pipeline/analysis.py`).** The report
+adds a diagnostic table and per-structure info lines for any composition:
+bonds/coordination numbers, surface fraction (CN < 12 for metals, else CN <
+max CN), common-neighbor analysis with local labels ico/fcc/hcp/other (a
+label appears only when the actual topology matches: fcc 4,2,1; hcp 4,2,2;
+ico 5,5,*), centrosymmetry normalized by the mean bond length squared,
+2D/3D/connected shape, nearest-fingerprint distances to the chain and to the
+reference archive (`<=0.1 A` = same structure marked `*`), the number and
+energy range of distinct relaxed isomers, plus a stacked local-environment
+chart. These are descriptive diagnostics only, not search constraints or
+templates.
+
 **Validation.** `python3 mace_pipeline/validate.py --element <system>`
 checks the chain dataset (composition consistency, geometry sanity, per-size
 multiplicity/dims, distinct fingerprints), evaluates the fine-tuned model on

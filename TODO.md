@@ -116,16 +116,28 @@ Order from simple to complex:
      parallel many starts; test on n=2..13 and larger with MACE-MP-0 (CPU
      minutes-tens of minutes per start, GPU much faster).
 
-4. [ ] **Structure and diversity analysis in the report (diagnostic, not a
-   constraint).** Bond count / coordination numbers, local environments
-   (including ico/FCC/HCP labels only if the structure actually has them),
-   surface fraction, common-neighbor analysis, centrosymmetry; **novelty /
-   diversity metrics** (new fingerprints vs the chain and the reference
-   archive, nearest-fingerprint distances, E/n distributions, 2D/3D and
-   connectivity, chemical motifs for compounds), plots E/atom vs N and
-   relative isomer energies, estimate of transition sizes where relevant.
-   Extend `xyz_to_html.py` or a separate report; works for any composition
-   and any size (existing n=2..10 plus larger generated structures).
+4. [x] **Structure and diversity analysis in the report (diagnostic, not a
+   constraint).** DONE 2026-12-22: `mace_pipeline/analysis.py` + report
+   section + info lines: bonds/coordination, surface fraction (CN < 12 for
+   metals, else < max CN), CNA signatures and local labels ico/fcc/hcp/other
+   (verified on icosahedron/cuboctahedron/hcp 13-atom motifs), centrosymmetry
+   (normalized local inversion residual), 2D/3D PCA thickness, connected
+   components, nearest consensus-fingerprint distance to chain and cached
+   reference archive (<=0.1 A = same, marked *), distinct-isomer count/energy
+   range, stacked environment-fraction chart. run_mace computes it for every
+   found minimum and puts it in summary rows; xyz_to_html renders the table,
+   chart and info panel. Tests `test_mace_analysis.py` 19/19, added to
+   check_project; report smoke on n=2,3 passes. Labels appear only when the
+   actual local topology matches; no symmetry/template is imposed.
+   - Bond count / coordination numbers, local environments
+     (including ico/FCC/HCP labels only if the structure actually has them),
+     surface fraction, common-neighbor analysis, centrosymmetry; **novelty /
+     diversity metrics** (new fingerprints vs the chain and the reference
+     archive, nearest-fingerprint distances, E/n distributions, 2D/3D and
+     connectivity, chemical motifs for compounds), plots E/atom vs N and
+     relative isomer energies, estimate of transition sizes where relevant.
+     Extend `xyz_to_html.py` or a separate report; works for any composition
+     and any size (existing n=2..10 plus larger generated structures).
 
 5. [ ] **Model committee and active learning for small sizes
    (`mace_pipeline/committee.py`), generic.**

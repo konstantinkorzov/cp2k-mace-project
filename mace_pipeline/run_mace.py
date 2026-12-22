@@ -44,6 +44,7 @@ from dftnet.protocol import geometry_v301 as chain_geometry  # noqa: E402
 from dftnet.protocol import geometry_v8 as compact_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
 from chain_frames import read_blocks  # noqa: E402
+import analysis as analysis_mod     # noqa: E402
 import search as minima_search      # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
@@ -534,6 +535,7 @@ def build_summary(results: dict, chain_frames: list[dict],
             "converged": bool(r.get("converged", True)),
             "geometry_issues": list(r.get("geometry_issues") or []),
             "sane": bool(r.get("sane", True)),
+            "analysis": dict(r.get("analysis") or {}),
             "extrapolated": int(n) > data_max,
             "model": r.get("model") or "trained",
             "dft_best": dft_e,
@@ -800,6 +802,71 @@ def main():
     for n, r in sorted(results.items()):
         print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "
               f"minima {r.get('distinct', '?')}")
+
+    # Structure and diversity analysis for every found minimum (diagnostic
+    # only: coordination, surface, CNA local labels, centrosymmetry, nearest
+    # chain/reference fingerprint; no search constraint is applied here).
+    try:
+        comp = system_info["composition"]
+        ref_fps: dict[int, list] = {}
+        if len(comp) == 1 and sum(comp.values()) == 1:
+            symbol = next(iter(comp))
+            ref_path = os.path.join(cfg["output_dir"], "reference",
+                                    f"reference_{symbol}.json")
+            if os.path.exists(ref_path):
+                try:
+                    with open(ref_path, "r", encoding="utf-8") as f:
+                        ref_doc = json.load(f)
+                    for nstr, entries in ref_doc.items():
+                        n_ref = int(nstr)
+                        fps = []
+                        for v in entries:
+                            coords = v.get("coords") or []
+                            if len(coords) == n_ref:
+                                fps.append(analysis_mod.fingerprint_of(
+                                    coords, [symbol] * n_ref, 0, 0))
+                        if fps:
+                            ref_fps[n_ref] = fps
+                except Exception as e:  # noqa: BLE001
+                    print(f"  ! reference fingerprints unavailable: {e}")
+        chain_fps: dict[int, list] = {}
+        for fr in chain_frames:
+            n_fr = len(fr["geometry"])
+            sp = selection.species_for_frame(fr, element, n_fr, system_info)
+            try:
+                ch_fr = int(fr.get("charge")
+                            if fr.get("charge") is not None
+                            else system_info["charge"])
+            except (TypeError, ValueError):
+                ch_fr = int(system_info["charge"])
+            try:
+                mult_fr = (int(fr["multiplicity"])
+                           if fr.get("multiplicity") is not None else 0)
+            except (TypeError, ValueError):
+                mult_fr = 0
+            chain_fps.setdefault(n_fr, []).append(
+                analysis_mod.fingerprint_of(fr["geometry"], sp, ch_fr, mult_fr))
+        for n, r in sorted(results.items()):
+            geom = r.get("geometry") or []
+            if not geom:
+                continue
+            sp = r.get("species") or selection.species_for_size(system_info,
+                                                                 len(geom))
+            mult = size_multiplicity(int(n))
+            a = analysis_mod.analyze_structure(geom, sp)
+            fp = analysis_mod.fingerprint_of(geom, sp,
+                                             system_info["charge"], mult)
+            a["diversity"] = analysis_mod.novelty_metrics(
+                fp, chain_fps.get(int(n), []), ref_fps.get(int(n), []))
+            a["isomer_energy"] = analysis_mod.isomer_summary(
+                [x.get("energy") for x in (r.get("isomers") or [])])
+            r["analysis"] = a
+            print(f"  analysis n={n}: CN {a['coordination_mean']:.2f}, "
+                  f"surface {a['surface_fraction'] * 100:.0f}%, "
+                  f"env {a['environments']}, "
+                  f"CNA {a['cna_by_class']}")
+    except Exception as e:  # noqa: BLE001 - the report is still useful
+        print(f"  ! structure analysis skipped: {e}")
 
     # Final electronic structure: MACE has no gap/spin head; one CP2K single
     # point (consensus profile) on the relaxed geometry gives the correct

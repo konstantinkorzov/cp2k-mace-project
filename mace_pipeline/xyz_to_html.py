@@ -257,6 +257,118 @@ def _summary_block(summary, note=""):
     )
 
 
+def _svg_env_fractions(summary, width=430, height=150):
+    """Stacked bars of ico/fcc/hcp/other atom fractions by size (diagnostic)."""
+    rows = []
+    for s in summary:
+        a = s.get("analysis") or {}
+        env = a.get("environments") or {}
+        total = sum(int(env.get(k, 0)) for k in ("ico", "fcc", "hcp", "other"))
+        if total > 0 and a.get("n_atoms"):
+            rows.append((int(s.get("n")), env, total))
+    if not rows:
+        return ""
+    colors = {"ico": "#ffcc66", "fcc": "#66b3ff", "hcp": "#8fd18f",
+              "other": "#556677"}
+    pad_l, pad_t, pad_b = 52, 12, 24
+    span = width - pad_l - 12
+    bar_w = max(8.0, span / (len(rows) * 1.6))
+    xs = [pad_l + (i + 0.5) * span / len(rows) for i in range(len(rows))]
+    bars = []
+    for x, (n, env, total) in zip(xs, rows):
+        y = height - pad_b
+        for key in ("other", "hcp", "fcc", "ico"):
+            frac = int(env.get(key, 0)) / total
+            if frac <= 0:
+                continue
+            h = frac * (height - pad_t - pad_b)
+            y -= h
+            bars.append(f"<rect x='{x - bar_w / 2:.1f}' y='{y:.1f}' "
+                        f"width='{bar_w:.1f}' height='{h:.1f}' "
+                        f"fill='{colors[key]}'/>")
+        bars.append(f"<text x='{x:.1f}' y='{height - 6}' fill='#889' "
+                    f"font-size='10' text-anchor='middle'>{n}</text>")
+    axis = (f"<line x1='{pad_l}' y1='{pad_t}' x2='{pad_l}' "
+            f"y2='{height - pad_b}' stroke='#445'/>"
+            + "".join(
+                f"<text x='4' y='{height - pad_b - frac * (height - pad_t - pad_b) + 3:.1f}' "
+                f"fill='#889' font-size='10'>{label}</text>"
+                for frac, label in ((0.0, "0"), (0.5, "50%"), (1.0, "100%"))))
+    legend = "".join(
+        f"<span style='color:{colors[k]}; margin-right:8px'>&#9632; {k}</span>"
+        for k in ("ico", "fcc", "hcp", "other"))
+    return (f"<div><div class='cap'>Local environments, fraction of atoms "
+            f"(diagnostic labels) {legend}</div>"
+            f"<svg width='{width}' height='{height}' role='img'>"
+            f"{axis}{''.join(bars)}</svg></div>")
+
+
+def _analysis_block(summary, note=""):
+    """Structure/diversity table (diagnostic labels, not search constraints)."""
+    rows = []
+    for s in summary:
+        a = s.get("analysis") or {}
+        if a.get("n_atoms"):
+            rows.append((s, a))
+    if not rows:
+        return ""
+
+    def dist(v, same):
+        if v is None:
+            return "-"
+        return f"{float(v):.3f}" + ("*" if same else "")
+
+    head = ("<tr><th class='l'>n</th><th>bonds</th><th>CN mean</th>"
+            "<th>CN range</th><th>surface %</th>"
+            "<th>ico/fcc/hcp/other (atoms)</th>"
+            "<th>CNA fcc/hcp/ico/other (bonds)</th>"
+            "<th>CSP norm</th><th>nearest chain, Å</th>"
+            "<th>nearest ref, Å</th><th>isomers ΔE, eV</th>"
+            "<th>shape</th></tr>")
+    body = []
+    for s, a in rows:
+        env = a.get("environments") or {}
+        cna = a.get("cna_by_class") or {}
+        div = a.get("diversity") or {}
+        iso = a.get("isomer_energy") or {}
+        shape = "2D" if a.get("flat_2d") else "3D"
+        if not a.get("connected", True):
+            shape += " frag"
+        iso_txt = (f"{int(iso.get('count') or 0)} / "
+                   f"{_num(iso.get('energy_range'), 3)}"
+                   if iso.get("count") else "-")
+        body.append(
+            "<tr>"
+            f"<td class='l'>{s.get('n')}</td>"
+            f"<td>{int(a.get('bonds') or 0)}</td>"
+            f"<td>{_num(a.get('coordination_mean'), 2)}</td>"
+            f"<td>{int(a.get('coordination_min') or 0)}-{int(a.get('coordination_max') or 0)}</td>"
+            f"<td>{_num(100.0 * float(a.get('surface_fraction') or 0.0), 1)}</td>"
+            f"<td>{int(env.get('ico', 0))}/{int(env.get('fcc', 0))}/"
+            f"{int(env.get('hcp', 0))}/{int(env.get('other', 0))}</td>"
+            f"<td>{int(cna.get('fcc', 0))}/{int(cna.get('hcp', 0))}/"
+            f"{int(cna.get('ico', 0))}/{int(cna.get('other', 0))}</td>"
+            f"<td>{_num(a.get('centrosymmetry_norm'), 4)}</td>"
+            f"<td>{dist(div.get('nearest_chain_ang'), div.get('same_as_chain'))}</td>"
+            f"<td>{dist(div.get('nearest_reference_ang'), div.get('same_as_reference'))}</td>"
+            f"<td>{iso_txt}</td>"
+            f"<td>{shape}</td>"
+            "</tr>")
+    chart = _svg_env_fractions(summary)
+    return (
+        "<h3>Structure and diversity (diagnostic)</h3>"
+        "<div class='note'>Descriptive labels, not search constraints: "
+        "bonds at 1.25*(r<sub>i</sub>+r<sub>j</sub>); surface = CN &lt; 12 for "
+        "metals, else CN &lt; max CN; CNA signatures fcc=4,2,1, hcp=4,2,2, "
+        "ico=5,5,*; CSP normalized by mean bond length squared; nearest = "
+        "max pairwise-distance difference to consensus fingerprints "
+        "(&lt;=0.1 Å = same structure, marked *); isomers = count / energy "
+        "range of distinct relaxed isomers.</div>"
+        + f"<table>{head}{''.join(body)}</table>"
+        + (f"<div class='charts'>{chart}</div>" if chart else "")
+    )
+
+
 def generate_html(structures, output_path, summary=None, note=""):
     # DFT properties by size: the viewer shows one MACE minimum per size and
     # MACE has no electronic-structure head, so these come from the chain.
@@ -356,6 +468,52 @@ def generate_html(structures, output_path, summary=None, note=""):
             info_lines.append(
                 "<b style='color:#ff9966;'>CP2K final check failed:</b> "
                 f"{row['final_error']}")
+        a = row.get("analysis") or {}
+        if a.get("n_atoms"):
+            env = a.get("environments") or {}
+            cna = a.get("cna_by_class") or {}
+            div = a.get("diversity") or {}
+            iso = a.get("isomer_energy") or {}
+            info_lines.append(
+                f"<b>Coordination:</b> mean {float(a.get('coordination_mean') or 0):.2f} "
+                f"({int(a.get('coordination_min') or 0)}-{int(a.get('coordination_max') or 0)}), "
+                f"bonds {int(a.get('bonds') or 0)}")
+            info_lines.append(
+                f"<b>Surface fraction:</b> "
+                f"{100.0 * float(a.get('surface_fraction') or 0):.1f}% "
+                f"(CN &lt; {int(a.get('coord_bulk_reference') or 0)})")
+            info_lines.append(
+                "<b>Local environments (atoms):</b> "
+                + " ".join(f"{k} {int(env.get(k, 0))}"
+                           for k in ("ico", "fcc", "hcp", "other")))
+            info_lines.append(
+                "<b>Common-neighbor bonds:</b> "
+                + " ".join(f"{k} {int(cna.get(k, 0))}"
+                           for k in ("fcc", "hcp", "ico", "other")))
+            info_lines.append(
+                f"<b>Centrosymmetry (norm):</b> "
+                f"{float(a.get('centrosymmetry_norm') or 0):.4f} "
+                f"(CSP {float(a.get('centrosymmetry_ang2') or 0):.3f} Å²)")
+            shape = "2D" if a.get("flat_2d") else "3D"
+            info_lines.append(
+                f"<b>Shape:</b> {shape}, connected: "
+                f"{'yes' if a.get('connected', True) else 'no'}")
+            if div.get("nearest_chain_ang") is not None:
+                info_lines.append(
+                    f"<b>Nearest chain fingerprint:</b> "
+                    f"{float(div['nearest_chain_ang']):.3f} Å"
+                    + (" (same structure)" if div.get("same_as_chain")
+                       else " (novel)"))
+            if div.get("nearest_reference_ang") is not None:
+                info_lines.append(
+                    f"<b>Nearest reference fingerprint:</b> "
+                    f"{float(div['nearest_reference_ang']):.3f} Å"
+                    + (" (same structure)" if div.get("same_as_reference")
+                       else " (novel)"))
+            if iso.get("count"):
+                info_lines.append(
+                    f"<b>Distinct isomers:</b> {int(iso['count'])}, "
+                    f"ΔE range {_num(iso.get('energy_range'), 3)} eV")
 
         js_structures.append({
             "atoms": atoms_list,
@@ -364,7 +522,8 @@ def generate_html(structures, output_path, summary=None, note=""):
         })
 
     structures_json = json.dumps(js_structures)
-    summary_html = _summary_block(summary or [], note)
+    summary_html = (_summary_block(summary or [], note)
+                    + _analysis_block(summary or []))
 
     html = f"""<!DOCTYPE html>
 <html lang="ru">
