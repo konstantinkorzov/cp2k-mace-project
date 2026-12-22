@@ -68,7 +68,13 @@ def run_find_minimum(
         best_nsteps = None
         best_local_idx = None
         best_converged = False
+        best_health = None
+        # A sane minimum (one connected cluster, no unphysical short bonds)
+        # beats a lower-energy fragmented/collapsed state: MACE extrapolation
+        # otherwise reports separate atoms as the "best cluster".
+        sane_energy = None
         finals = []          # (energy, positions) of every relaxed start
+        sane_finals = []     # only the physically sane (connected) minima
 
         for local_i, global_i in enumerate(indices):
             atoms = all_atoms[global_i].copy()
@@ -94,7 +100,22 @@ def run_find_minimum(
             write(all_opt_path, atoms, append=True)
             finals.append((float(final_energy), atoms.get_positions()))
 
-            if best_energy is None or final_energy < best_energy:
+            species = atoms.get_chemical_symbols()
+            health = selection.cluster_health(atoms.get_positions(), species)
+            sane = bool(health["sane"])
+            if sane:
+                sane_finals.append((float(final_energy), atoms.get_positions()))
+            # Pick the lowest-energy sane structure; if every start fell into
+            # a broken geometry, keep the lowest overall (flagged in results).
+            take = False
+            if sane:
+                if sane_energy is None or final_energy < sane_energy:
+                    sane_energy = final_energy
+                    take = True
+            elif sane_energy is None and (best_energy is None
+                                          or final_energy < best_energy):
+                take = True
+            if take:
                 best_energy = final_energy
                 best_atoms = atoms.copy()
                 best_atoms.calc = calc
@@ -102,15 +123,24 @@ def run_find_minimum(
                 best_local_idx = local_i
                 best_nsteps = opt.nsteps
                 best_converged = converged
+                best_health = health
 
         # How many DIFFERENT minima were found: different starts often fall
         # into the same basin, so "10 structures" in the report can be one
-        # minimum.
-        distinct = selection.distinct_minima(finals)
+        # minimum. Fragmented/collapsed starts are not cluster minima, so they
+        # are counted only when no sane minimum was found at all.
+        distinct = selection.distinct_minima(sane_finals or finals)
         second_gap = (distinct[1][0] - distinct[0][0]) if len(distinct) > 1 else None
 
-        # Save the best structure for this n_atoms
+        # Save the best structure for this n_atoms. Force the calculator to
+        # evaluate THIS geometry before writing: ASE's extxyz writer copies
+        # calc.results as they are, and the shared calculator still holds the
+        # results of the last start - the stored energy/forces then belonged
+        # to another structure.
         out_n = f"{base}_n{n_atoms}{ext}"
+        best_atoms.calc = calc
+        best_energy = float(best_atoms.get_potential_energy())
+        best_forces = best_atoms.get_forces()
         write(out_n, best_atoms)
 
         # Rename the BFGS log of the best structure for this n_atoms
@@ -133,7 +163,7 @@ def run_find_minimum(
         results[n_atoms] = {
             "energy": best_energy,
             "distance": d,
-            "fmax": float(np.linalg.norm(best_atoms.get_forces(), axis=1).max()),
+            "fmax": float(np.linalg.norm(best_forces, axis=1).max()),
             "nsteps": best_nsteps,
             "best_global_index": best_idx,
             "best_local_index": best_local_idx,
@@ -145,6 +175,12 @@ def run_find_minimum(
             "second_gap_ev": second_gap,
             # False: BFGS hit the step limit - the "minimum" is not relaxed
             "converged": best_converged,
+            # fragmentation / short-contact flags of the selected structure
+            "geometry_issues": ([name for name, bad in
+                                 (("fragmented", (best_health or {}).get("fragmented")),
+                                  ("atoms too close", (best_health or {}).get("too_close")))
+                                 if bad]),
+            "sane": bool((best_health or {}).get("sane", True)),
         }
 
         print(f"\n  BEST OF THE STARTS for n={n_atoms}"

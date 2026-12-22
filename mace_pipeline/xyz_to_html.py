@@ -180,7 +180,9 @@ def _summary_block(summary, note=""):
     head = ("<tr><th class='l'>n</th><th>E, eV</th><th>E/n, eV</th>"
             "<th>d<sub>min</sub>, Å</th><th>f<sub>max</sub></th>"
             "<th>starts</th><th>minima</th><th>ΔE₂, meV</th>"
-            "<th>Δ²E, meV</th><th>DFT E/n</th><th>MACE−DFT, meV/atom</th>"
+            "<th>Δ²E, meV</th><th>DFT E/n</th>"
+            "<th>MACE−DFT, meV/atom</th>"
+            "<th>gap<sub>DFT</sub>, eV</th><th>μ<sub>DFT</sub>, μB</th>"
             "<th class='l'></th></tr>")
     rows = []
     for s in summary:
@@ -195,7 +197,11 @@ def _summary_block(summary, note=""):
             flags.append("<span class='flag-x'>extrapolation</span>")
         if s.get("converged") is False:
             flags.append("<span class='flag-x'>BFGS not converged</span>")
+        for issue in (s.get("geometry_issues") or []):
+            flags.append(f"<span class='flag-x'>{issue}</span>")
         flag = " ".join(flags)
+        dft_gap = s.get("dft_best_gap")
+        dft_mag = s.get("dft_best_mag")
         rows.append(
             "<tr>"
             f"<td class='l'>{s.get('n')}</td>"
@@ -209,18 +215,32 @@ def _summary_block(summary, note=""):
             f"<td>{_num(d2 * 1000.0 if d2 is not None else None, 1)}</td>"
             f"<td>{_num(dft, 4)}</td>"
             f"<td>{_num(delta, 1)}</td>"
+            f"<td>{_num(dft_gap, 3)}</td>"
+            f"<td>{_num(dft_mag, 3)}</td>"
             f"<td class='l'>{flag}</td>"
             "</tr>")
     charts = _svg_energy_curve(summary) + _svg_delta2(summary)
     return (
         "<h3>Minima by size</h3>"
         + (f"<div class='note'>{note}</div>" if note else "")
+        + "<div class='note'>DFT columns: the best chain frame of that size "
+          "(the same energy scale as E). MACE predicts only energy and "
+          "forces, so the HOMO-LUMO gap and the magnetic moment come from "
+          "that DFT frame.</div>"
         + f"<table>{head}{''.join(rows)}</table>"
         + (f"<div class='charts'>{charts}</div>" if charts else "")
     )
 
 
 def generate_html(structures, output_path, summary=None, note=""):
+    # DFT properties by size: the viewer shows one MACE minimum per size and
+    # MACE has no electronic-structure head, so these come from the chain.
+    summary_by_n = {}
+    for row in (summary or []):
+        try:
+            summary_by_n[int(row.get("n"))] = row
+        except (TypeError, ValueError):
+            continue
     # Prepare data for JS
     js_structures = []
     for s in structures:
@@ -253,13 +273,39 @@ def generate_html(structures, output_path, summary=None, note=""):
         if s["gap"] is not None:
             info_lines.append(f"<b>HOMO-LUMO gap:</b> {s['gap']:.4f} eV")
         else:
-            info_lines.append(f"<b>HOMO-LUMO gap:</b> <span style='color:#888;'>n/a</span>")
+            row = summary_by_n.get(s["n_atoms"], {})
+            dft_gap = row.get("dft_best_gap")
+            if dft_gap is not None:
+                spin = ""
+                ga = row.get("dft_best_gap_alpha")
+                gb = row.get("dft_best_gap_beta")
+                if ga is not None and gb is not None and abs(ga - gb) > 1e-3:
+                    spin = f" (α {ga:.3f}, β {gb:.3f})"
+                info_lines.append(
+                    f"<b>HOMO-LUMO gap (DFT, best frame of this size):</b> "
+                    f"{dft_gap:.4f} eV{spin}")
+            else:
+                info_lines.append(
+                    "<b>HOMO-LUMO gap:</b> <span style='color:#888;'>n/a</span>")
 
         if s["mag"] is not None:
             info_lines.append(f"<b>Magnetic moment:</b> {s['mag']:.4f} μB")
         else:
-            info_lines.append(f"<b>Magnetic moment:</b> <span style='color:#888;'>n/a</span>")
-            
+            row = summary_by_n.get(s["n_atoms"], {})
+            dft_mag = row.get("dft_best_mag")
+            if dft_mag is not None:
+                info_lines.append(
+                    f"<b>Magnetic moment (DFT, best frame of this size):</b> "
+                    f"{dft_mag:.4f} μB")
+            else:
+                info_lines.append(
+                    "<b>Magnetic moment:</b> <span style='color:#888;'>n/a</span>")
+
+        row = summary_by_n.get(s["n_atoms"], {})
+        for issue in (row.get("geometry_issues") or []):
+            info_lines.append(
+                f"<b style='color:#ff9966;'>Geometry warning:</b> {issue}")
+
         js_structures.append({
             "atoms": atoms_list,
             "formula": formula,
@@ -335,11 +381,18 @@ def generate_html(structures, output_path, summary=None, note=""):
         canvas {{ display: block; }}
 
         /* Info panel */
+        # Info panel: readable and selectable text, not a pass-through overlay.
+        # pointer-events: auto lets the reader highlight values with the mouse
+        # (with pass-through events every click reached the canvas and text
+        # selection was impossible).
         #panel {{
-            position: absolute; top: 20px; right: 20px; width: 300px;
+            position: absolute; top: 20px; right: 20px; width: 320px;
+            max-height: calc(100% - 40px); overflow: auto;
             color: #ddd; font-size: 13px; background: rgba(0,0,0,0.7);
             padding: 15px; border-radius: 8px; line-height: 1.7;
-            pointer-events: none; border: 1px solid #445566;
+            pointer-events: auto; user-select: text;
+            -webkit-user-select: text; cursor: text;
+            border: 1px solid #445566;
         }}
         #panel h3 {{ margin: 0 0 10px 0; color: #fff; font-size: 16px; border-bottom: 1px solid #555; padding-bottom: 6px; }}
         #panel .hint {{ color: #9ab; font-size: 12px; margin-top: 15px; border-top: 1px solid #333; padding-top: 10px; }}

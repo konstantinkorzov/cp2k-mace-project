@@ -13,10 +13,10 @@
   "eval_interval": 5,
   "energy_weight": 1.0,
   "forces_weight": 10.0,
-  "_search": "n_atoms: auto = sizes from the chain + extra_sizes above (where the model extrapolates); a number or a list is allowed. count - starts per size: first geometries from the chain (chain_starts), the rest are random. chain_starts=false - random starts only.",
+  "_search": "n_atoms: auto = sizes from the chain + extra_sizes above (extra_sizes=0 by default: MACE outside the trained sizes dissociates clusters into separate atoms, so extrapolated minima are not physical); keep extra_sizes>0 only to inspect the extrapolation band. A number or a list is allowed. count - starts per size: first geometries from the chain (chain_starts), the rest are random. chain_starts=false - random starts only.",
   "search": {
     "n_atoms": "auto",
-    "extra_sizes": 3,
+    "extra_sizes": 0,
     "max_n": 12,
     "count": 20,
     "chain_starts": true,

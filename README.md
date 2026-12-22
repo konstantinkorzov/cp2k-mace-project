@@ -866,14 +866,22 @@ MIT) so the 3D scene works without the internet.
 
 **Dataset, search and the report.** Training keeps each size's own ground
 state (`multiplicity: "per_size"`). The search covers the chain's sizes plus
-`search.extra_sizes` above them (default 3), marked **extrapolation**. Starts
-are the chain's own clusters plus bonded random ones (the chain's generator —
-uniform points fall apart and BFGS stops at step 0 with separated atoms).
-`search.count` is starts per size. The page shows one best structure per size
-and a table: E, E/n, d_min, fmax, starts, distinct minima, gap to the next
-isomer, Δ²E (peaks = magic numbers), the best DFT frame of the same size and
-MACE−DFT per atom. A "minimum" is the best of the starts, not a proof of the
-global one; a row where BFGS hit the step limit is marked.
+`search.extra_sizes` above them (default 0: no extrapolation). MACE outside
+the trained sizes dissociates a cluster into separate atoms, a lower-energy
+unphysical state; `extra_sizes > 0` is for inspecting that band and is marked
+**extrapolation**. A relaxed geometry is also checked with the chain's bond
+range (0.85..2.0 of the covalent-radii sum): a fragmented or collapsed
+structure ("atoms too close") is flagged, and a sane minimum is preferred to
+a lower-energy broken one. Starts are the chain's own clusters plus bonded
+random ones (the chain's generator — uniform points fall apart and BFGS stops
+at step 0 with separated atoms). `search.count` is starts per size. The page
+shows one best structure per size and a table: E, E/n, d_min, fmax, starts,
+distinct minima, gap to the next isomer, Δ²E (peaks = magic numbers), the best
+DFT frame of the same size, MACE−DFT per atom, and the DFT HOMO-LUMO gap and
+magnetic moment of that frame (MACE predicts only energy and forces; the same
+values are shown in the structure info panel, labelled as DFT). A "minimum"
+is the best of the starts, not a proof of the global one; a row where BFGS hit
+the step limit is marked.
 
 **By default it works without the internet.** The image contains the pretrained
 **MACE-MP-0 (small)** (`/opt/mace-models/mace-mp-0-small.model`, 32.6 MB);

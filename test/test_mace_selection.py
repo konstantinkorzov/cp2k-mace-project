@@ -81,6 +81,26 @@ def test_sizes():
           selection.search_sizes(frames, {"n_atoms": [3, 5]}, log=quiet) == [3, 5])
     check("an explicit number is honoured",
           selection.search_sizes(frames, {"n_atoms": 4}, log=quiet) == [4])
+    default = selection.search_sizes(frames, {"n_atoms": "auto"}, log=quiet)
+    check("no extra sizes by default: dataset only, no extrapolation",
+          default == [2, 3, 4, 5], default)
+
+
+def test_health():
+    """A minimum must be one cluster, not separate atoms or a collapse."""
+    print("--- 2b. geometry sanity")
+    chain = [[0.0, 0.0, 0.0], [2.4, 0.0, 0.0], [4.8, 0.0, 0.0]]
+    ok = selection.cluster_health(chain, ["Cu"] * 3)
+    check("a bonded chain is sane", ok["sane"] and not ok["fragmented"]
+          and not ok["too_close"], ok)
+    apart = [[0.0, 0.0, 0.0], [2.4, 0.0, 0.0], [10.0, 0.0, 0.0]]
+    frag = selection.cluster_health(apart, ["Cu"] * 3)
+    check("separate atoms are flagged as fragmented",
+          frag["fragmented"] and not frag["sane"], frag)
+    close = [[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [2.4, 0.0, 0.0]]
+    short = selection.cluster_health(close, ["Cu"] * 3)
+    check("an unphysical short bond is flagged",
+          short["too_close"] and not short["sane"], short)
 
 
 def test_fingerprint():
@@ -126,11 +146,15 @@ def test_page():
             {"n": 2, "energy": -10.5, "energy_per_atom": -5.25, "fmax": 0.01,
              "min_dist": 2.4, "starts": 4, "distinct": 1, "second_gap_ev": None,
              "delta2_ev": None, "extrapolated": False,
-             "dft_best_per_atom": -5.0},
+             "dft_best_per_atom": -5.0, "dft_best_gap": 1.25,
+             "dft_best_gap_alpha": 1.25, "dft_best_gap_beta": 1.25,
+             "dft_best_mag": 0.0, "geometry_issues": []},
             {"n": 3, "energy": -15.0, "energy_per_atom": -5.0, "fmax": 0.02,
              "min_dist": 2.3, "starts": 20, "distinct": 3,
              "second_gap_ev": 0.012, "delta2_ev": 0.002, "extrapolated": True,
-             "converged": False, "dft_best_per_atom": None},
+             "converged": False, "dft_best_per_atom": None,
+             "dft_best_gap": 0.31, "dft_best_mag": 1.0,
+             "geometry_issues": ["fragmented"]},
         ]
         html = xyz_to_html.structure_to_html(
             xyz, os.path.join(tmp, "p.html"), summary=summary, note="test note")
@@ -145,12 +169,24 @@ def test_page():
               text.count('"formula"') == 2, text.count('"formula"'))
         check("E/n and d2E curves are drawn", text.count("<svg") >= 2,
               text.count("<svg"))
+        check("DFT gap and magnetic moment are shown",
+              "gap<sub>DFT</sub>" in text and "μ<sub>DFT</sub>" in text
+              and "HOMO-LUMO gap (DFT" in text
+              and "Magnetic moment (DFT" in text)
+        check("the DFT gap value reaches the info panel",
+              "1.2500 eV" in text and "0.3100 eV" in text,
+              "DFT gap missing")
+        check("the geometry warning is shown", "fragmented" in text)
+        check("the info panel is selectable (panel events are enabled)",
+              "pointer-events: auto; user-select: text" in text
+              and "cursor: text" in text)
 
 
 def main():
     """Run the checks; the exit code is the verdict."""
     test_select()
     test_sizes()
+    test_health()
     test_fingerprint()
     test_distinct()
     test_page()

@@ -76,6 +76,12 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             # binding per atom is peer-verified; the E_iso map lives in block 1
             "binding_per_atom": dft.get("e_binding_per_atom_ev"),
             "e_iso_map": dft.get("e_isolated_atom"),
+            # electronic structure of the DFT frame: MACE itself predicts only
+            # energy/forces, so the report shows these chain values by size
+            "gap": dft.get("homo_lumo_gap_ev"),
+            "gap_alpha_ev": dft.get("gap_alpha_ev"),
+            "gap_beta_ev": dft.get("gap_beta_ev"),
+            "mag": dft.get("magnetic_moment"),
             # the chain's own bond scale: random starts for sizes the chain does
             # not have must grow with the same diameter, not with a guess
             "diameter": header.get("atom_diameter"),
@@ -393,7 +399,7 @@ def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
 
 
 def build_summary(results: dict, chain_frames: list[dict],
-                  data_max: int) -> list[dict]:
+                  data_max: int, target_mode: str = "formation") -> list[dict]:
     """Per-size rows for the page: MACE minimum, DFT best, stability.
 
     E/n is the size-normalised energy (its limit is the cohesive energy) and
@@ -401,17 +407,37 @@ def build_summary(results: dict, chain_frames: list[dict],
     are the "magic numbers" - sizes that are extra stable relative to their
     neighbours. Both are computed from the MACE minima; the DFT column is the
     best frame of that size in this chain, so the model's error is visible.
+
+    The DFT column must be on the SAME energy scale as the MACE minimum: for
+    the formation target it is the formation energy (E - sum n_i E_i), not
+    the absolute CP2K total energy (-1300 eV/atom), otherwise MACE-DFT is a
+    meaningless million meV. The same best frame supplies the electronic
+    structure (HOMO-LUMO gap, magnetic moment), which MACE does not predict.
     """
-    dft_best: dict[int, float] = {}
+    def frame_metric(fr: dict) -> float | None:
+        if target_mode == "formation":
+            if fr.get("e_form_total_ev") is None:
+                return None
+            return float(fr["e_form_total_ev"])
+        if fr.get("energy") is None:
+            return None
+        return float(fr["energy"])
+
+    dft_best: dict[int, dict] = {}
     for fr in chain_frames:
         n = len(fr["geometry"])
-        energy = float(fr["energy"])
-        if n not in dft_best or energy < dft_best[n]:
-            dft_best[n] = energy
+        energy = frame_metric(fr)
+        if energy is None:
+            continue
+        if n not in dft_best or energy < dft_best[n]["energy"]:
+            dft_best[n] = {"energy": energy, "frame": fr}
     rows = []
     for n in sorted(results):
         r = results[n]
         energy = float(r["energy"])
+        ref = dft_best.get(int(n)) or {}
+        fr = ref.get("frame") or {}
+        dft_e = ref.get("energy")
         rows.append({
             "n": int(n),
             "energy": energy,
@@ -422,10 +448,16 @@ def build_summary(results: dict, chain_frames: list[dict],
             "distinct": int(r.get("distinct") or 0),
             "second_gap_ev": r.get("second_gap_ev"),
             "converged": bool(r.get("converged", True)),
+            "geometry_issues": list(r.get("geometry_issues") or []),
+            "sane": bool(r.get("sane", True)),
             "extrapolated": int(n) > data_max,
-            "dft_best": dft_best.get(int(n)),
-            "dft_best_per_atom": (dft_best[int(n)] / n) if int(n) in dft_best
-            else None,
+            "dft_best": dft_e,
+            "dft_best_per_atom": (dft_e / n) if dft_e is not None else None,
+            "dft_best_seq": fr.get("seq"),
+            "dft_best_gap": fr.get("gap"),
+            "dft_best_gap_alpha": fr.get("gap_alpha_ev"),
+            "dft_best_gap_beta": fr.get("gap_beta_ev"),
+            "dft_best_mag": fr.get("mag"),
         })
     by_n = {row["n"]: row for row in rows}
     for row in rows:
@@ -573,7 +605,7 @@ def main():
     # old output and said nothing. The summary table adds E/n, the gap to the
     # next isomer and the comparison with the chain's own DFT frames.
     data_max = max((len(fr["geometry"]) for fr in chain_frames), default=0)
-    summary = build_summary(results, chain_frames, data_max)
+    summary = build_summary(results, chain_frames, data_max, target_mode)
     minima_xyz = merge_minima(best_xyz, sorted(results))
     html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))
     if minima_xyz:
