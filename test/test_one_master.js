@@ -39,6 +39,11 @@ function finish() {
     process.exit();
 }
 
+// A master may already be live on this box (a real node). masterRunning()
+// names THE live master, so the expected pid is that one when it exists;
+// the fake child still has to be adopted (checked below) and the refusal
+// must still be the "already running" one.
+const before = procs.masterRunning();
 const child = spawn('python3', ['-c', 'import time; time.sleep(120)',
     'src/master/main.py', '--port', '8099',
     '--results-dir', 'results-guard-test'], { detached: true, stdio: 'ignore' });
@@ -70,9 +75,11 @@ const started = Date.now();
     }
     check('a master started outside the panel is seen', true);
     const running = procs.masterRunning();
+    const expectedPid = before ? before.pid : child.pid;
     check('masterRunning() names the live master',
-        Boolean(running) && running.pid === child.pid,
-        JSON.stringify(running && running.port));
+        Boolean(running) && running.pid === expectedPid,
+        JSON.stringify(running && running.port)
+            + ' expected pid ' + expectedPid);
 
     procs.startMaster({}).then(
         () => {
