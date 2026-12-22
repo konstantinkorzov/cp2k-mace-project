@@ -82,12 +82,30 @@ def _cpu_count() -> int:
         return os.cpu_count() or 1
 
 
+def cp2k_threads(cfg: dict) -> int:
+    """OMP threads per rank: explicit, or all available cores / ranks."""
+    ranks = int(_num(cfg, "mpi_ranks") or 0)
+    if ranks <= 0:
+        ranks = 1
+    threads = int(_num(cfg, "omp_threads") or 0)
+    if threads <= 0:
+        threads = max(1, _cpu_count() // max(1, ranks))
+    return max(1, threads)
+
+
 def cp2k_argv(cfg: dict) -> list:
     """
-    CP2K launch command taking mpi_ranks into account.
+    CP2K launch command taking mpi_ranks and the launcher into account.
 
     cp2k.psmp is an MPI binary: 1 rank x N threads scales poorly on FFT,
     but mpirun in the container sometimes does not exit after CP2K, so 1 by default.
+
+    launcher (worker.json -> cp2k.launcher):
+      auto / empty - direct cp2k, or mpirun -np N when mpi_ranks > 1;
+      srun         - srun -n N --cpus-per-task T cp2k (SLURM allocation);
+      mpirun / mpiexec - mpirun -np N cp2k;
+      aprun / jsrun - aprun -n N -d T / jsrun -n N -c T cp2k.
+    A command that already names a launcher is used as is (never doubled).
     """
     cmd = str(cfg.get("cp2k_cmd") or "cp2k").split()
     if not cmd:
@@ -98,6 +116,21 @@ def cp2k_argv(cfg: dict) -> list:
     exe = os.path.basename(cmd[0])
     # On a cluster the launch goes through SLURM/an MPI launcher: no prefix needed.
     launchers = ("mpirun", "mpiexec", "srun", "aprun", "jsrun")
+    launcher = str(cfg.get("launcher") or "").strip().lower()
+    if launcher in ("", "auto", "none"):
+        launcher = ""
+    if launcher not in ("", "mpirun", "mpiexec", "srun", "aprun", "jsrun"):
+        raise ValueError(f"launcher: unsupported value {launcher!r}")
+    if launcher and not exe.startswith(launchers):
+        threads = cp2k_threads(cfg)
+        if launcher == "srun":
+            return ["srun", "-n", str(ranks),
+                    "--cpus-per-task", str(threads)] + cmd
+        if launcher in ("mpirun", "mpiexec"):
+            return [launcher, "-np", str(ranks)] + cmd
+        if launcher == "aprun":
+            return ["aprun", "-n", str(ranks), "-d", str(threads)] + cmd
+        return ["jsrun", "-n", str(ranks), "-c", str(threads)] + cmd
     if ranks > 1 and not exe.startswith(launchers):
         cmd = ["mpirun", "-np", str(ranks)] + cmd
     return cmd
@@ -105,13 +138,7 @@ def cp2k_argv(cfg: dict) -> list:
 
 def cp2k_env(cfg: dict) -> dict:
     env = os.environ.copy()
-    ranks = int(_num(cfg, "mpi_ranks") or 0)
-    if ranks <= 0:
-        ranks = 1
-    threads = int(_num(cfg, "omp_threads") or 0)
-    if threads <= 0:
-        threads = max(1, _cpu_count() // max(1, ranks))
-    env["OMP_NUM_THREADS"] = str(threads)
+    env["OMP_NUM_THREADS"] = str(cp2k_threads(cfg))
     return env
 
 

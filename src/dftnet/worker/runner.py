@@ -179,7 +179,8 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     # compute on THIS node. They are not part of consensus (protocol v8), so they
     # come from the worker's own worker.json even if the master sent a profile:
     # env beats the file.
-    for key, env_name in (("mpi_ranks", "WORKER_MPI_RANKS"),
+    for key, env_name in (("launcher", "WORKER_LAUNCHER"),
+                          ("mpi_ranks", "WORKER_MPI_RANKS"),
                           ("omp_threads", "WORKER_OMP_THREADS"),
                           ("print_level", "WORKER_PRINT_LEVEL"),
                           # stopping rules of a slow run (TODO section 8)
@@ -196,6 +197,12 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
         try:
             if key == "print_level":
                 cfg[key] = str(value)
+            elif key == "launcher":
+                text = str(value).strip().lower()
+                if text not in ("", "auto", "none", "mpirun", "mpiexec",
+                                "srun", "aprun", "jsrun"):
+                    raise ValueError(value)
+                cfg[key] = text
             else:
                 number = int(value)
                 if key in ("cp2k_timeout_sec", "max_scf",

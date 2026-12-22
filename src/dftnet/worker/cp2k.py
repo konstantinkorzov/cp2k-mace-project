@@ -75,6 +75,7 @@ from .cp2k_run import (  # noqa: F401 - re-exported for workers and tests
     cp2k_build_allowed,
     cp2k_build_identified,
     cp2k_env,
+    cp2k_threads,
     cp2k_version,
     run_cp2k_with_live_log,
 )

@@ -201,7 +201,7 @@ needed.
 | Tab | What it does |
 |---|---|
 | **Master** | Start/stop; `Element` (Cu by default); `Port` — empty means auto (a free port from 8000), or explicit; **one master at a time** — while it runs, Element, Port and Settings are locked (the API refuses too); **asks for a reward address (`dft1...`) on start** and passes it as `--reward-address`, no wallet and no password; queue, chain height, peers (add/remove), block verification strip (share of the chain this node has checked with CP2K), **Competing branches** card (candidate branch, live `verifying` progress, `checked k / total`, rollback copy), node keys (trust/rekey), "Settings" (`src/config.json`, hardware presets: desktop / GPU / cluster); logs. |
-| **Worker** | Start/stop; the name is a process and node identity label; **asks for a reward address on start** (`--reward-address`); the master list with a **paperclip** (the pinned master is asked first; default pin on `127.0.0.1`); "verbose CP2K log" checkbox (this run only); live SCF/CP2K log; the card shows the reward address and **the element/size of the current template** from `logs/workers/status/<pid>.json` (the worker has no port); master-key pins; "Settings" (`src/worker.json`). |
+| **Worker** | Start/stop; the name is a process and node identity label; **asks for a reward address on start** (`--reward-address`); the master list with a **paperclip** (the pinned master is asked first; default pin on `127.0.0.1`); "verbose CP2K log" checkbox (this run only); live SCF/CP2K log; the card shows the reward address and **the element/size of the current template** from `logs/workers/status/<pid>.json` (the worker has no port); master-key pins; "Settings" (`src/worker.json`: hardware presets with auto-detection, CPU threads (OMP), MPI ranks, launcher and restart dump). |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log; "Open structures" serves the HTML report from the configured output directory. |
 | **Wallet** | A separate entity for holding and spending coins; **the master and the worker do not use it**. **The panel creates nothing by itself:** the list is empty by default; a wallet appears via "Create" (name + password of at least 12 characters). **The password may be shared by several wallets.** "System (element)" selects a separate chain (Cu and Fe have their own coins, UTXO and height). Click a tx for details; send to **all known masters**; "+ address"; **Import** from a BIP39 recovery phrase (12/15/18/21/24 words); **Recovery phrase** shows the 24-word backup of an opened wallet (needs its password). **The wallet does not need the master on its own host:** it asks every master it knows (`peers` from `src/config.json`, the panel's address book, and `/peers` + `/get_masters` from reachable masters), merges mempools (`results/.wallet/mempool.json`, bodies fetched by id via `/tx/by-id`) and keeps the chain fresh in `results/.wallet/chain/<system>` (local blocks hardlinked, tail fetched from a reachable master). |
 
@@ -384,8 +384,9 @@ python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
 | `WORKER_RESULTS_DIR` | `results_dir` from `worker.json` | results root (its wallet/outbox/status) |
 
 Execution settings come from `src/worker.json` (env wins: `CP2K_CMD`,
-`WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`,
-`WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`, `WORKER_TEMPLATE_DEADLINE`). The
+`WORKER_LAUNCHER`, `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`,
+`WORKER_RESTART_EACH_SCF`, `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`,
+`WORKER_TEMPLATE_DEADLINE`). The
 worker **does not listen on a port**; it is a client. It registers with a
 one-time nonce proof (node key, or the wallet key in wallet mode), gets a
 session, sends `GET /heartbeat` every 30 s and asks for templates from any
@@ -463,20 +464,29 @@ node restart or an old template block never turns an established worker into a
 Hardware presets in the panel (Master → Settings) fill `cluster.limits` and
 `cluster.execution` with values for a desktop, a GPU machine or a cluster; the
 master ignores `preset` and reads only the numbers. `verify_max_concurrent`
-auto means `min(cores/8, RAM_GB/7)`.
+auto means `min(cores/8, RAM_GB/7)`. `execution.mpi_ranks`,
+`execution.omp_threads` (CPU threads) and `execution.print_level` are visible
+and editable. Auto-detection (`/api/hardware`) shows the available cores
+(affinity-aware), RAM, GPU and scheduler (SLURM/PBS/LSF/Kubernetes).
 
 ### src/worker.json
 
 The worker's file: the master never reads it, and the worker never reads
 `config.json`. Plain JSON (a value, or `{"value": ..., "help": ...}`). Edited
-on the Worker tab → Settings.
+on the Worker tab → Settings; the same block has a Hardware section with
+auto-detection and presets (desktop / GPU / cluster) that fill the launcher,
+`mpi_ranks`, `omp_threads` and `restart_each_scf`. The worker reads changes on
+its next start.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `cp2k.command` | `cp2k` | CP2K executable on this node (`CP2K_CMD` wins) |
+| `cp2k.launcher` | `auto` | how CP2K is launched: `auto` directly (mpirun -np N when `mpi_ranks` > 1), `srun` (`srun -n N --cpus-per-task T`), `mpirun`/`mpiexec`, `aprun`/`jsrun`; a command that already starts with a launcher is not wrapped again (`WORKER_LAUNCHER` wins) |
 | `cp2k.mpi_ranks` | 1 | MPI ranks (>1 means mpirun/srun) |
-| `cp2k.omp_threads` | 0 | OMP threads per rank (0 = auto cores/ranks) |
+| `cp2k.omp_threads` | 0 | CPU threads (OMP) per rank (0 = auto: available cores / ranks) |
 | `cp2k.print_level` | `LOW` | CP2K log verbosity (`LOW`/`DEBUG`) |
+| `cp2k.restart_each_scf` | 10 | how often CP2K writes `-RESTART.wfn` so a stopped worker resumes from the saved state; 0 = CP2K default (20); `WORKER_RESTART_EACH_SCF` wins |
+| `cp2k.preset` | `auto` | panel hardware preset name (`auto`/`desktop`/`gpu`/`cluster`, informational — the worker reads only the numbers) |
 | `cp2k.cp2k_timeout_sec` | 86400 | timeout of one production CP2K run, seconds; raise for slowly converging systems |
 | `cp2k.template_deadline_sec` | 5400 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early only if the projected finish exceeds this full deadline (a rung past its phase share but within the deadline continues); local policy |
 | `cp2k.max_scf` | 200 | SCF step limit of one production run; the master verifies in 3 (OT) / 6 (SMEAR) steps, a bigger limit only lets a slow run finish |

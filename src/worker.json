@@ -1,13 +1,16 @@
 {
   "cp2k": {
     "command": "cp2k",
+    "launcher": "auto",
     "mpi_ranks": 1,
     "omp_threads": 0,
     "print_level": "LOW",
+    "restart_each_scf": 10,
     "cp2k_timeout_sec": 86400,
     "template_deadline_sec": 5400,
     "max_scf": 200,
-    "data_dir": ""
+    "data_dir": "",
+    "preset": "auto"
   },
   "verbose_cp2k": true,
   "results_dir": "results"

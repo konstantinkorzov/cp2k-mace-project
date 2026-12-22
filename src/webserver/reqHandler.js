@@ -915,23 +915,37 @@ function onGetElements(req, res) {
 }
 
 
+function detectScheduler() {
+    // The scheduler name lets the worker preset pick a launcher (srun) only
+    // where a scheduler really exists; many cores alone is not SLURM.
+    const env = process.env || {};
+    if (String(env.SLURM_JOB_ID || '').trim()
+        || String(env.SLURM_CLUSTER_NAME || '').trim()) return 'slurm';
+    if (String(env.PBS_JOBID || '').trim()) return 'pbs';
+    if (String(env.LSB_JOBID || '').trim()) return 'lsf';
+    if (String(env.KUBERNETES_SERVICE_HOST || '').trim()) return 'kubernetes';
+    return '';
+}
+
 function onHardware(req, res) {
     // The panel guesses the node class once: a scheduler environment or many
     // cores means a cluster, a visible NVIDIA device means a GPU machine.
     // The guess only pre-selects a preset; the operator can change it.
     try {
-        const cores = (os.cpus() || []).length;
+        // availableParallelism respects the CPU affinity mask (a Slurm
+        // allocation, a cpuset) where os.cpus() shows the whole host.
+        const cores = (typeof os.availableParallelism === 'function'
+            ? os.availableParallelism() : (os.cpus() || []).length) || 1;
         const ramGb = Math.round(os.totalmem() / (1024 ** 3));
         const gpu = fs.existsSync('/dev/nvidia0')
             || fs.existsSync('/dev/nvidiactl')
             || Boolean(String(process.env.CUDA_VISIBLE_DEVICES || '').trim())
             || Boolean(String(process.env.NVIDIA_VISIBLE_DEVICES || '').trim());
-        const scheduler = ['SLURM_JOB_ID', 'SLURM_CLUSTER_NAME', 'PBS_JOBID',
-            'LSB_JOBID', 'KUBERNETES_SERVICE_HOST']
-            .some((name) => Boolean(String(process.env[name] || '').trim()));
-        const cluster = scheduler || cores >= 32;
+        const scheduler = detectScheduler();
+        const cluster = Boolean(scheduler) || cores >= 32;
         const preset = cluster ? 'cluster' : (gpu ? 'gpu' : 'desktop');
-        res.json({ ok: true, preset, cores, ram_gb: ramGb, gpu, cluster });
+        res.json({ ok: true, preset, cores, ram_gb: ramGb, gpu, cluster,
+                   scheduler });
     } catch (e) {
         bad(res, 500, String(e));
     }

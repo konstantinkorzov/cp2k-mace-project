@@ -439,6 +439,72 @@ def restart_print_tests(tmp):
           edited.get("restart_each_scf") == 4, edited)
 
 
+def launcher_tests(tmp):
+    print("--- worker launch mode and CPU threads ---")
+    run = worker_runner.cp2k_runner
+    from dftnet.worker import cp2k_run as cp2k_run_mod
+    cores = max(1, cp2k_run_mod._cpu_count())
+    base = {"cp2k_cmd": "cp2k", "mpi_ranks": 1, "omp_threads": 0,
+            "launcher": "auto"}
+    check("auto with one rank runs cp2k directly and uses all cores",
+          run.cp2k_argv(dict(base)) == ["cp2k"]
+          and run.cp2k_threads(dict(base)) == cores,
+          (run.cp2k_argv(dict(base)), run.cp2k_threads(dict(base)), cores))
+    four = dict(base, mpi_ranks=4)
+    check("auto with 4 ranks wraps cp2k in mpirun -np 4",
+          run.cp2k_argv(four) == ["mpirun", "-np", "4", "cp2k"],
+          run.cp2k_argv(four))
+    check("auto threads are available cores / ranks",
+          run.cp2k_threads(four) == max(1, cores // 4),
+          (cores, run.cp2k_threads(four)))
+    srun = dict(base, mpi_ranks=4, omp_threads=2, launcher="srun")
+    check("srun gets explicit ranks and cpus-per-task",
+          run.cp2k_argv(srun)
+          == ["srun", "-n", "4", "--cpus-per-task", "2", "cp2k"],
+          run.cp2k_argv(srun))
+    check("OMP_NUM_THREADS follows the explicit thread count",
+          run.cp2k_env(srun).get("OMP_NUM_THREADS") == "2",
+          run.cp2k_env(srun).get("OMP_NUM_THREADS"))
+    mpi = dict(base, mpi_ranks=3, launcher="mpirun")
+    check("the mpirun launcher uses -np ranks",
+          run.cp2k_argv(mpi) == ["mpirun", "-np", "3", "cp2k"],
+          run.cp2k_argv(mpi))
+    legacy = dict(base, cp2k_cmd="srun -n 8 cp2k")
+    check("a command that already has a launcher is not wrapped twice",
+          run.cp2k_argv(legacy) == ["srun", "-n", "8", "cp2k"],
+          run.cp2k_argv(legacy))
+    try:
+        run.cp2k_argv(dict(base, launcher="bogus"))
+        bad_ok = False
+    except ValueError:
+        bad_ok = True
+    check("an unknown launcher is refused", bad_ok)
+
+    print("--- launcher and threads come from worker.json / env ---")
+    task_cfg = {"element": "Cu", "potential": "GTH-PBE-q11",
+                "species": ["Cu", "Cu"], "composition": {"Cu": 1},
+                "charge": 0, "multiplicity": 1}
+    local = worker_runner._local_cfg(
+        task_cfg, tmp, tmp, worker_cfg={"cp2k": {"launcher": "srun",
+                                                 "omp_threads": 3,
+                                                 "mpi_ranks": 2}})
+    check("worker.json execution fields reach the run config",
+          local.get("launcher") == "srun" and local.get("omp_threads") == 3
+          and local.get("mpi_ranks") == 2, local)
+    saved = os.environ.get("WORKER_LAUNCHER")
+    os.environ["WORKER_LAUNCHER"] = "mpirun"
+    try:
+        picked = worker_runner._local_cfg(
+            task_cfg, tmp, tmp, worker_cfg={"cp2k": {"launcher": "srun"}})
+    finally:
+        if saved is None:
+            os.environ.pop("WORKER_LAUNCHER", None)
+        else:
+            os.environ["WORKER_LAUNCHER"] = saved
+    check("WORKER_LAUNCHER overrides worker.json",
+          picked.get("launcher") == "mpirun", picked)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="worker_resume_")
     try:
@@ -446,6 +512,7 @@ def main():
         client_resume_tests(tmp)
         run_task_resume_tests(tmp)
         restart_print_tests(tmp)
+        launcher_tests(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

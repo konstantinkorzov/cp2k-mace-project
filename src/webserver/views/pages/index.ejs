@@ -373,7 +373,7 @@
         </p>
         <div id="cfg-worker" class="cfg-form"><span class="muted"><%= T("open the block to read") %></span></div>
         <p class="muted" style="margin:8px 0 0">
-          <%= T("Advanced settings - CP2K command, CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.") %>
+          <%= T("Advanced settings - CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.") %>
         </p>
         <div class="actions">
           <button class="btn" id="cfg-worker-save"><%= T("Save") %></button>
@@ -2449,9 +2449,7 @@ function fillWalletMasters() {
 // preset and the chain data define them.
 const HIDDEN_IN_MASTER = ['system', 'charge', 'multiplicity',
   'coinbase_confirmations'];  // wallet policy - edited on the Wallet tab
-const HIDDEN_CLUSTER = new Set([
-  'cluster.execution.omp_threads',
-]);
+const HIDDEN_CLUSTER = new Set();
 
 const CONFIG_META = {
   language: {
@@ -2574,8 +2572,8 @@ const CLUSTER_META = {
     help: 'How many MPI ranks CP2K gets on THIS node (>1 means mpirun/srun). Local, not consensus.',
   },
   'execution.omp_threads': {
-    label: 'OMP threads',
-    help: 'OMP threads per rank; 0 = auto (cores / ranks). Local performance setting.',
+    label: 'CPU threads (OMP)',
+    help: 'How many CPU threads CP2K may use on this node; 0 = auto (all available cores / MPI ranks). Local performance setting.',
   },
   'execution.print_level': {
     label: 'CP2K print level',
@@ -2632,13 +2630,14 @@ const HARDWARE_PRESETS = {
 // values (and can be revealed with "Show all settings").
 const PRESET_FIELDS = {
   desktop: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
-    'execution.mpi_ranks', 'execution.print_level']),
+    'execution.mpi_ranks', 'execution.omp_threads', 'execution.print_level']),
   gpu: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
-    'execution.mpi_ranks', 'execution.print_level']),
+    'execution.mpi_ranks', 'execution.omp_threads', 'execution.print_level']),
   cluster: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
     'limits.reg_limit_per_ip', 'limits.ready_quota_total_per_hour',
     'limits.ready_quota_per_ip_per_hour', 'limits.tx_submit_per_min',
-    'limits.sig_per_min', 'execution.mpi_ranks', 'execution.print_level']),
+    'limits.sig_per_min', 'execution.mpi_ranks', 'execution.omp_threads',
+    'execution.print_level']),
 };
 
 let hardware = { preset: 'desktop', cores: 0, ram_gb: 0, gpu: false };
@@ -2666,10 +2665,13 @@ function mergePreset(cfg, key, storeKey) {
 function presetSection(cluster) {
   const stored = storedPreset(cluster);
   const detected = HARDWARE_PRESETS[hardware.preset] || HARDWARE_PRESETS.desktop;
-  const detectedLine = t('Detected: {preset} - {cores} cores, {ram} GB RAM, GPU: {gpu}', {
+  let detectedLine = t('Detected: {preset} - {cores} cores, {ram} GB RAM, GPU: {gpu}', {
     preset: t(detected.label), cores: hardware.cores || '?',
     ram: hardware.ram_gb || '?', gpu: hardware.gpu ? t('yes') : t('no'),
   });
+  if (hardware.scheduler) {
+    detectedLine += ' · ' + t('scheduler: {name}', { name: hardware.scheduler });
+  }
   const option = (value, label) => `<option value="${value}"`
     + `${stored === value ? ' selected' : ''}>${esc(label)}</option>`;
   return `<div class="cfg-section"><h3>${esc(t('Hardware'))}</h3>`
@@ -2926,23 +2928,70 @@ async function saveConfigForm(which) {
 
 // The worker has its own file. The master's config.json is not read here: the
 // two roles may run on different machines and must not overwrite each other.
+const WORKER_DEFAULTS = {
+  cp2k: {
+    preset: 'auto',
+    command: 'cp2k',
+    launcher: 'auto',
+    mpi_ranks: 1,
+    omp_threads: 0,
+    print_level: 'LOW',
+    restart_each_scf: 10,
+    cp2k_timeout_sec: 86400,
+    template_deadline_sec: 5400,
+    max_scf: 200,
+    data_dir: '',
+  },
+  verbose_cp2k: true,
+  results_dir: 'results',
+};
+
+const WORKER_LAUNCHERS = ['srun', 'mpirun', 'mpiexec', 'aprun', 'jsrun'];
+const WORKER_LAUNCHER_LABELS = {
+  auto: 'Auto (mpirun only when MPI ranks > 1)',
+  srun: 'SLURM: srun -n <ranks> --cpus-per-task <threads>',
+  mpirun: 'MPI: mpirun -np <ranks>',
+  mpiexec: 'MPI: mpiexec -np <ranks>',
+  aprun: 'PBS: aprun -n <ranks> -d <threads>',
+  jsrun: 'LSF: jsrun -n <ranks> -c <threads>',
+};
+
+const WORKER_HARDWARE_PRESETS = {
+  desktop: { label: 'Desktop without GPU' },
+  gpu: { label: 'Computer with GPU' },
+  cluster: { label: 'Cluster / supercomputer' },
+};
+
 const WORKER_META = {
   'cp2k.command': {
     label: 'CP2K command',
     help: 'CP2K executable on this worker (a name from PATH or an absolute ' +
-      'path). Env CP2K_CMD wins.',
+      'path). The launch mode below wraps it; env CP2K_CMD wins over the file.',
+  },
+  'cp2k.launcher': {
+    label: 'Cluster launcher',
+    help: 'How CP2K is started: auto = directly (mpirun only when MPI ranks > 1); ' +
+      'srun = SLURM srun -n <ranks> --cpus-per-task <threads>; mpirun = MPI. ' +
+      'The worker adds -i <input> itself.',
   },
   'cp2k.mpi_ranks': {
     label: 'MPI ranks',
-    help: 'How many MPI ranks CP2K gets on this worker (>1 means mpirun/srun).',
+    help: 'How many MPI ranks CP2K gets on this worker (>1 means mpirun/srun). ' +
+      'Local setting, not consensus.',
   },
   'cp2k.omp_threads': {
-    label: 'OMP threads',
-    help: 'OMP threads per rank on this worker; 0 = auto (cores / ranks).',
+    label: 'CPU threads (OMP)',
+    help: 'How many CPU threads CP2K may use on this worker; 0 = auto ' +
+      '(all available cores / MPI ranks). Local performance setting.',
   },
   'cp2k.print_level': {
     label: 'CP2K print level',
     help: 'CP2K log verbosity of this worker (LOW or DEBUG).',
+  },
+  'cp2k.restart_each_scf': {
+    label: 'Restart dump every N SCF steps',
+    help: 'How often CP2K writes -RESTART.wfn so a stopped worker resumes ' +
+      'instead of starting from atoms. 0 = CP2K default (20).',
   },
   'cp2k.cp2k_timeout_sec': {
     label: 'CP2K timeout, s',
@@ -2979,7 +3028,47 @@ const WORKER_META = {
 };
 
 // Advanced worker settings: no controls here, they are edited in src/worker.json.
-const HIDDEN_WORKER = new Set(['cp2k.command', 'cp2k.data_dir', 'results_dir']);
+const HIDDEN_WORKER = new Set(['cp2k.preset', 'cp2k.data_dir', 'results_dir']);
+
+function workerWithDefaults(raw) {
+  const cfg = JSON.parse(JSON.stringify(
+    raw && typeof raw === 'object' ? raw : {}));
+  cfg.cp2k = Object.assign({}, WORKER_DEFAULTS.cp2k, cfg.cp2k || {});
+  if (cfg.verbose_cp2k === undefined) {
+    cfg.verbose_cp2k = WORKER_DEFAULTS.verbose_cp2k;
+  }
+  if (cfg.results_dir === undefined) {
+    cfg.results_dir = WORKER_DEFAULTS.results_dir;
+  }
+  return cfg;
+}
+
+function workerBinary(command) {
+  const text = String(command || '').trim() || 'cp2k';
+  const parts = text.split(/\s+/);
+  if (!WORKER_LAUNCHERS.includes(parts[0])) return text;
+  const rest = parts.slice(1)
+    .filter((p) => !p.startsWith('-') && !/^\d+$/.test(p));
+  return rest.length ? rest[rest.length - 1] : 'cp2k';
+}
+
+function workerPresetLauncher(key, hw) {
+  if (key !== 'cluster') return 'auto';
+  const scheduler = String((hw && hw.scheduler) || '').toLowerCase();
+  return scheduler === 'slurm' ? 'srun' : 'auto';
+}
+
+function mergeWorkerPreset(cfg, key, storeKey, hw) {
+  const presetKey = WORKER_HARDWARE_PRESETS[key] ? key : 'desktop';
+  cfg.cp2k = cfg.cp2k || {};
+  cfg.cp2k.command = workerBinary(cfg.cp2k.command);
+  cfg.cp2k.launcher = workerPresetLauncher(presetKey, hw || hardware);
+  cfg.cp2k.mpi_ranks = 1;
+  cfg.cp2k.omp_threads = 0;
+  cfg.cp2k.restart_each_scf = 10;
+  cfg.cp2k.preset = storeKey || presetKey;
+  return presetKey;
+}
 
 function workerField(path, value) {
   const meta = WORKER_META[path] || {};
@@ -2990,6 +3079,15 @@ function workerField(path, value) {
     control = `<select data-wkey="${esc(path)}" data-wtype="string">`
       + ['LOW', 'DEBUG'].map((v) =>
         `<option value="${v}" ${value === v ? 'selected' : ''}>${v}</option>`).join('')
+      + '</select>';
+  } else if (path === 'cp2k.launcher') {
+    const current = String(value || 'auto').toLowerCase();
+    const known = Object.prototype.hasOwnProperty.call(
+      WORKER_LAUNCHER_LABELS, current) ? current : 'auto';
+    control = `<select data-wkey="${esc(path)}" data-wtype="string">`
+      + Object.keys(WORKER_LAUNCHER_LABELS).map((v) =>
+        `<option value="${v}" ${known === v ? 'selected' : ''}>`
+        + `${esc(t(WORKER_LAUNCHER_LABELS[v]))}</option>`).join('')
       + '</select>';
   } else if (typeof value === 'boolean') {
     control = `<label class="cfg-bool"><input type="checkbox" data-wkey="${esc(path)}" data-wtype="bool" ${value ? 'checked' : ''}/></label>`;
@@ -3004,20 +3102,54 @@ function workerField(path, value) {
     + (help ? `<div class="muted">${esc(t(help))}</div>` : '') + '</div>';
 }
 
-async function loadWorkerForm() {
-  const box = document.getElementById('cfg-worker');
-  const msg = document.getElementById('cfg-worker-msg');
-  if (!box) return;
-  box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
-  const data = await api('/api/worker/config');
-  if (!data.ok) {
-    box.innerHTML = `<span class="err">${esc(data.error || t('worker.json cannot be read'))}</span>`;
-    return;
+function workerHardwareSection(cp2k) {
+  const stored = String((cp2k && cp2k.preset) || 'auto');
+  const detectedKey = (hardware && hardware.preset) || 'desktop';
+  const detected = WORKER_HARDWARE_PRESETS[detectedKey]
+    || WORKER_HARDWARE_PRESETS.desktop;
+  let detectedLine = t('Detected: {preset} - {cores} cores, {ram} GB RAM, GPU: {gpu}', {
+    preset: t(detected.label), cores: hardware.cores || '?',
+    ram: hardware.ram_gb || '?', gpu: hardware.gpu ? t('yes') : t('no'),
+  });
+  if (hardware.scheduler) {
+    detectedLine += ' · ' + t('scheduler: {name}', { name: hardware.scheduler });
   }
-  const cfg = data.config || {};
-  box.dataset.json = JSON.stringify(cfg);
+  const option = (value, label) => `<option value="${value}"`
+    + `${stored === value ? ' selected' : ''}>${esc(label)}</option>`;
+  return `<div class="cfg-section"><h3>${esc(t('Hardware'))}</h3>`
+    + `<div class="muted">${esc(detectedLine)}</div>`
+    + `<div class="cfg-field"><label>${esc(t('Preset'))}</label>`
+    + '<select id="worker-preset">'
+    + option('auto', `${t('Auto (detected)')}: ${t(detected.label)}`)
+    + option('desktop', t('Desktop without GPU'))
+    + option('gpu', t('Computer with GPU'))
+    + option('cluster', t('Cluster / supercomputer'))
+    + `</select><div class="muted">${esc(t('The preset fills CPU threads, MPI ranks, launcher and the restart dump with values that fit this node; adjust them below if needed.'))}</div></div>`
+    + `<div class="actions"><button class="btn secondary" id="worker-preset-apply">${esc(t('Apply preset defaults'))}</button></div></div>`;
+}
+
+function wireWorkerPreset(box, cfg) {
+  const sel = box.querySelector('#worker-preset');
+  const msg = document.getElementById('cfg-worker-msg');
+  const apply = (picked) => {
+    const key = picked === 'auto' ? (hardware.preset || 'desktop') : picked;
+    mergeWorkerPreset(cfg, key, picked, hardware);
+    box.dataset.json = JSON.stringify(cfg);
+    renderWorkerForm(box, cfg);
+    if (msg) msg.textContent = t('preset applied - press Save to keep it');
+  };
+  if (sel) sel.addEventListener('change', () => apply(sel.value));
+  const btn = box.querySelector('#worker-preset-apply');
+  if (btn) btn.addEventListener('click', () => {
+    const stored = (cfg.cp2k && cfg.cp2k.preset) || 'auto';
+    apply(sel ? sel.value : stored);
+  });
+}
+
+function renderWorkerForm(box, cfg) {
   const cp2k = cfg.cp2k && typeof cfg.cp2k === 'object' ? cfg.cp2k : {};
-  let html = `<div class="cfg-section"><h3>${esc(t('Execution'))}</h3>`
+  let html = workerHardwareSection(cp2k);
+  html += `<div class="cfg-section"><h3>${esc(t('Execution'))}</h3>`
     + `<div class="muted">${esc(t('How CP2K runs on THIS worker. Not consensus and never used by the master.'))}</div>`
     + Object.keys(cp2k).filter((k) => !HIDDEN_WORKER.has('cp2k.' + k))
       .map((k) => workerField('cp2k.' + k, cp2k[k])).join('')
@@ -3028,7 +3160,25 @@ async function loadWorkerForm() {
       + keys.map((k) => workerField(k, cfg[k])).join('') + '</div>';
   }
   box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
+  wireWorkerPreset(box, cfg);
   applyRunLocks();
+}
+
+async function loadWorkerForm() {
+  const box = document.getElementById('cfg-worker');
+  const msg = document.getElementById('cfg-worker-msg');
+  if (!box) return;
+  box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
+  const [data, hw] = await Promise.all([
+    api('/api/worker/config'), api('/api/hardware')]);
+  if (hw && hw.ok) hardware = hw;
+  if (!data.ok) {
+    box.innerHTML = `<span class="err">${esc(data.error || t('worker.json cannot be read'))}</span>`;
+    return;
+  }
+  const cfg = workerWithDefaults(data.config || {});
+  box.dataset.json = JSON.stringify(cfg);
+  renderWorkerForm(box, cfg);
   if (msg) msg.textContent = '';
 }
 

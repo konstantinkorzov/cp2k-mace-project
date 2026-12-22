@@ -194,7 +194,7 @@ python3 src/worker/template_worker.py \
 | Вкладка | Что делает |
 |---|---|
 | **Master** | Старт/стоп; `Element` (по умолчанию Cu); `Port` — пусто значит авто (свободный порт от 8000); **мастер одновременно один** — пока он работает, Element, Port и Settings заблокированы (API тоже отказывает); **при старте спрашивает адрес выплаты (`dft1...`)** и передаёт его как `--reward-address`, без кошелька и пароля; очередь, высота цепи, пиры (добавить/удалить), полоса проверки блоков (доля цепи, проверенная CP2K на этом узле), карточка **Competing branches** (ветка-кандидат, живой прогресс `verifying`, `checked k / total`, копия отката), ключи узла (trust/rekey), "Settings" (`src/config.json`, пресеты железа: desktop / GPU / cluster), логи. |
-| **Worker** | Старт/стоп; имя — метка процесса и идентичности узла; **при старте спрашивает адрес выплаты** (`--reward-address`); список мастеров со **скрепкой** (закреплённый мастер опрашивается первым, по умолчанию `127.0.0.1`); чекбокс "verbose CP2K log" (на этот запуск); живой лог SCF/CP2K; карточка показывает адрес выплаты и **элемент/размер текущего шаблона** из `logs/workers/status/<pid>.json` (порта у воркера нет); пины ключей мастеров; "Settings" (`src/worker.json`). |
+| **Worker** | Старт/стоп; имя — метка процесса и идентичности узла; **при старте спрашивает адрес выплаты** (`--reward-address`); список мастеров со **скрепкой** (закреплённый мастер опрашивается первым, по умолчанию `127.0.0.1`); чекбокс "verbose CP2K log" (на этот запуск); живой лог SCF/CP2K; карточка показывает адрес выплаты и **элемент/размер текущего шаблона** из `logs/workers/status/<pid>.json` (порта у воркера нет); пины ключей мастеров; "Settings" (`src/worker.json`: пресеты железа с автоопределением, CPU threads (OMP), MPI ranks, лаунчер и дамп состояния). |
 | **MACE** | Запускает `mace_pipeline/run_mace.py` и показывает лог; "Open structures" отдаёт HTML-отчёт из настроенного каталога вывода. |
 | **Wallet** | Отдельная сущность для хранения и траты монет; **мастер и воркер её не используют**. **Панель сама ничего не создаёт:** список по умолчанию пуст; кошелёк появляется через "Create" (имя + пароль не короче 12 символов). **Пароль может быть общим у нескольких кошельков.** "System (element)" выбирает отдельную цепь (у Cu и Fe свои монеты, UTXO и высота). Клик по tx — детали; отправка **всем известным мастерам**; "+ address"; **Import** из BIP39 recovery-фразы (12/15/18/21/24 слова); **Recovery phrase** показывает 24-словную резервную копию открытого кошелька (нужен пароль). **Кошельку не нужен мастер на своём хосте:** он спрашивает всех известных мастеров (`peers` из `src/config.json`, адресная книга панели и `/peers` + `/get_masters` у доступных мастеров), объединяет mempool (`results/.wallet/mempool.json`, тела по id через `/tx/by-id`) и держит цепь свежей в `results/.wallet/chain/<system>` (локальные блоки — hardlink, хвост — с доступного мастера). |
 
@@ -452,20 +452,28 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
 Пресеты железа в панели (Master → Settings) заполняют `cluster.limits` и
 `cluster.execution` значениями для desktop, GPU-машины или кластера; мастер не
 смотрит на `preset`, а читает только числа. Авто-значение
-`verify_max_concurrent` = `min(cores/8, RAM_GB/7)`.
+`verify_max_concurrent` = `min(cores/8, RAM_GB/7)`. Поля `execution.mpi_ranks`,
+`execution.omp_threads` (CPU threads) и `execution.print_level` видны и правятся
+вручную. Автоопределение (`/api/hardware`) показывает доступные ядра (с учётом
+affinity), RAM, GPU и планировщик (SLURM/PBS/LSF/Kubernetes).
 
 ### src/worker.json
 
 Файл воркера: мастер его не читает, а воркер не читает `config.json`. Простой
 JSON (значение или `{"value": ..., "help": ...}`). Редактируется на вкладке
-Worker → Settings.
+Worker → Settings; там же блок «Оборудование» с автоопределением и пресетами
+(desktop / GPU / cluster), которые заполняют лаунчер, `mpi_ranks`,
+`omp_threads` и `restart_each_scf`. Воркер читает изменения при следующем запуске.
 
 | Ключ | По умолчанию | Значение |
 |---|---|---|
 | `cp2k.command` | `cp2k` | исполняемый файл CP2K на этом узле (`CP2K_CMD` важнее) |
+| `cp2k.launcher` | `auto` | как запускается CP2K: `auto` — напрямую (при `mpi_ranks` > 1 — `mpirun -np N`), `srun` — `srun -n N --cpus-per-task T`, `mpirun`/`mpiexec` — MPI, `aprun`/`jsrun` — PBS/LSF; команда, уже начинающаяся с лаунчера, не оборачивается повторно (`WORKER_LAUNCHER` важнее) |
 | `cp2k.mpi_ranks` | 1 | MPI-ранги (>1 — через mpirun/srun) |
-| `cp2k.omp_threads` | 0 | OMP-потоки на ранг (0 = авто cores/ranks) |
+| `cp2k.omp_threads` | 0 | CPU threads (OMP) на ранг (0 = авто: доступные ядра / ранги) |
 | `cp2k.print_level` | `LOW` | подробность лога CP2K (`LOW`/`DEBUG`) |
+| `cp2k.restart_each_scf` | 10 | как часто CP2K пишет `-RESTART.wfn`, чтобы остановленный воркер продолжил с сохранённого состояния; 0 — значение CP2K по умолчанию (20); `WORKER_RESTART_EACH_SCF` важнее |
+| `cp2k.preset` | `auto` | имя пресета железа из панели (`auto`/`desktop`/`gpu`/`cluster`, информативно — воркер читает только числа) |
 | `cp2k.cp2k_timeout_sec` | 86400 | таймаут одного production-прогона CP2K, с; поднять для медленно сходящихся систем |
 | `cp2k.template_deadline_sec` | 5400 | сколько может идти один шаблон (SCF-лестница + локальная проверка), с; после 5 шагов SCF воркер экстраполирует скорость и отменяет прогон раньше только если прогноз больше этого полного дедлайна (ранг, вышедший за фазовую долю, но укладывающийся в дедлайн, продолжается); локальная политика |
 | `cp2k.max_scf` | 200 | лимит шагов SCF одного production-прогона; мастер проверяет за 3 (OT) / 6 (SMEAR) шага, больший лимит лишь даёт медленному прогону завершиться |
@@ -514,7 +522,7 @@ Worker → Settings.
 | `WORKER_MASTERS` | worker, run.sh | список мастеров через запятую |
 | `MASTER_HOST`, `MASTER_PORT` | run.sh / container | основной адрес мастера для воркера |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`, `WORKER_TEMPLATE_DEADLINE` | worker | локальные ограничители (с, шаги SCF); не консенсус |
-| `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL` | worker | локальное исполнение CP2K (важнее `worker.json`) |
+| `WORKER_LAUNCHER`, `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`, `WORKER_RESTART_EACH_SCF` | worker | локальное исполнение CP2K (важнее `worker.json`) |
 | `CP2K_CMD`, `CP2K_DATA_DIR` | worker | исполняемый файл и данные CP2K |
 | `MASTER_PEERS` | master | пиры через запятую |
 | `MASTER_RESULTS_DIR` | master | каталог результатов |

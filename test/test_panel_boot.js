@@ -102,7 +102,7 @@ function makeDom(markup) {
     return { document, element, known };
 }
 
-function boot(html, { config, hardware } = {}) {
+function boot(html, { config, hardware, workerConfig } = {}) {
     const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
     const { document } = makeDom(markup);
     const errors = [];
@@ -114,7 +114,8 @@ function boot(html, { config, hardware } = {}) {
     const fetchStub = (url) => {
         const u = String(url);
         let body = { ok: false };
-        if (u.includes('/api/hardware')) body = hardware || { ok: false };
+        if (u.includes('/api/worker/config')) body = workerConfig || { ok: false };
+        else if (u.includes('/api/hardware')) body = hardware || { ok: false };
         else if (u.includes('/api/config')) body = config || { ok: false };
         return Promise.resolve({ status: 200, json: async () => body });
     };
@@ -127,7 +128,9 @@ function boot(html, { config, hardware } = {}) {
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
         code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks,'
         + ' renderWorkers, renderForks, logAtBottom, logIsFollowing,'
-        + ' setLogFollowing, logFollowBottom, replaceLogContent, resetLogPane };')(
+        + ' setLogFollowing, logFollowBottom, replaceLogContent, resetLogPane,'
+        + ' loadWorkerForm, renderWorkerForm, workerWithDefaults,'
+        + ' mergeWorkerPreset, workerBinary, workerPresetLauncher };')(
         document, window,
         { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
         noop, noop, location, { clipboard: null },
@@ -156,6 +159,15 @@ function main() {
         wrapped[key] = { value, help: '' };
     }
     const configPayload = { ok: true, config: wrapped };
+    const workerPayload = {
+        ok: true,
+        config: JSON.parse(fs.readFileSync(
+            path.join(ROOT, 'src', 'worker.json'), 'utf8')),
+    };
+    const hardwarePayload = {
+        ok: true, preset: 'desktop', cores: 6, ram_gb: 16, gpu: false,
+        cluster: false, scheduler: '',
+    };
     console.log('--- the page boots with the DOM the template renders');
     ejs.renderFile(file, { lang: 'en', T: (s) => s, i18n: {} }, {}, (err, html) => {
         if (err) {
@@ -163,7 +175,8 @@ function main() {
             process.exit(1);
         }
         check('the template renders', true);
-        const good = boot(html, { config: configPayload, hardware: { ok: true } });
+        const good = boot(html, { config: configPayload,
+            hardware: hardwarePayload, workerConfig: workerPayload });
         check('the inline script runs to the end', good.ok, good.errors[0]);
 
         const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
@@ -284,13 +297,57 @@ function main() {
         t.resetLogPane(pane);
         check('switching to another log resets following to on',
             t.logIsFollowing(pane) === true && pane.textContent === '');
-        const load = (which) => t.loadConfigForm(which).then(() => {
-            const box = good.document.getElementById('cfg-' + which);
+        // Worker hardware preset: auto-detected node, CPU threads and the
+        // launcher choice map to worker.json fields (not only the master's).
+        const wcfg = t.workerWithDefaults({ cp2k: { command: 'cp2k' } });
+        check('worker defaults include launcher, threads and restart dump',
+            wcfg.cp2k.launcher === 'auto' && wcfg.cp2k.omp_threads === 0
+            && wcfg.cp2k.restart_each_scf === 10, JSON.stringify(wcfg.cp2k));
+        t.mergeWorkerPreset(wcfg, 'cluster', 'cluster', { scheduler: 'slurm' });
+        check('the cluster preset picks srun on a SLURM node',
+            wcfg.cp2k.launcher === 'srun' && wcfg.cp2k.preset === 'cluster'
+            && wcfg.cp2k.mpi_ranks === 1 && wcfg.cp2k.omp_threads === 0,
+            JSON.stringify(wcfg.cp2k));
+        t.mergeWorkerPreset(wcfg, 'desktop', 'desktop', { scheduler: 'slurm' });
+        check('a non-cluster preset goes back to the direct launcher',
+            wcfg.cp2k.launcher === 'auto' && wcfg.cp2k.preset === 'desktop',
+            JSON.stringify(wcfg.cp2k));
+        const clusterBox = t.workerWithDefaults({
+            cp2k: { command: 'srun -n 1 --cpus-per-task 6 cp2k.psmp' },
+        });
+        t.mergeWorkerPreset(clusterBox, 'cluster', 'cluster', { scheduler: '' });
+        check('many cores without a scheduler keep the direct launcher',
+            clusterBox.cp2k.launcher === 'auto'
+            && clusterBox.cp2k.command === 'cp2k.psmp',
+            JSON.stringify(clusterBox.cp2k));
+        check('the binary is extracted from a launcher command',
+            t.workerBinary('srun -n 1 --cpus-per-task 6 cp2k.psmp')
+            === 'cp2k.psmp'
+            && t.workerBinary('/opt/cp2k/bin/cp2k') === '/opt/cp2k/bin/cp2k');
+        const loadMaster = t.loadConfigForm('master').then(() => {
+            const box = good.document.getElementById('cfg-master');
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];
-            check('the ' + which + ' settings render fields', fields.length > 0,
+            check('the master settings render fields', fields.length > 0,
                 fields.length + ' fields');
         });
-        Promise.all([load('master'), load('worker')]).then(() => {
+        const loadWorker = t.loadWorkerForm().then(() => {
+            const wbox = good.document.getElementById('cfg-worker');
+            const whtml = (wbox && wbox.innerHTML) || '';
+            const fields = whtml.match(/data-wkey=/g) || [];
+            check('the worker settings render fields', fields.length > 0,
+                fields.length + ' fields');
+            check('the worker hardware block is rendered',
+                whtml.includes('id="worker-preset"')
+                && whtml.includes('id="worker-preset-apply"')
+                && /Detected:/.test(whtml), whtml.slice(0, 300));
+            check('the worker form exposes CPU threads, launcher and restart dump',
+                whtml.includes('data-wkey="cp2k.omp_threads"')
+                && whtml.includes('data-wkey="cp2k.launcher"')
+                && whtml.includes('data-wkey="cp2k.restart_each_scf"')
+                && whtml.includes('data-wkey="cp2k.command"'),
+                whtml.slice(0, 500));
+        });
+        Promise.all([loadMaster, loadWorker]).then(() => {
             check('the wallet tab was built by the script',
                 good.document.getElementById('wal-content') !== null
                 && good.document.getElementById('wal-open') !== null);
