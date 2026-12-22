@@ -1,32 +1,33 @@
-# Базовая сборка CP2K — пин по digest, а не по плавающему тегу: тег могут
-# пересобрать, и тогда у узлов сети окажутся разные бинарники (другая
-# арифметика и другой формат лога). Digest меняется только вместе с версией
-# протокола: см. CP2K_BUILD_EXPECTED в src/dftnet/worker/cp2k.py.
+# Base CP2K build - pinned by digest, not by a floating tag: a tag can be
+# rebuilt and then the network nodes would get different binaries (different
+# arithmetic and a different log format). The digest changes only with the
+# protocol version: see CP2K_BUILD_EXPECTED in src/dftnet/worker/cp2k.py.
 ARG CP2K_IMAGE=cp2k/cp2k:2026.2_mpich_generic_psmp@sha256:28e35f63a5253b95cc0f50e786370669185ad9f58eacacf33170cb1257216f36
 FROM ${CP2K_IMAGE}
 
-# ARG не переживает FROM — объявляем снова, чтобы подставить в ENV.
-# CP2K_BUILD уезжает в header.json каждого блока: по нему видно, какой
-# именно сборкой посчитан кадр.
+# ARG does not survive FROM - declare it again to put it into ENV.
+# CP2K_BUILD goes into header.json of every block: it shows which exact
+# build produced the frame.
 ARG CP2K_IMAGE
 ENV CP2K_BUILD=${CP2K_IMAGE}
 
-# Устанавливаем Python и pip (без mc, чтобы не ломать кэш). Системный
-# python3 остаётся только для загрузки uv; рабочий интерпретатор — отдельно,
-# см. следующий слой.
+# Install Python and pip (without mc to keep the layer cache). The system
+# python3 is used only to install uv; the runtime interpreter is separate,
+# see the next layer.
 RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
     python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# --- Рантайм Python ---
-# База CP2K 2026.2 — Ubuntu 26.04 с python3 = 3.14. Зависимости проекта к ней
-# не привязаны: torch 2.5.1 (закреплён ниже) колёс на 3.14 не имеет, и сам
-# интерпретатор — часть того, что даёт числа. Поэтому самостоятельный CPython
-# (python-build-standalone через uv) ставится рядом, а рантайм живёт в
-# /opt/venv. Системный python в 26.04 помечен PEP 668 (externally managed):
-# туда ставится только uv, с --break-system-packages.
+# --- Python runtime ---
+# The CP2K 2026.2 base is Ubuntu 26.04 with python3 = 3.14. The project
+# dependencies are not tied to it: torch 2.5.1 (pinned below) has no wheels
+# for 3.14, and the interpreter itself is part of what produces the numbers.
+# So a standalone CPython (python-build-standalone via uv) is installed next
+# to it, and the runtime lives in /opt/venv. The system python on 26.04 is
+# marked PEP 668 (externally managed): only uv goes there, with
+# --break-system-packages.
 ARG PYTHON_VERSION=3.12.16
 ARG UV_VERSION=0.13.12
 # Ubuntu 24.04+/26.04 marks the system Python as externally managed (PEP 668):
@@ -45,25 +46,26 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH=/opt/venv/bin:$PATH
 ENV PYTHONPATH=/workspace/src
 
-# pip/setuptools/wheel версии закреплены: apt приносит setuptools 59.6 и wheel
-# 0.37 с известными CVE, а `--upgrade` без пина тихо подтянет любую новую
-# версию и сломает воспроизводимость сборки.
+# pip/setuptools/wheel versions are pinned: apt brings setuptools 59.6 and
+# wheel 0.37 with known CVEs, and `--upgrade` without a pin would quietly pull
+# any new version and break build reproducibility.
 RUN pip install --upgrade \
     "pip==26.3" \
     "setuptools==84.2.1" \
     "wheel==0.48.0"
 
-# Устанавливаем PyTorch (тяжелый слой, кэшируется). Версия закреплена здесь, а
-# не в requirements-worker.txt: колесо приходит с download.pytorch.org, и
-# подмена сборки (cu121 -> cpu, другой minor) меняет арифметику, а значит и
-# энергии в журнале. Меняется только вместе с версией протокола.
+# Install PyTorch (heavy layer, cached). The version is pinned here, not in
+# requirements-worker.txt: the wheel comes from download.pytorch.org, and a
+# swapped build (cu121 -> cpu, another minor) changes the arithmetic and thus
+# the energies in the log. It changes only with the protocol version.
 ARG TORCH_VERSION=2.5.1
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install "torch==${TORCH_VERSION}" \
         --index-url https://download.pytorch.org/whl/cu121
 
-# Остальные зависимости — из пинованных файлов (см. комментарии внутри).
-# COPY отдельно от кода: правка исходников не пересобирает тяжёлый слой.
+# Other dependencies come from the pinned files (see comments inside).
+# COPY is separate from the code: editing sources does not rebuild the heavy
+# layer.
 COPY requirements.txt requirements-worker.txt requirements.lock /tmp/
 # Runtime pins and their transitives come from a hashed lock: with
 # --require-hashes pip refuses a wheel whose sha256 is not listed, so a
@@ -75,7 +77,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --requirement /tmp/requirements-worker.txt
 	
-# Устанавливаем Node.js (LTS 20.x) через официальный скрипт
+# Install Node.js (LTS 20.x) via the official script
 RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y nodejs \
@@ -91,7 +93,7 @@ RUN cd /opt/panel \
     && node -e "require.resolve('express'); require.resolve('ejs')"
 ENV NODE_PATH=/opt/panel/node_modules
 	
-# Устанавливаем Midnight Commander (и другие утилиты) в самом конце
+# Install Midnight Commander (and other utilities) at the very end
 RUN apt-get update && apt-get install -y mc git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -133,21 +135,22 @@ RUN printf '%s\n' \
 ENV PATH=/opt/venv/bin:/opt/cp2k/install/bin:/opt/cp2k/spack/spack/opt/spack/view/bin:/opt/cp2k/spack/venv/bin:/opt/cp2k/spack/spack/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["/usr/local/bin/dftnet-entry"]
 
-# Предобученная MACE-MP-0 (small) — универсальная модель на все элементы
-# (Materials Project, ~89 элементов), 32.6 МБ. Нужна офлайн: без неё MACE при
-# первом запуске лезет в интернет и падает. Путь по умолчанию —
-# mace_pipeline/config.json → foundation_model.
+# Pretrained MACE-MP-0 (small) - a universal model for all elements
+# (Materials Project, ~89 elements), 32.6 MB. Needed offline: without it MACE
+# tries the network on first use and fails. The default path is
+# mace_pipeline/config.json -> foundation_model.
 ENV MACE_MODEL=/opt/mace-models/mace-mp-0-small.model
 RUN mkdir -p /opt/mace-models \
     && curl -fsSL --retry 3 --max-time 600 -o "$MACE_MODEL" \
        "https://github.com/ACEsuit/mace-mp/releases/download/mace_mp_0/2023-12-10-mace-128-L0_energy_epoch-249.model" \
     && python3 -c "import os; print(\"MACE model:\", os.path.getsize(os.environ['MACE_MODEL']), \"bytes\")"
 
-# Создаем рабочую директорию
+# Create the working directory
 WORKDIR /workspace
 
-# Метки OCI: связывают пакет в GHCR с репозиторием GitHub.
-# LABEL стоит в конце, чтобы не сбрасывать кэш тяжёлых слоёв выше.
+# OCI labels: link the GHCR package with the GitHub repository.
+# LABEL goes at the end so it does not invalidate the cache of the heavy
+# layers above.
 LABEL org.opencontainers.image.source="https://github.com/konstantinkorzov/cp2k-mace-project" \
       org.opencontainers.image.title="cp2k-mace" \
       org.opencontainers.image.description="CP2K + MACE pipeline: zero-trust master-worker DFT, blockchain ledger, web panel" \

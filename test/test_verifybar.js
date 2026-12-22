@@ -96,10 +96,10 @@ const evil = VerifyBar.render([{ label: '<img src=x onerror=alert(1)>',
 check('the name is escaped', evil.indexOf('<img') < 0, evil);
 check('the escaped form is there', evil.indexOf('&lt;img') >= 0, evil);
 const dead = VerifyBar.render([{ label: 'm', data: null }],
-    { unreachable: 'нет связи' });
+    { unreachable: 'no connection' });
 check('a dead master is a line, not a bar', dead.indexOf('class="vbar"') < 0,
     dead);
-check('the unreachable text is shown', dead.indexOf('нет связи') >= 0, dead);
+check('the unreachable text is shown', dead.indexOf('no connection') >= 0, dead);
 const quoted = VerifyBar.render([{ label: 'a"b\'c', data: full }]);
 check('quotes in a name are escaped',
     quoted.indexOf('a&quot;b&#39;c') >= 0, quoted);

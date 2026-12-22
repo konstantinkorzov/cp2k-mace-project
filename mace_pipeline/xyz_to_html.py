@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Модуль визуализации XYZ-структур в интерактивный HTML (Three.js).
-Создает галерею миниатюр сверху и большое 3D-окно снизу.
+Module for visualizing XYZ structures as interactive HTML (Three.js).
+Builds a thumbnail gallery on top and a large 3D view below.
 """
 
 import sys
@@ -11,14 +11,14 @@ import json
 import numpy as np
 from collections import Counter
 
-# ---------- КОНСТАНТЫ ----------
+# ---------- CONSTANTS ----------
 ATOM_RADIUS = 1.2
 ATOM_COLOR = "#B87333"
 BACKGROUND_COLOR = "#1a1a2e"
 GALLERY_BG = "#222233"
 
 def read_all_structures(xyz_path):
-    """Читает все структуры из extxyz."""
+    """Read all structures from extxyz."""
     structures = []
     with open(xyz_path, "r", encoding="utf-8", errors="replace") as f:
         while True:
@@ -44,17 +44,17 @@ def read_all_structures(xyz_path):
             m = re.search(r"homo_lumo_gap\s*=\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)", comment)
             if m: gap_eV = float(m.group(1))
 
-            # --- Магнитный момент ---
+            # --- Magnetic moment ---
             mag_moment = None
             m = re.search(r"magnetic_moment\s*=\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)", comment)
             if m: mag_moment = float(m.group(1))
 
-            # --- binding_energy_per_atom (если есть) ---
+            # --- binding_energy_per_atom (if present) ---
             be_per_atom = None
             m = re.search(r"binding_energy_per_atom\s*=\s*(-?\d+\.?\d*(?:[eE][-+]?\d+)?)", comment)
             if m: be_per_atom = float(m.group(1))
             
-            # Извлекаем n_atoms и dim из comment для инфо-панели
+            # Extract n_atoms and dim from the comment for the info panel
             m_n = re.search(r"n_atoms=(\d+)", comment)
             n_atoms_meta = int(m_n.group(1)) if m_n else n_atoms
             
@@ -86,7 +86,7 @@ def compute_distances(atoms):
         return {"min": min(dists), "max": max(dists), "n_pairs": len(dists)}
     return {}
 
-def _num(value, digits=3, dash="—"):
+def _num(value, digits=3, dash="-"):
     """A number for the report table; anything unusable becomes a dash."""
     try:
         number = float(value)
@@ -126,7 +126,7 @@ def _svg_energy_curve(summary, width=430, height=150):
     axis = "".join(
         f"<text x='4' y='{py(e) + 3:.1f}' fill='#889' font-size='10'>{e:.2f}</text>"
         for e in (lo, (lo + hi) / 2, hi))
-    return (f"<div><div class='cap'>E/n, eV — минимум по размеру</div>"
+    return (f"<div><div class='cap'>E/n, eV - minimum per size</div>"
             f"<svg width='{width}' height='{height}' role='img'>"
             f"<line x1='{pad_l}' y1='{pad_t}' x2='{pad_l}'"
             f" y2='{height - pad_b}' stroke='#445'/>"
@@ -165,7 +165,7 @@ def _svg_delta2(summary, width=430, height=120):
                  f" width='{w:.1f}' height='{abs(zero - y):.1f}' fill='{color}'/>"
                  f"<text x='{x:.1f}' y='{height - 6}' fill='#889' font-size='10'"
                  f" text-anchor='middle'>{n}</text>")
-    return (f"<div><div class='cap'>Δ²E, meV — пики = «магические» размеры</div>"
+    return (f"<div><div class='cap'>Δ²E, meV - peaks = magic sizes</div>"
             f"<svg width='{width}' height='{height}' role='img'>"
             f"<line x1='{pad_l}' y1='{zero:.1f}' x2='{width - pad_r}'"
             f" y2='{zero:.1f}' stroke='#556'/>"
@@ -179,7 +179,7 @@ def _summary_block(summary, note=""):
         return ""
     head = ("<tr><th class='l'>n</th><th>E, eV</th><th>E/n, eV</th>"
             "<th>d<sub>min</sub>, Å</th><th>f<sub>max</sub></th>"
-            "<th>стартов</th><th>минимумов</th><th>ΔE₂, meV</th>"
+            "<th>starts</th><th>minima</th><th>ΔE₂, meV</th>"
             "<th>Δ²E, meV</th><th>DFT E/n</th><th>MACE−DFT, meV/atom</th>"
             "<th class='l'></th></tr>")
     rows = []
@@ -192,9 +192,9 @@ def _summary_block(summary, note=""):
         d2 = s.get("delta2_ev")
         flags = []
         if s.get("extrapolated"):
-            flags.append("<span class='flag-x'>экстраполяция</span>")
+            flags.append("<span class='flag-x'>extrapolation</span>")
         if s.get("converged") is False:
-            flags.append("<span class='flag-x'>BFGS не сошёлся</span>")
+            flags.append("<span class='flag-x'>BFGS not converged</span>")
         flag = " ".join(flags)
         rows.append(
             "<tr>"
@@ -213,7 +213,7 @@ def _summary_block(summary, note=""):
             "</tr>")
     charts = _svg_energy_curve(summary) + _svg_delta2(summary)
     return (
-        "<h3>Минимумы по размерам</h3>"
+        "<h3>Minima by size</h3>"
         + (f"<div class='note'>{note}</div>" if note else "")
         + f"<table>{head}{''.join(rows)}</table>"
         + (f"<div class='charts'>{charts}</div>" if charts else "")
@@ -221,7 +221,7 @@ def _summary_block(summary, note=""):
 
 
 def generate_html(structures, output_path, summary=None, note=""):
-    # Подготавливаем данные для JS
+    # Prepare data for JS
     js_structures = []
     for s in structures:
         atoms_list = [{"el": el, "x": x, "y": y, "z": z} for el, x, y, z in s["atoms"]]
@@ -231,34 +231,34 @@ def generate_html(structures, output_path, summary=None, note=""):
         dists = compute_distances(s["atoms"])
         
         info_lines = [
-            f"<b>Кластер:</b> {formula}",
-            f"<b>Число атомов:</b> {s['n_atoms']}",
+            f"<b>Cluster:</b> {formula}",
+            f"<b>Atoms:</b> {s['n_atoms']}",
         ]
-        # Размерность показываем только если она >= 0 (для оптимизированных может быть -1)
+        # Show dim only when it is >= 0 (optimized structures may have -1)
         if s["dim"] >= 0:
-            info_lines.append(f"<b>Размерность (генерация):</b> {s['dim']}D")
+            info_lines.append(f"<b>Dim (generation):</b> {s['dim']}D")
 
         if "single" in dists:
-            info_lines.append(f"<b>Расстояние Cu–Cu:</b> {dists['single']:.4f} Å")
+            info_lines.append(f"<b>Cu-Cu distance:</b> {dists['single']:.4f} Å")
         elif "min" in dists:
-            info_lines.append(f"<b>Мин. расстояние:</b> {dists['min']:.4f} Å")
-            info_lines.append(f"<b>Макс. расстояние:</b> {dists['max']:.4f} Å")
+            info_lines.append(f"<b>Min distance:</b> {dists['min']:.4f} Å")
+            info_lines.append(f"<b>Max distance:</b> {dists['max']:.4f} Å")
             
         if s["energy"] is not None:
-            info_lines.append(f"<b>Энергия:</b> {s['energy']:.6f} eV")
+            info_lines.append(f"<b>Energy:</b> {s['energy']:.6f} eV")
 
         if s["be_per_atom"] is not None:
-            info_lines.append(f"<b>Энергия связи:</b> {s['be_per_atom']:.4f} eV/atom")
+            info_lines.append(f"<b>Binding energy:</b> {s['be_per_atom']:.4f} eV/atom")
 
         if s["gap"] is not None:
             info_lines.append(f"<b>HOMO-LUMO gap:</b> {s['gap']:.4f} eV")
         else:
-            info_lines.append(f"<b>HOMO-LUMO gap:</b> <span style='color:#888;'>н/д</span>")
+            info_lines.append(f"<b>HOMO-LUMO gap:</b> <span style='color:#888;'>n/a</span>")
 
         if s["mag"] is not None:
-            info_lines.append(f"<b>Магнитный момент:</b> {s['mag']:.4f} μB")
+            info_lines.append(f"<b>Magnetic moment:</b> {s['mag']:.4f} μB")
         else:
-            info_lines.append(f"<b>Магнитный момент:</b> <span style='color:#888;'>н/д</span>")
+            info_lines.append(f"<b>Magnetic moment:</b> <span style='color:#888;'>n/a</span>")
             
         js_structures.append({
             "atoms": atoms_list,
@@ -277,7 +277,7 @@ def generate_html(structures, output_path, summary=None, note=""):
     <style>
         body {{ margin: 0; overflow: hidden; background-color: {BACKGROUND_COLOR}; font-family: Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; }}
         
-        /* Верхняя панель с галереей */
+        /* Top gallery panel */
         #gallery-container {{
             height: 140px;
             background-color: {GALLERY_BG};
@@ -317,7 +317,7 @@ def generate_html(structures, output_path, summary=None, note=""):
             pointer-events: none;
         }}
         
-        /* Кнопки скролла */
+        /* Scroll buttons */
         .scroll-btn {{
             width: 40px; height: 100%;
             background: rgba(0,0,0,0.5);
@@ -327,14 +327,14 @@ def generate_html(structures, output_path, summary=None, note=""):
         }}
         .scroll-btn:hover {{ background: rgba(0,0,0,0.8); }}
 
-        /* Главное окно 3D */
+        /* Main 3D view */
         #main-view {{
             flex-grow: 1;
             position: relative;
         }}
         canvas {{ display: block; }}
 
-        /* Панель информации */
+        /* Info panel */
         #panel {{
             position: absolute; top: 20px; right: 20px; width: 300px;
             color: #ddd; font-size: 13px; background: rgba(0,0,0,0.7);
@@ -344,14 +344,14 @@ def generate_html(structures, output_path, summary=None, note=""):
         #panel h3 {{ margin: 0 0 10px 0; color: #fff; font-size: 16px; border-bottom: 1px solid #555; padding-bottom: 6px; }}
         #panel .hint {{ color: #9ab; font-size: 12px; margin-top: 15px; border-top: 1px solid #333; padding-top: 10px; }}
         
-        /* Кнопка сброса */
+        /* Reset button */
         #btn-reset {{
             position: absolute; bottom: 20px; left: 20px; z-index: 10;
             padding: 10px 16px; border-radius: 6px; background: rgba(30,40,60,0.9);
             color: #ddd; font-size: 14px; cursor: pointer; border: 1px solid #445566;
         }}
         #btn-reset:hover {{ background: rgba(60,80,110,0.95); color: #fff; }}
-            /* Отчёт: минимумы по размерам, E/n и Δ²E */
+            /* Report: minima by size, E/n and Δ²E */
         #summary {{
             flex-shrink: 0; max-height: 34vh; overflow: auto;
             background: {GALLERY_BG}; border-bottom: 2px solid #445566;
@@ -376,26 +376,26 @@ def generate_html(structures, output_path, summary=None, note=""):
 <body>
     <div id="summary">{summary_html}</div>
 
-    <!-- Верхняя панель галереи -->
+    <!-- Top gallery panel -->
     <div id="gallery-container">
         <button class="scroll-btn" id="scroll-left">&#10094;</button>
         <div id="gallery"></div>
         <button class="scroll-btn" id="scroll-right">&#10095;</button>
     </div>
 
-    <!-- Основное окно -->
+    <!-- Main view -->
     <div id="main-view">
         <div id="panel">
-            <h3>Информация</h3>
-            <div id="info-content">Выберите структуру</div>
+            <h3>Info</h3>
+            <div id="info-content">Select a structure</div>
             <div class="hint">
-                <b>Управление:</b><br>
-                ЛКМ — вращение<br>
-                Колесо — зум<br>
-                Двойной клик — сброс
+                <b>Controls:</b><br>
+                LMB - rotate<br>
+                Wheel - zoom<br>
+                Double click - reset
             </div>
         </div>
-        <button id="btn-reset">Сброс камеры</button>
+        <button id="btn-reset">Reset camera</button>
     </div>
 
     <script type="importmap">
@@ -410,7 +410,7 @@ def generate_html(structures, output_path, summary=None, note=""):
         const BG_COLOR = '{BACKGROUND_COLOR}';
 
         // ==========================================
-        // 1. Настройка сцены (основное окно)
+        // 1. Scene setup (main view)
         // ==========================================
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(BG_COLOR);
@@ -446,7 +446,7 @@ def generate_html(structures, output_path, summary=None, note=""):
         }}
         updateCamera();
 
-        // Очистка группы и загрузка новой молекулы
+        // Clear the group and load a new molecule
         function loadStructure(index) {{
             while(moleculeGroup.children.length > 0) {{ 
                 moleculeGroup.remove(moleculeGroup.children[0]); 
@@ -477,7 +477,7 @@ def generate_html(structures, output_path, summary=None, note=""):
             document.querySelector(`.thumb[data-index="${{index}}"]`).classList.add('active');
         }}
 
-        // Управление мышью
+        // Mouse controls
         const dom = renderer.domElement;
         let isDragging = false, lastX = 0, lastY = 0;
         dom.addEventListener('pointerdown', (e) => {{
@@ -524,7 +524,7 @@ def generate_html(structures, output_path, summary=None, note=""):
         }});
 
         // ==========================================
-        // 2. Настройка миниатюр (Галерея)
+        // 2. Thumbnails setup (gallery)
         // ==========================================
         const galleryDiv = document.getElementById('gallery');
         structuresData.forEach((data, index) => {{
@@ -594,9 +594,9 @@ def generate_html(structures, output_path, summary=None, note=""):
 
     with open(output_path, "w", encoding="utf-8") as f: 
         f.write(html)
-    print(f"HTML сохранён: {output_path}")
+    print(f"HTML saved: {output_path}")
 
-# ---------- ПУБЛИЧНАЯ ФУНКЦИЯ ДЛЯ ИМПОРТА ----------
+# ---------- PUBLIC FUNCTION FOR IMPORT ----------
 def structure_to_html(xyz_path: str, output_html: str = None,
                       summary=None, note: str = "") -> str:
     """Render the gallery; `summary` adds the per-size report table above it."""
@@ -606,15 +606,15 @@ def structure_to_html(xyz_path: str, output_html: str = None,
 
     structures = read_all_structures(xyz_path)
     if not structures:
-        raise ValueError(f"Не найдено структур в {xyz_path}")
+        raise ValueError(f"No structures found in {xyz_path}")
 
     generate_html(structures, output_html, summary=summary, note=note)
     return output_html
 
-# ---------- ЗАПУСК КАК САМОСТОЯТЕЛЬНОГО СКРИПТА ----------
+# ---------- STANDALONE SCRIPT ENTRY POINT ----------
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Использование: python xyz_to_html.py input.xyz [output.html]")
+        print("Usage: python xyz_to_html.py input.xyz [output.html]")
         sys.exit(1)
     output_path = sys.argv[2] if len(sys.argv) > 2 else None
     structure_to_html(sys.argv[1], output_path)

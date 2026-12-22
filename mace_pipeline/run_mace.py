@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-MACE-пайплайн, отдельно от мастера.
+MACE pipeline, separate from the master.
 
-1. Читает блокчейн элемента: results/<element>/blocks/*.zip (dft.json).
-2. Собирает train.xyz (extxyz: energy eV, forces eV/Å).
-3. Fine-tune MACE (mace_run_train, foundation_model из конфига).
-4. Ищет минимумы BFGS по случайным стартовым кластерам (find_minimum.py).
-5. Строит HTML со структурами (xyz_to_html.py).
+1. Reads the element's blockchain: results/<element>/blocks/*.zip (dft.json).
+2. Builds train.xyz (extxyz: energy eV, forces eV/Å).
+3. Fine-tunes MACE (mace_run_train, foundation_model from the config).
+4. Searches BFGS minima from random starting clusters (find_minimum.py).
+5. Builds HTML with the structures (xyz_to_html.py).
 
-Запуск (из любого места):
+Run (from any directory):
 
     python3 mace_pipeline/run_mace.py
     python3 mace_pipeline/run_mace.py --config mace_pipeline/config.json
     python3 mace_pipeline/run_mace.py --element Fe --skip-train --model path/to.model
 
-Мастер это не импортирует и не запускает: MACE живёт только здесь.
+The master neither imports nor runs this: MACE lives only here.
 """
 
 import argparse
@@ -58,7 +58,7 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
         try:
             header, dft, _txs, _names = chain_mod.read_block(b["path"])
         except Exception as e:  # noqa: BLE001
-            print(f"  ⚠ блок {b['name']}: {e}")
+            print(f"  ! block {b['name']}: {e}")
             continue
         geom = dft.get("geometry")
         energy = dft.get("energy_ev")
@@ -137,7 +137,7 @@ def resolve_target(frames: list[dict], mode: str, log=print):
                 f"E_form excluded")
         frames = keep
     if not frames:
-        raise SystemExit("не осталось кадров с выбранной целевой энергией")
+        raise SystemExit("no frames left for the selected target energy")
     for fr in frames:
         fr["ref_energy"] = (fr["e_form_total_ev"] if mode == "formation"
                             else float(fr["energy"]))
@@ -176,11 +176,11 @@ def split_by_group(frames: list[dict], fraction: float, log=print):
 
 def write_dataset(frames: list[dict], element: str, path: str):
     """
-    extxyz в формате MACE: энергия и силы под именами REF_energy/REF_forces.
+    extxyz in MACE format: energy and forces under REF_energy/REF_forces.
 
-    MACE по умолчанию ищет именно эти ключи; с голыми energy/forces
-    `mace_run_train` падает с «None of REF_energy, REF_forces found».
-    Энергия — в eV, силы — в eV/Å (как в dft.json), так что пересчёт не нужен.
+    MACE looks for exactly these keys by default; with bare energy/forces
+    `mace_run_train` fails with "None of REF_energy, REF_forces found".
+    Energy is in eV, forces in eV/Å (as in dft.json), so no conversion is needed.
     """
     import numpy as np
     from ase import Atoms
@@ -202,7 +202,7 @@ def write_dataset(frames: list[dict], element: str, path: str):
                       positions=np.asarray(fr["geometry"], dtype=float))
         ref = float(fr.get("ref_energy", fr["energy"]))
         atoms.info["REF_energy"] = ref
-        atoms.info["energy"] = ref                      # для чтения глазами
+        atoms.info["energy"] = ref                      # for human reading
         atoms.info["energy_absolute_ev"] = float(fr["energy"])
         if fr.get("e_form_per_atom_ev") is not None:
             atoms.info["e_form_per_atom_ev"] = float(fr["e_form_per_atom_ev"])
@@ -247,25 +247,25 @@ def train_model(cfg: dict, dataset: str, output_dir: str,
     foundation = str(cfg.get("foundation_model") or "").strip()
     if foundation:
         cmd += ["--foundation_model", foundation]
-        # Путь к .model (а не имя вроде "small") MACE трактует как multiheads
-        # finetuning и требует атомные энергии. "average" считает их методом
-        # наименьших квадратов по нашему датасету — этого достаточно.
-        # Имя-строка ("small") скачивает модель И 10k структур MP для replay,
-        # то есть без интернета не работает — поэтому по умолчанию путь.
+        # A path to a .model (not a name like "small") is treated by MACE as
+        # multihead finetuning and requires atomic energies. "average" fits them
+        # by least squares over our dataset - that is enough.
+        # A name string ("small") downloads the model AND 10k MP structures for
+        # replay, so it does not work offline - hence the path by default.
         e0s = str(cfg.get("E0s") or "").strip()
         if e0s:
             cmd += ["--E0s", e0s]
     else:
         cmd += ["--E0s", str(cfg.get("E0s", "average"))]
-        print("  (foundation_model пуст — обучение с нуля, E0s=average)")
+        print("  (foundation_model is empty - training from scratch, E0s=average)")
     print("  $ " + " ".join(cmd))
     try:
         subprocess.run(cmd, check=True)
     except FileNotFoundError:
-        print("✗ mace_run_train не найден (нужен mace-torch)")
+        print("[x] mace_run_train not found (mace-torch is required)")
         return None
     except subprocess.CalledProcessError as e:
-        print(f"✗ mace_run_train завершился с кодом {e.returncode}")
+        print(f"[x] mace_run_train exited with code {e.returncode}")
         return None
 
     models = sorted(glob.glob(os.path.join(output_dir, "**", "*.model"), recursive=True),
@@ -349,8 +349,8 @@ def build_starts(element: str, sizes: list[int], frames: list[dict],
         if need > 0:
             starts += _random_starts(element, n, dim, need, seed, diameter,
                                      min_d, max_d)
-        log(f"  n={n}: {len(starts)} стартов "
-            f"({from_chain} из цепочки, {max(0, need)} случайных)")
+        log(f"  n={n}: {len(starts)} starts "
+            f"({from_chain} from the chain, {max(0, need)} random)")
         out.extend(starts)
     return out
 
@@ -439,39 +439,39 @@ def build_summary(results: dict, chain_frames: list[dict],
 
 
 def main():
-    ap = argparse.ArgumentParser(description="MACE-пайплайн поверх блокчейна (отдельно от мастера)")
+    ap = argparse.ArgumentParser(description="MACE pipeline over the blockchain (separate from the master)")
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
-    ap.add_argument("--element", default=None, help="переопределить элемент из конфига")
+    ap.add_argument("--element", default=None, help="override the element from the config")
     ap.add_argument("--results-dir", default=None)
     ap.add_argument("--cache", default=None,
-                    help="кэш лёгкого клиента (mace_pipeline/light/cache): "
-                         "кадры берутся из него, а не из локальных блоков")
+                    help="cache of the light client (mace_pipeline/light/cache): "
+                         "frames are taken from it, not from local blocks")
     ap.add_argument("--require-verified", action="store_true",
-                    help="брать только кадры с пересчитанными E/F "
-                         "(режим hash их не пересчитывает)")
+                    help="take only frames with recomputed E/F "
+                         "(the hash mode does not recompute them)")
     ap.add_argument("--output-dir", default=None)
-    ap.add_argument("--model", default=None, help="готовая .model (пропустить обучение)")
+    ap.add_argument("--model", default=None, help="a ready .model (skip training)")
     ap.add_argument("--skip-train", action="store_true")
     ap.add_argument("--skip-search", action="store_true")
     ap.add_argument("--multiplicity", default=None,
-                    help="1|2|... или auto: по умолчанию берётся самое частое "
-                         "значение, смесь спиновых состояний не обучается")
+                    help="1|2|... or auto: by default the most frequent "
+                         "value is used; a mix of spin states is not trained")
     ap.add_argument("--target", default=None,
                     choices=["auto", "formation", "absolute"],
                     help="MACE target: formation energy (E - sum n_i E_i) or the "
                          "absolute total energy; auto = formation when complete")
     ap.add_argument("--split", default=None, choices=["group", "random"],
-                    help="group: делить по seed, чтобы дубликаты не утекли в valid")
+                    help="group: split by seed so duplicates do not leak into valid")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
     if args.element:
         cfg["element"] = args.element
-    # element — слаг системы и часть путей (results/<element>): без проверки
-    # "../../.." читает и пишет вне каталога проекта
+    # element is the system slug and part of paths (results/<element>): without
+    # validation "../../.." reads and writes outside the project directory
     import re as _re
     if not _re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,63}", str(cfg.get("element") or "")):
-        raise SystemExit("элемент/система: латиница, цифры, . _ - (например cu3, al2o3)")
+        raise SystemExit("element/system: letters, digits, . _ - (for example cu3, al2o3)")
     if args.results_dir:
         cfg["results_dir"] = os.path.abspath(args.results_dir)
     if args.output_dir:
@@ -479,8 +479,8 @@ def main():
 
     element = cfg["element"]
     print("=" * 70)
-    print(f"MACE-пайплайн: элемент {element}")
-    print(f"  блокчейн : {os.path.join(cfg['results_dir'], element, 'blocks')}")
+    print(f"MACE pipeline: element {element}")
+    print(f"  blockchain: {os.path.join(cfg['results_dir'], element, 'blocks')}")
     print(f"  output   : {cfg['output_dir']}")
     print("=" * 70)
 
@@ -490,17 +490,17 @@ def main():
     else:
         frames = read_blocks(element, cfg["results_dir"])
     if not frames:
-        print("✗ Нет кадров с geometry/energy — обучать не на чем")
+        print("[x] No frames with geometry/energy - nothing to train on")
         return 1
     formation_energies(frames, element)
-    print(f"Кадров из блокчейна: {len(frames)} (блоки {frames[0]['seq']}..{frames[-1]['seq']})")
+    print(f"Frames from the blockchain: {len(frames)} (blocks {frames[0]['seq']}..{frames[-1]['seq']})")
 
     os.makedirs(cfg["output_dir"], exist_ok=True)
     multiplicity = args.multiplicity if args.multiplicity is not None \
         else cfg.get("multiplicity", "auto")
     frames = selection.select_frames(frames, multiplicity=multiplicity)
     if not frames:
-        print("✗ после фильтра не осталось кадров (multiplicity)")
+        print("[x] no frames left after the filter (multiplicity)")
         return 1
     # The chain's own frames drive three things below: the search sizes (and
     # the extrapolation band above them), the BFGS starts, and the DFT
@@ -523,7 +523,7 @@ def main():
     if valid_frames:
         valid_dataset = os.path.join(cfg["output_dir"], f"{element}_valid.xyz")
         write_dataset(valid_frames, element, valid_dataset)
-    print(f"Датасет: {dataset}" +
+    print(f"Dataset: {dataset}" +
           (f" (+ {valid_dataset})" if valid_dataset else ""))
 
     model = args.model
@@ -532,13 +532,13 @@ def main():
                             valid_dataset=valid_dataset)
         if not model:
             return 1
-        print(f"Модель: {model}")
+        print(f"Model: {model}")
     elif not model and args.skip_train:
-        print("✗ --skip-train без --model")
+        print("[x] --skip-train without --model")
         return 1
 
     if args.skip_search:
-        print("Поиск пропущен (--skip-search)")
+        print("Search skipped (--skip-search)")
         return 0
 
     from mace.calculators import MACECalculator
@@ -547,15 +547,15 @@ def main():
     search = cfg["search"]
     sizes = selection.search_sizes(chain_frames, search)
     if not sizes:
-        print("✗ Не удалось определить размеры для поиска")
+        print("[x] Could not determine sizes for the search")
         return 1
     starts = build_starts(element, sizes, chain_frames, search)
     if not starts:
-        print("✗ Не удалось сгенерировать стартовые структуры")
+        print("[x] Could not generate starting structures")
         return 1
     start_xyz = os.path.join(cfg["output_dir"], f"{element}_start.xyz")
     write(start_xyz, starts, format="extxyz")
-    print(f"Стартовых структур: {len(starts)} → {start_xyz}")
+    print(f"Starting structures: {len(starts)} → {start_xyz}")
 
     calc = MACECalculator(model_paths=model, device=cfg["device"])
     best_xyz = os.path.join(cfg["output_dir"], f"{element}_best.xyz")
@@ -566,7 +566,7 @@ def main():
     )
     for n, r in sorted(results.items()):
         print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "
-              f"минимумов {r.get('distinct', '?')}")
+              f"minima {r.get('distinct', '?')}")
 
     # The page shows ONE best structure per size (the per-size minima), not
     # every relaxed start: ten dimers with slightly different energies were the
@@ -580,11 +580,11 @@ def main():
         note = (f"model: {os.path.basename(str(model))} | dataset "
                 f"{len(frames)} frames | sizes {sizes[0]}..{sizes[-1]} | "
                 f"{int(search.get('count', 20))} starts per size | "
-                f"«минимум» = лучший из стартов, не доказанный глобальный")
+                f"'minimum' = best of the starts, not a proven global one")
         xyz_to_html.structure_to_html(minima_xyz, html, summary=summary, note=note)
         print(f"HTML: {html}")
 
-    print("Готово")
+    print("Done")
     return 0
 
 

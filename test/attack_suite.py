@@ -1386,7 +1386,7 @@ def main_run():
     if broken:
         print("\nBROKEN (the protocol accepted an attack or did not reject it):")
         for name, _, is_attack, extra in broken:
-            print(f"  ✗ {name} {extra}")
+            print(f"  x {name} {extra}")
     print("=" * 66)
     return 1 if broken else 0
 

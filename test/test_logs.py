@@ -116,9 +116,9 @@ def check_sink():
                 fails.append("json record differs: %r" % (rec,))
 
         stream = run(True)
-        applog.event("e", event="test.unicode", where="Ку, мир")
+        applog.event("e", event="test.unicode", where="\u041a\u0443, \u043c\u0438\u0440")
         rec = json.loads(stream.getvalue())
-        if rec.get("where") != "Ку, мир":
+        if rec.get("where") != "\u041a\u0443, \u043c\u0438\u0440":
             fails.append("non-ascii field mangled: %r" % (rec.get("where"),))
 
         stream = run(True)

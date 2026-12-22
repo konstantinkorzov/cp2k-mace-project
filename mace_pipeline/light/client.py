@@ -358,7 +358,7 @@ def sync(sources: list, element: str, cache: str, *,
             if os.path.exists(path):
                 os.remove(path)
             manifest["blocks"][str(seq)] = {"status": "bad", "problems": problems[:3]}
-            log(f"  ✗ block {seq}: {problems[0]}")
+            log(f"  [x] block {seq}: {problems[0]}")
             stop = True
             break
         with open(path, "wb") as f:
@@ -425,7 +425,7 @@ def sync(sources: list, element: str, cache: str, *,
                 sampled += 1
             else:
                 info["physics_problems"] = list(why)[:3]
-            log(f"  {'✓' if ok else '✗'} block {seq}: "
+            log(f"  {'[ok]' if ok else '[x]'} block {seq}: "
                 f"{'E/F recomputed' if ok else (list(why) or ['mismatch'])[0]}")
         manifest["physics_checked"] = sampled
         _save_manifest(manifest_path, manifest)

@@ -484,7 +484,7 @@ def identity_tests():
     check("private key is 256 bits", len(a["private_key"]) == 64, a["private_key"][:16] + "...")
     check("public key is 32 bytes", len(bytes.fromhex(a["public_key"])) == 32)
     check("pubkey_hash is an address with a checksum", crypto.address_is_valid(a["pubkey_hash"]),
-          a["pubkey_hash"][:12] + "…")
+          a["pubkey_hash"][:12] + "...")
     check("different names give different ids", a["pubkey_hash"] != b["pubkey_hash"])
     check("every run gives a new pair",
           identity.make_identity("alpha")["pubkey_hash"] != a["pubkey_hash"])
@@ -724,7 +724,7 @@ def money_int_tests():
               not ok and reasons.has_code(problems, reasons.TX_VALUE_TYPE), problems)
 
         fee_cb = chain.tx_fee(chain.make_coinbase(1, owner), {})
-        check("tx_fee(coinbase) — int 0", type(fee_cb) is int and fee_cb == 0, repr(fee_cb))
+        check("tx_fee(coinbase) - int 0", type(fee_cb) is int and fee_cb == 0, repr(fee_cb))
 
         fee, _ = chain._check_txs([], {}, "t")
         check("_check_txs returns int", type(fee) is int, repr(fee))
@@ -781,7 +781,7 @@ def wire_tests():
           wire.encode({"x": [1, {"y": 2.5}]}) ==
           wire.encode({"x": [1, {"y": 2.5}]}))
     check("wire: a string is UTF-8 with a length",
-          wire.encode("é") == b"\x05\x02\xc3\xa9", wire.encode("é").hex())
+          wire.encode("\u00e9") == b"\x05\x02\xc3\xa9", wire.encode("\u00e9").hex())
     check("wire: NaN/Inf have separate tags (the hash is defined)",
           wire.encode(float("nan")) == b"\x09"
           and wire.encode(float("inf")) == b"\x0a"
@@ -1507,7 +1507,7 @@ def format_vector_tests():
 
     sources = [
         (os.path.join(PROJECT_ROOT, "doc", "ru", "FORMAT.md"),
-         "## Примеры (эталонные векторы)"),
+         "## \u041f\u0440\u0438\u043c\u0435\u0440\u044b (\u044d\u0442\u0430\u043b\u043e\u043d\u043d\u044b\u0435 \u0432\u0435\u043a\u0442\u043e\u0440\u044b)"),
         (os.path.join(PROJECT_ROOT, "doc", "en", "FORMAT.md"),
          "## Examples (reference vectors)"),
     ]
@@ -1711,7 +1711,7 @@ def address_tests():
               and crypto.address_v2_from_keys(
                   bytes.fromhex(key["public_key"]),
                   bytes.fromhex(key["pq_public_key"])) == key["address"],
-              key["address"][:12] + "…")
+              key["address"][:12] + "...")
         # A seed is sealed with its address in the AAD: a blob moved to another
         # key must not decrypt (otherwise a wrong seed would sign for it).
         imported = wallet.add_imported_key(os.urandom(32))

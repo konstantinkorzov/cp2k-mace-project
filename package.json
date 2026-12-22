@@ -1,7 +1,7 @@
 {
   "name": "cp2k-mace-project",
   "version": "1.0.0",
-  "description": "Пайплайн для генерации структур Cu₂, расчёта их в CP2K, дообучения MACE-модели и поиска глобального минимума энергии с визуализацией результата.",
+  "description": "Pipeline for generating Cu₂ cluster structures, running CP2K calculations, fine-tuning a MACE model and finding the global energy minimum with result visualization.",
   "main": "./src/webserver/index.js",
   "scripts": {
     "start": "node ./src/webserver/index.js",

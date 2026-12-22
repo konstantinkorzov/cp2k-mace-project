@@ -1,4 +1,4 @@
-# Единые окончания строк: в репозитории — LF, скрипты — LF всегда
+# Consistent line endings: LF in the repository, scripts always LF
 * text=auto
 *.sh text eol=lf
 *.py  text eol=lf

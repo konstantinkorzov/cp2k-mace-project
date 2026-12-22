@@ -106,7 +106,7 @@ def setup_logger(worker_id: str, log_dir: str):
 # must not overwrite each other. Env still wins over the file.
 WORKER_CONFIG_NAME = "worker.json"
 # Defaults; the operator may raise them per worker (worker.json, env wins) for
-# a slowly converging system (TODO §8).
+# a slowly converging system (TODO section 8).
 LOCAL_CP2K_TIMEOUT = 86400
 MAX_LOCAL_SCF = 10_000
 # The master accepts a state only if the SCF from it converges in 3 steps. Do
@@ -178,7 +178,7 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     for key, env_name in (("mpi_ranks", "WORKER_MPI_RANKS"),
                           ("omp_threads", "WORKER_OMP_THREADS"),
                           ("print_level", "WORKER_PRINT_LEVEL"),
-                          # stopping rules of a slow run (TODO §8)
+                          # stopping rules of a slow run (TODO section 8)
                           ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
                           ("max_scf", "WORKER_MAX_SCF"),
                           # whole template run (SCF + local check) deadline
@@ -198,7 +198,7 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                 cfg[key] = number
         except (TypeError, ValueError):
             print(f"[Worker] ! worker.json -> cp2k.{key}={value!r} - skipping")
-    # Limits of a slow run (TODO §8): a stopping rule, not physics. Env wins,
+    # Limits of a slow run (TODO section 8): a stopping rule, not physics. Env wins,
     # then worker.json -> cp2k, then the default; max_scf falls
     # back to the master's profile value carried by the task. The block keeps
     # the profile and the master re-runs the state with RESTART_VERIFY_SCF = 3,

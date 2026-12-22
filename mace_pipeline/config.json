@@ -2,7 +2,7 @@
   "element": "Cu",
   "results_dir": "../results",
   "output_dir": "../mace_output",
-  "_foundation_model": "Путь к предобученной модели (в образе). Имя вроде 'small' заставляет MACE скачивать модель и 10k структур Materials Project — без интернета не работает.",
+  "_foundation_model": "Path to the pretrained model (baked into the image). A name like 'small' makes MACE download the model and 10k Materials Project structures - needs internet.",
   "foundation_model": "/opt/mace-models/mace-mp-0-small.model",
   "device": "cpu",
   "seed": 42,
@@ -13,7 +13,7 @@
   "eval_interval": 5,
   "energy_weight": 1.0,
   "forces_weight": 10.0,
-  "_search": "n_atoms: auto = размеры из цепочки + extra_sizes сверху (там модель экстраполирует); можно число или список. count — стартов на КАЖДЫЙ размер: сначала геометрии из цепочки (chain_starts), остаток — случайные. chain_starts=false — только случайные.",
+  "_search": "n_atoms: auto = sizes from the chain + extra_sizes above (where the model extrapolates); a number or a list is allowed. count - starts per size: first geometries from the chain (chain_starts), the rest are random. chain_starts=false - random starts only.",
   "search": {
     "n_atoms": "auto",
     "extra_sizes": 3,
@@ -28,7 +28,7 @@
   },
   "html_name": "structures.html",
   "E0s": "average",
-  "_multiplicity": "per_size — у каждого размера своё основное спиновое состояние (чётность электронов: Cu2/Cu4 синглет, Cu3/Cu5 дублет); auto — одно на модель, выбрасывает целые размеры; число — только это состояние.",
+  "_multiplicity": "per_size - each size gets its own ground spin state (electron parity: Cu2/Cu4 singlet, Cu3/Cu5 doublet); auto - one per model, drops whole sizes; a number - only that state.",
   "multiplicity": "per_size",
   "split": "group",
   "target": "auto"

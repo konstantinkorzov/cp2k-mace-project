@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Модуль поиска ЛУЧШЕГО НАЙДЕННОГО минимума для каждого размера кластера.
-Проходит по всем структурам в xyz_path, группирует по числу атомов,
-оптимизирует каждую BFGS, выбирает структуру с минимальной энергией
-для каждого n_atoms.
+Find the BEST FOUND minimum for each cluster size.
 
-Может использоваться как:
-  - самостоятельный скрипт: python find_minimum.py
-  - модуль: from find_minimum import run_find_minimum
+Walks all structures in xyz_path, groups them by atom count, relaxes each with
+BFGS and picks the structure with the lowest energy for every n_atoms.
+
+Can be used as:
+  - a standalone script: python find_minimum.py
+  - a module: from find_minimum import run_find_minimum
 """
 
 import os
@@ -28,29 +28,28 @@ def run_find_minimum(
     steps: int = 100,
 ):
     """
-    Оптимизирует все структуры из xyz_path, группирует по числу атомов,
-    для каждой группы выбирает структуру с минимальной энергией. Это лучший
-    из стартов, а не доказанный глобальный минимум: BFGS доказывает только
-    локальную стационарность.
+    Relax every structure in xyz_path, group by atom count, and pick the
+    lowest-energy structure of each group. This is the best of the starts,
+    not a proven global minimum: BFGS proves only local stationarity.
 
-    Сохраняет:
-      - <output_xyz без .xyz>_n<N>.xyz для каждой группы N атомов
-      - logfile (лог BFGS для лучшей структуры каждого размера)
-      - <output_xyz без .xyz>_all_optimized.xyz (все оптимизированные)
+    Saves:
+      - <output_xyz without .xyz>_n<N>.xyz for each group of N atoms
+      - logfile (BFGS log of the best structure of each size)
+      - <output_xyz without .xyz>_all_optimized.xyz (all optimized)
 
-    Возвращает словарь {n_atoms: {energy, distance, fmax, nsteps, best_index}}.
+    Returns {n_atoms: {energy, distance, fmax, nsteps, best_index}}.
     """
     all_atoms = read(xyz_path, index=":")
     n_structs = len(all_atoms)
-    print(f"Загружено {n_structs} структур из {xyz_path}")
+    print(f"Loaded {n_structs} structures from {xyz_path}")
 
-    # Группируем индексы по числу атомов
+    # Group indices by atom count
     groups = {}
     for i, atoms in enumerate(all_atoms):
         n = len(atoms)
         groups.setdefault(n, []).append(i)
 
-    print(f"Найдено групп по числу атомов: {sorted(groups.keys())}")
+    print(f"Groups by atom count: {sorted(groups.keys())}")
 
     base, ext = os.path.splitext(output_xyz)
     all_opt_path = f"{base}_all_optimized{ext}"
@@ -59,7 +58,8 @@ def run_find_minimum(
 
     for n_atoms, indices in sorted(groups.items()):
         print("\n" + "=" * 50)
-        print(f"ОБРАБОТКА КЛАСТЕРОВ С n_atoms = {n_atoms} ({len(indices)} структур)")
+        print(f"PROCESSING CLUSTERS WITH n_atoms = {n_atoms} "
+              f"({len(indices)} structures)")
         print("=" * 50)
 
         best_energy = None
@@ -103,23 +103,24 @@ def run_find_minimum(
                 best_nsteps = opt.nsteps
                 best_converged = converged
 
-        # Сколько РАЗНЫХ минимумов нашли: разные старты часто скатываются в
-        # один и тот же бассейн, и "10 структур" в отчёте - это один минимум.
+        # How many DIFFERENT minima were found: different starts often fall
+        # into the same basin, so "10 structures" in the report can be one
+        # minimum.
         distinct = selection.distinct_minima(finals)
         second_gap = (distinct[1][0] - distinct[0][0]) if len(distinct) > 1 else None
 
-        # Сохраняем лучшую структуру для этого n_atoms
+        # Save the best structure for this n_atoms
         out_n = f"{base}_n{n_atoms}{ext}"
         write(out_n, best_atoms)
 
-        # Переименовываем лог лучшей структуры для этого n_atoms
+        # Rename the BFGS log of the best structure for this n_atoms
         best_log_src = f"{os.path.splitext(logfile)[0]}_n{n_atoms}_struct{best_local_idx:03d}.log"
         best_log_dst = f"{os.path.splitext(logfile)[0]}_n{n_atoms}.log"
         if os.path.exists(best_log_src):
             os.replace(best_log_src, best_log_dst)
 
-        # Ближайшая пара атомов: для димера это единственное расстояние, для
-        # кластера - самая короткая связь (диагностика "схлопнулась ли геометрия").
+        # Closest atom pair: the only distance for a dimer, the shortest bond
+        # for a cluster (diagnoses whether the geometry collapsed).
         positions = np.asarray(best_atoms.get_positions(), dtype=float)
         if len(positions) > 1:
             delta = positions[:, None, :] - positions[None, :, :]
@@ -146,35 +147,35 @@ def run_find_minimum(
             "converged": best_converged,
         }
 
-        print(f"\n  ЛУЧШИЙ ИЗ СТАРТОВ для n={n_atoms}"
-              + ("" if best_converged else " (BFGS не сошёлся!)") + ":")
-        print(f"    Лучшая структура: {best_local_idx+1} из {len(indices)}")
-        print(f"    Энергия: {best_energy:.6f} eV")
+        print(f"\n  BEST OF THE STARTS for n={n_atoms}"
+              + ("" if best_converged else " (BFGS not converged!)") + ":")
+        print(f"    Best structure: {best_local_idx+1} of {len(indices)}")
+        print(f"    Energy: {best_energy:.6f} eV")
         if n_atoms == 2:
-            print(f"    Расстояние между атомами: {d:.4f} Å")
-        print(f"    Макс. сила: {results[n_atoms]['fmax']:.6f} eV/Å")
-        print(f"    Найдено разных минимумов: {len(distinct)} из {len(indices)} стартов"
-              + (f", до следующего {second_gap * 1000:.1f} meV"
+            print(f"    Atom distance: {d:.4f} Å")
+        print(f"    Max force: {results[n_atoms]['fmax']:.6f} eV/Å")
+        print(f"    Distinct minima found: {len(distinct)} of {len(indices)} starts"
+              + (f", gap to next {second_gap * 1000:.1f} meV"
                  if second_gap is not None else ""))
-        print(f"    Сохранено в: {out_n}")
+        print(f"    Saved to: {out_n}")
 
     print("\n" + "=" * 50)
-    print("ИТОГ: ЛУЧШИЕ НАЙДЕННЫЕ МИНИМУМЫ ПО РАЗМЕРАМ")
+    print("SUMMARY: BEST FOUND MINIMA BY SIZE")
     print("=" * 50)
     for n_atoms in sorted(results.keys()):
         r = results[n_atoms]
         print(f"  n={n_atoms}: E = {r['energy']:.6f} eV, "
               f"fmax = {r['fmax']:.4f} eV/Å, "
-              f"минимумов {r.get('distinct', '?')} из {r['n_structures_in_group']} "
-              f"стартов → {r['output_file']}")
+              f"minima {r.get('distinct', '?')} of {r['n_structures_in_group']} "
+              f"starts → {r['output_file']}")
 
-    print(f"\nВсе оптимизированные структуры: {all_opt_path}")
-    print(f"Логи BFGS: {os.path.splitext(logfile)[0]}_n<N>.log")
+    print(f"\nAll optimized structures: {all_opt_path}")
+    print(f"BFGS logs: {os.path.splitext(logfile)[0]}_n<N>.log")
 
     return results
 
 
-# ---------- ЗАПУСК КАК САМОСТОЯТЕЛЬНОГО СКРИПТА ----------
+# ---------- STANDALONE SCRIPT ENTRY POINT ----------
 if __name__ == "__main__":
     model_path = os.environ.get("MACE_MODEL_PATH")
     xyz_path = os.environ.get("MACE_TRAIN_XYZ")
@@ -183,7 +184,7 @@ if __name__ == "__main__":
 
     if not all([model_path, xyz_path, output_xyz, logfile]):
         raise SystemExit(
-            "Для ручного запуска задайте переменные окружения: "
+            "For a manual run set the environment variables: "
             "MACE_MODEL_PATH, MACE_TRAIN_XYZ, MACE_OUTPUT_XYZ, MACE_OPT_LOG"
         )
 

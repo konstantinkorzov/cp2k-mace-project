@@ -135,7 +135,7 @@ def main():
             cache_frames.load_cache_frames(cache, "Cu", require_verified=True)
             check("require-verified refuses hash-only frames", False)
         except SystemExit as e:
-            check("require-verified refuses hash-only frames", "кадров" in str(e), str(e)[:50])
+            check("require-verified refuses hash-only frames", "frames" in str(e), str(e)[:50])
         try:
             frames_bad = cache_frames.load_cache_frames(cache2, "Cu")
         except SystemExit:

@@ -136,10 +136,10 @@ def test_page():
             xyz, os.path.join(tmp, "p.html"), summary=summary, note="test note")
         with open(html, encoding="utf-8") as f:
             text = f.read()
-        check("the report title is there", "Минимумы по размерам" in text)
+        check("the report title is there", "Minima by size" in text)
         check("one row per size", text.count("<tr>") >= 3, text.count("<tr>"))
-        check("the extrapolated size is marked", "экстраполяция" in text)
-        check("an unconverged minimum is marked", "BFGS не сошёлся" in text)
+        check("the extrapolated size is marked", "extrapolation" in text)
+        check("an unconverged minimum is marked", "BFGS not converged" in text)
         check("the note is shown", "test note" in text)
         check("the gallery holds exactly two structures",
               text.count('"formula"') == 2, text.count('"formula"'))

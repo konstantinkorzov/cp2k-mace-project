@@ -84,7 +84,7 @@ def hr(title=""):
 def step(name, status, note=""):
     """status: PASS / WARN / FAIL / SKIP"""
     STEPS.append((name, status, note))
-    mark = {"PASS": "✅", "WARN": "⚠ ", "FAIL": "❌", "SKIP": "— "}[status]
+    mark = {"PASS": "+", "WARN": "!", "FAIL": "X", "SKIP": "-"}[status]
     print(f"[{mark} {status}] {name}" + (f" :: {note}" if note else ""))
     if status in ("FAIL", "WARN"):
         PROBLEMS.append(f"{status}: {name} :: {note}")

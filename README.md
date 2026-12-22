@@ -1,6 +1,6 @@
 # CP2K + MACE — distributed DFT calculations
 
-[Русская версия](README_RU.md)
+[Russian version](README_RU.md)
 
 Documentation: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
 **[Whitepaper](doc/en/WHITEPAPER.md)** ·

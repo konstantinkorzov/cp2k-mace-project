@@ -25,10 +25,10 @@ def load_cache_frames(cache: str, element: str, *, require_verified: bool = Fals
         with open(path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
     except (OSError, ValueError) as e:
-        raise SystemExit(f"кэш не читается ({path}): {e}")
+        raise SystemExit(f"cannot read the cache ({path}): {e}")
     if manifest.get("element") != element:
-        raise SystemExit(f"кэш элемента {manifest.get('element')!r}, "
-                         f"а запрошен {element!r}")
+        raise SystemExit(f"cache element {manifest.get('element')!r}, "
+                         f"but {element!r} was requested")
 
     frames: list[dict] = []
     skipped_verified = 0
@@ -44,7 +44,7 @@ def load_cache_frames(cache: str, element: str, *, require_verified: bool = Fals
             with open(os.path.join(cache, rel), "rb") as f:
                 header, dft, _txs = client.read_zip_bytes(f.read())
         except Exception as e:  # noqa: BLE001
-            log(f"  ! block {seq_str}: не читается ({e})")
+            log(f"  ! block {seq_str}: unreadable ({e})")
             continue
         geometry = dft.get("geometry")
         energy = dft.get("energy_ev")
@@ -63,9 +63,9 @@ def load_cache_frames(cache: str, element: str, *, require_verified: bool = Fals
             "physics_verified": bool(info.get("physics_verified")),
         })
     if not frames:
-        raise SystemExit("в кэше нет кадров с geometry/energy")
+        raise SystemExit("no frames with geometry/energy in the cache")
     if require_verified and skipped_verified:
-        log(f"  ! --require-verified: пропущено {skipped_verified} непроверенных блоков")
+        log(f"  ! --require-verified: skipped {skipped_verified} unverified blocks")
     verified = sum(1 for fr in frames if fr["physics_verified"])
     log(f"  cache frames: {len(frames)} (physics verified: {verified})")
     return frames
