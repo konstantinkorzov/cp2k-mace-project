@@ -10,6 +10,7 @@ No network. Run: python3 test/test_push_sync.py
 
 import gzip
 import hashlib
+import io
 import json
 import os
 import sys
@@ -20,7 +21,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master import push  # noqa: E402
+from dftnet.core import log as applog  # noqa: E402
+from dftnet.master import peer_http, push  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -150,6 +152,80 @@ def main():
                            post_bundle=lambda p, s, d: {"ok": True})
     check("a block without a readable state is not pushed",
           res["ok"] is False and "not readable" in res.get("reason", ""), res)
+
+    # Short error reasons: no urllib3 pool/object reprs in the panel log.
+    class ConnectTimeoutError(OSError):
+        pass
+
+    long_copy = ("_PinnedHTTPConnectionPool(host='10.0.0.5', port=8000): Max "
+                 "retries exceeded with url: /chain/height (Caused by "
+                 "ConnectTimeoutError(<_PinnedHTTPConnection(host='10.0.0.5', "
+                 "port=8000) at 0x7ad3b8745e20>, 'Connection to 10.0.0.5 "
+                 "timed out. (connect timeout=10)'))")
+    check("a connect timeout is a short reason",
+          peer_http.short_error(ConnectTimeoutError(long_copy))
+          == "connection timed out", peer_http.short_error(long_copy))
+    check("a refused connection is a short reason",
+          peer_http.short_error(OSError("NewConnectionError: [Errno 111] "
+                                        "Connection refused"))
+          == "connection refused")
+    check("a short exception text is kept",
+          peer_http.short_error(RuntimeError("down")) == "down")
+
+    # Push logs a dead peer once per reason and does not poke quarantined ones.
+    with tempfile.TemporaryDirectory() as root:
+        d = os.path.join(root, "Cu")
+        os.makedirs(d, exist_ok=True)
+
+        class _Bad:
+            def __init__(self, label=None):
+                self.label = label
+
+            def bad(self, peer):
+                return self.label is not None and self.label in str(peer)
+
+        class _Client:
+            pass
+
+        stream = io.StringIO()
+        applog.configure(stream=stream, level="info")
+        try:
+            failed = {"on": True}
+            sync = push.PushSync(
+                cfg={"output_dir": d, "element": "Cu",
+                     "peers": ["http://10.0.0.5:8000"]},
+                client=lambda: _Client(), local_head=lambda: (4, "h"),
+                peer_wiring=lambda: None, busy=None,
+                verify_busy=RuntimeError, budget_error=RuntimeError,
+                prune_mempool=lambda *a: None, sync_stage=lambda *a: None,
+                block_max_bytes=lambda: 1 << 20)
+            sync._height = lambda _peer, _client: (_ for _ in ()).throw(
+                ConnectTimeoutError(long_copy)) if failed["on"] else {
+                    "element": "Cu", "height": 4, "head_sha256": "h"}
+            sync._round()
+            sync._round()
+            out = stream.getvalue()
+            check("a dead peer is logged once, not every round",
+                  out.count("not pushed") == 1, out)
+            check("the panel log has no urllib3 ConnectTimeoutError text",
+                  "ConnectTimeoutError" not in out
+                  and "_PinnedHTTPConnectionPool" not in out, out)
+            failed["on"] = False
+            sync._round()
+            sync._round()
+            out = stream.getvalue()
+            check("a recovered peer is logged once",
+                  out.count("reachable again") == 1, out)
+
+            stream.truncate(0)
+            stream.seek(0)
+            sync.bad_peers = _Bad("10.0.0.5")
+            failed["on"] = True
+            sync._round()
+            check("a quarantined peer is not pinged by push",
+                  stream.getvalue() == "", stream.getvalue())
+        finally:
+            applog.configure(stream=None, level=None)
 
     print()
     print(f"TOTAL: {TOTAL - FAILED}/{TOTAL} checks passed")

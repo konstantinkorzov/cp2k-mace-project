@@ -534,7 +534,7 @@ class PeerLoop:
                 res = self.sync_one(peer)
             except Exception as e:  # noqa: BLE001 - one peer must not stop the round
                 res = {"ok": False, "accepted": 0,
-                       "errors": [f"sync: {type(e).__name__}: {e}"]}
+                       "errors": [f"sync: {peer_http.short_error(e)}"]}
             if not isinstance(res, dict):
                 res = {"ok": False, "accepted": 0,
                        "errors": ["sync: the peer pass returned no verdict"]}

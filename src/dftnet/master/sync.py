@@ -368,7 +368,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
         r.raise_for_status()
         info = r.json()
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "accepted": 0, "errors": [f"{peer}: {e}"]}
+        return {"ok": False, "accepted": 0,
+                "errors": [f"{peer}: {peer_http.short_error(e)}"]}
     if not isinstance(info, dict):
         return {"ok": False, "accepted": 0,
                 "errors": [f"{peer}: /chain/height answer is not an object"]}

@@ -124,7 +124,8 @@ def push_blocks(peer: str, *, element: str, local_height: int,
     try:
         info = get_height(peer)
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "pushed": 0, "reason": f"{peer}: {e}"}
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: {peer_http.short_error(e)}"}
     if str((info or {}).get("element") or "") != element:
         return {"ok": False, "pushed": 0,
                 "reason": f"{peer}: element {info.get('element')} != {element}"}
@@ -146,7 +147,8 @@ def push_blocks(peer: str, *, element: str, local_height: int,
         try:
             res = post_bundle(peer, seq, data)
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "pushed": pushed, "reason": f"{peer}: {e}"}
+            return {"ok": False, "pushed": pushed,
+                    "reason": f"{peer}: {peer_http.short_error(e)}"}
         if not (res or {}).get("ok"):
             return {"ok": False, "pushed": pushed,
                     "reason": str((res or {}).get("reason") or "refused"),
@@ -238,7 +240,8 @@ def push_fork(peer: str, *, element: str, local_height: int, local_head: str,
     try:
         ans = post_headers(peer, payload)
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "pushed": 0, "reason": f"{peer}: {e}"}
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: {peer_http.short_error(e)}"}
     if not isinstance(ans, dict):
         return {"ok": False, "pushed": 0,
                 "reason": f"{peer}: bad headers answer"}
@@ -274,7 +277,8 @@ def push_fork(peer: str, *, element: str, local_height: int, local_head: str,
         try:
             res = post_bundle(peer, seq, tip, data)
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "pushed": pushed, "reason": f"{peer}: {e}"}
+            return {"ok": False, "pushed": pushed,
+                    "reason": f"{peer}: {peer_http.short_error(e)}"}
         if not (res or {}).get("ok"):
             return {"ok": False, "pushed": pushed,
                     "reason": str((res or {}).get("reason") or "refused")}
@@ -377,6 +381,9 @@ class PushSync:
         self._fork_running = False
         self._fork_tip: str | None = None
         self._last_fork: dict[str, tuple] = {}
+        # peer -> last logged failure reason: a dead peer must not print the
+        # same "not pushed" line on every PUSH_RETRY_SEC round.
+        self._peer_fail: dict[str, str] = {}
         # While a sender pushes a sequence (height > seq), the chain head will
         # move again after this block. get-task pauses so a long CP2K run is not
         # made stale by the next pushed block.
@@ -1056,6 +1063,25 @@ class PushSync:
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Push] ! round: {e}", event="push.error", level="warn")
 
+    def _note_failure(self, peer: str, reason: str) -> None:
+        """Log a push failure once per distinct reason per peer.
+
+        A dead peer used to produce a full exception sentence every
+        PUSH_RETRY_SEC (30 s x N peers); only the state change is worth a
+        line, the repeats go to debug.
+        """
+        previous = self._peer_fail.get(peer)
+        self._peer_fail[peer] = reason
+        level = "debug" if previous == reason else "warn"
+        log.event(f"[Push] {peer}: not pushed ({reason})",
+                  event="push.failed", level=level, peer=peer, reason=reason)
+
+    def _note_recovered(self, peer: str) -> None:
+        """The peer answered again after a logged failure."""
+        if self._peer_fail.pop(peer, None) is not None:
+            log.event(f"[Push] {peer}: reachable again",
+                      event="push.recovered", level="info", peer=peer)
+
     def _round(self) -> None:
         client = self.client()
         if client is None:
@@ -1069,19 +1095,23 @@ class PushSync:
             peer = peer_liveness.normalize(raw_peer)
             if _is_loopback_peer(peer):
                 continue
+            # A quarantined (dead) peer is not poked every 30 s: the shared
+            # negative cache already knows it does not answer (the same rule
+            # as ping_peers/sync_all_peers). Otherwise each round cost a 10 s
+            # timeout and printed ConnectTimeoutError to the panel log.
+            if self.bad_peers is not None and self.bad_peers.bad(peer):
+                continue
             try:
                 info = self._height(peer, client)
             except Exception as e:  # noqa: BLE001
-                log.event(f"[Push] {peer}: not pushed ({e})",
-                          event="push.failed", level="warn", peer=peer,
-                          reason=str(e))
+                self._note_failure(peer, peer_http.short_error(e))
                 continue
             if str((info or {}).get("element") or "") != str(self.cfg["element"]):
-                log.event(f"[Push] {peer}: not pushed (element "
-                          f"{(info or {}).get('element')} != "
-                          f"{self.cfg['element']})", event="push.failed",
-                          level="warn", peer=peer, reason="element mismatch")
+                self._note_failure(
+                    peer, f"element {(info or {}).get('element')} != "
+                          f"{self.cfg['element']}")
                 continue
+            self._note_recovered(peer)
             try:
                 remote = int((info or {}).get("height") or 0)
             except (TypeError, ValueError):
@@ -1096,7 +1126,8 @@ class PushSync:
                         post_bundle=lambda p, s, d: self._post(
                             p, s, d, client, height=local))
                 except Exception as e:  # noqa: BLE001
-                    res = {"ok": False, "pushed": 0, "reason": str(e)}
+                    res = {"ok": False, "pushed": 0,
+                           "reason": peer_http.short_error(e)}
             peer_head = str((info or {}).get("head_sha256") or "")
             divergent = bool(peer_head and peer_head != str(head))
             refusal = (not res.get("ok")) and any(
@@ -1111,7 +1142,8 @@ class PushSync:
                     res = self._push_fork(peer, client, info, local, head,
                                           blocks)
                 except Exception as e:  # noqa: BLE001
-                    res = {"ok": False, "pushed": 0, "reason": str(e)}
+                    res = {"ok": False, "pushed": 0,
+                           "reason": peer_http.short_error(e)}
             if res.get("pushed") and not res.get("fork"):
                 log.event(f"[Push] {peer}: sent {res['pushed']} block(s), height "
                           f"{res.get('height')}", event="push.sent", peer=peer,
@@ -1130,9 +1162,7 @@ class PushSync:
             elif res.get("ok"):
                 self._last_fork.pop(peer, None)
             if not res.get("ok"):
-                log.event(f"[Push] {peer}: not pushed ({res.get('reason')})",
-                          event="push.failed", level="warn", peer=peer,
-                          reason=res.get("reason"))
+                self._note_failure(peer, str(res.get("reason") or "refused"))
                 self._last_fork.pop(peer, None)
 
     def _push_fork(self, peer: str, client, info: dict, local: int, head: str,

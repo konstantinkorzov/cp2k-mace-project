@@ -6,6 +6,7 @@ the master, because it comes from the wallet seed.
 """
 
 import json
+import re
 from typing import Any
 
 import requests
@@ -20,6 +21,42 @@ def _strict_json_loads(text: str):
         raise ValueError(f"non-finite JSON constant: {value}")
 
     return json.loads(text, parse_constant=_reject)
+
+
+def short_error(exc: BaseException | str, *, limit: int = 120) -> str:
+    """A short, stable reason for a failed peer request.
+
+    Requests/urllib3 exceptions carry the pool, URL, object address and
+    timeout in one huge sentence ("_PinnedHTTPConnectionPool(host=...) ...
+    Caused by ConnectTimeoutError(<_PinnedHTTPConnection ... at 0x...>, ...)").
+    Logging that on every retry flooded the panel log, so logs say the plain
+    cause instead ("connection timed out"); the full text is not needed.
+    """
+    text = str(exc or "").strip()
+    names = (" ".join(cls.__name__ for cls in type(exc).__mro__)
+             if isinstance(exc, BaseException) else "")
+    haystack = names + " " + text
+    if "ConnectTimeout" in haystack:
+        return "connection timed out"
+    if "ReadTimeout" in haystack:
+        return "read timed out"
+    if "Connection refused" in text or "Errno 111" in text:
+        return "connection refused"
+    if "NameResolution" in haystack or "getaddrinfo failed" in text:
+        return "name resolution failed"
+    if "Max retries exceeded" in text or "NewConnectionError" in haystack:
+        return "connection failed"
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    if status:
+        return f"HTTP {status}"
+    line = text.splitlines()[-1] if text else ""
+    line = re.sub(r"\s+", " ", line).strip()
+    if len(line) > limit:
+        line = line[:limit - 1].rstrip() + "…"
+    if line:
+        return line
+    return type(exc).__name__ if isinstance(exc, BaseException) else "error"
 
 
 def get(url: str, params: dict | None = None, timeout: float = 10,
