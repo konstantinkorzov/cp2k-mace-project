@@ -126,7 +126,8 @@ function boot(html, { config, hardware } = {}) {
         'document', 'window', 'localStorage', 'fetch', 'setTimeout', 'setInterval',
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
         code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks,'
-        + ' renderWorkers, renderForks };')(
+        + ' renderWorkers, renderForks, logAtBottom, logIsFollowing,'
+        + ' setLogFollowing, logFollowBottom, replaceLogContent, resetLogPane };')(
         document, window,
         { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
         noop, noop, location, { clipboard: null },
@@ -242,6 +243,47 @@ function main() {
         check('no competing branches shows the empty state',
             /No competing branches/.test(
                 good.document.getElementById('forks-box').innerHTML));
+
+        // Log panes follow the tail only while the reader is at the bottom.
+        const logPane = (height, client) => {
+            let text = '';
+            const node = { scrollTop: 0, scrollHeight: height, clientHeight: client,
+                dataset: {}, _on: {},
+                addEventListener(type, fn) { this._on[type] = fn; } };
+            Object.defineProperty(node, 'textContent', {
+                get: () => text,
+                set: (v) => { text = String(v); node.scrollTop = 0; },
+            });
+            return node;
+        };
+        const pane = logPane(1000, 200);
+        t.setLogFollowing(pane, true);
+        t.logFollowBottom(pane);
+        check('a live log follows its tail at the bottom',
+            pane.scrollTop === 1000, pane.scrollTop);
+        pane.scrollTop = 120;             // the reader scrolls up
+        pane._on.scroll();
+        check('scrolling up pauses auto-scroll',
+            t.logIsFollowing(pane) === false);
+        pane.scrollHeight = 1100;
+        t.logFollowBottom(pane);
+        check('new lines do not move a paused log view',
+            pane.scrollTop === 120, pane.scrollTop);
+        t.replaceLogContent(pane, 'new content');
+        check('replacing the cp2k log keeps the paused position',
+            t.logIsFollowing(pane) === false && pane.scrollTop === 120,
+            pane.scrollTop);
+        pane.scrollTop = pane.scrollHeight - pane.clientHeight;
+        pane._on.scroll();
+        check('scrolling back to the bottom resumes following',
+            t.logIsFollowing(pane) === true);
+        pane.scrollHeight = 1300;
+        t.logFollowBottom(pane);
+        check('following scrolls to the new tail again',
+            pane.scrollTop === 1300, pane.scrollTop);
+        t.resetLogPane(pane);
+        check('switching to another log resets following to on',
+            t.logIsFollowing(pane) === true && pane.textContent === '');
         const load = (which) => t.loadConfigForm(which).then(() => {
             const box = good.document.getElementById('cfg-' + which);
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];

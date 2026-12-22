@@ -1097,6 +1097,63 @@ async function refreshMaceReport() {
 
 /* ==================== logs ==================== */
 
+// Auto-scroll follows fresh output only while the view is at the bottom.
+// A reader who scrolls up keeps their position; scrolling back to the bottom
+// (within LOG_FOLLOW_SLACK_PX) turns following on again.
+const LOG_FOLLOW_SLACK_PX = 8;
+const logFollow = new WeakMap();
+
+function logAtBottom(pre) {
+  if (!pre) return true;
+  if (pre.scrollHeight <= pre.clientHeight) return true;
+  return pre.scrollHeight - pre.scrollTop - pre.clientHeight <= LOG_FOLLOW_SLACK_PX;
+}
+
+function bindLogFollow(pre) {
+  if (!pre || pre.dataset.logFollowBound) return;
+  pre.dataset.logFollowBound = '1';
+  logFollow.set(pre, true);
+  pre.addEventListener('scroll', () => {
+    logFollow.set(pre, logAtBottom(pre));
+  }, { passive: true });
+}
+
+function logIsFollowing(pre) {
+  return !pre || logFollow.get(pre) !== false;
+}
+
+function setLogFollowing(pre, follow) {
+  if (!pre) return;
+  bindLogFollow(pre);
+  logFollow.set(pre, Boolean(follow));
+}
+
+function logFollowBottom(pre) {
+  if (!pre) return;
+  bindLogFollow(pre);
+  if (logIsFollowing(pre)) pre.scrollTop = pre.scrollHeight;
+}
+
+function replaceLogContent(pre, text) {
+  if (!pre) return;
+  bindLogFollow(pre);
+  const follow = logIsFollowing(pre);
+  const top = pre.scrollTop;
+  pre.textContent = text;
+  if (follow) pre.scrollTop = pre.scrollHeight;
+  else pre.scrollTop = Math.min(top, pre.scrollHeight);
+}
+
+function resetLogPane(pre) {
+  if (!pre) return;
+  setLogFollowing(pre, true);
+  pre.textContent = '';
+}
+
+['#master-log', '#worker-log', '#mace-log', '#cp2k-log'].forEach((sel) => {
+  bindLogFollow($(sel));
+});
+
 const logs = {
   master: { id: null, offset: 0 },
   worker: { id: null, offset: 0 },
@@ -1125,7 +1182,7 @@ function refreshLogSelects(masters, workers, mace) {
       const kind = el.id.split('-')[0];
       logs[kind].id = el.value;
       logs[kind].offset = 0;
-      $('#' + kind + '-log').textContent = '';
+      resetLogPane($('#' + kind + '-log'));
       pollLog(kind);
     });
   });
@@ -1136,7 +1193,7 @@ function showLog(kind, id) {
   logs[kind].offset = 0;
   const sel = $('#' + kind + '-log-select');
   if (sel) sel.value = id;
-  $('#' + kind + '-log').textContent = '';
+  resetLogPane($('#' + kind + '-log'));
   pollLog(kind);
 }
 
@@ -1146,10 +1203,10 @@ async function pollLog(kind) {
   if (!pre || !state.id) return;
   const data = await api(`/api/process/log?id=${encodeURIComponent(state.id)}&offset=${state.offset}`);
   if (!data.ok) return;
-  if (data.offset < state.offset) pre.textContent = '';
+  if (data.offset < state.offset) resetLogPane(pre);
   if (data.chunk) pre.textContent += data.chunk;
   state.offset = data.offset;
-  pre.scrollTop = pre.scrollHeight;
+  logFollowBottom(pre);
 }
 
 setInterval(() => {
@@ -1703,15 +1760,17 @@ async function refreshCp2k() {
   const data = await api('/api/cp2k/log?dir=' + encodeURIComponent(dir) + '&tail=40000');
   const pre = $('#cp2k-log');
   if (!data.ok) { $('#cp2k-file').textContent = data.error || t('no data'); return; }
-  if (!data.file) { $('#cp2k-file').textContent = t('no .out in this directory - the calculation has not started yet'); pre.textContent = ''; return; }
+  if (!data.file) { $('#cp2k-file').textContent = t('no .out in this directory - the calculation has not started yet'); resetLogPane(pre); return; }
   $('#cp2k-file').textContent = data.file + '  -  ' + Math.round(data.size / 1024) + ' KB'
     + (data.truncated ? '  -  ' + t('showing the end of the file') : '');
-  pre.textContent = data.content;
-  pre.scrollTop = pre.scrollHeight;
+  replaceLogContent(pre, data.content);
 }
 
 $('#cp2k-refresh').addEventListener('click', refreshCp2k);
-$('#cp2k-dir').addEventListener('change', refreshCp2k);
+$('#cp2k-dir').addEventListener('change', () => {
+  setLogFollowing($('#cp2k-log'), true);
+  refreshCp2k();
+});
 setInterval(() => { if (activeTab === 'worker') refreshCp2k(); }, 5000);
 
 /* ==================== MACE ==================== */
