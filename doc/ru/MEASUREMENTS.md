@@ -871,3 +871,62 @@ retry -> FULL_ALL/CG/smear. Снижение multiplicity до 1 эти seed'ы 
   smear_prepare).
 Артефакты диагностики: `C:/papa/AI/scf_canary_v32_5400_full/`,
 `C:/papa/AI/scf_diag_v32_5400/`.
+
+## 24. CP2K 2026.2: smearing-WFN, пустой рестарт и живое Fe (2026-12-23)
+
+Оба живых сервера (94.249.197.247, 5.175.217.57) работают на CP2K 2026.2,
+тестовый `cp2k-mace-cpu-312` оставался на 2024.3. Запуск воркеров на Fe
+(Fe2 `tb506e7012e0a` n=2 mult=9; Fe4 `tf51e778548ac` n=4 dim=2 mult=17;
+Fe4 `tf0390c1d452a` n=4) выявил, что smearing-лестница v32 на 2026.2 не
+работает, хотя canary §23 на 2024.3 её использовала.
+
+1. **ADDED_MOS мал для smearing Fe4.** `_scf_solver_block` ставил
+   `max(16, 4*n_atoms)` = 16. В Fe4 104 базисные функции (40 alpha + 24 beta
+   занятых), и CP2K каждый шаг печатал `the last MO => Add more MOs for
+   proper smearing`; плотность осциллировала: шаг 10 conv 0.0948, шаг 11
+   0.0076, шаг 12 0.0026, шаг 13 0.0208, шаг 14 0.0633, энергия ушла на
+   +0.02 Ha; WFN после 20 шагов давал в OT старт residual ~1.4e-2.
+   Исправление: авто-ADDED_MOS = -1 (все базисные функции; проверено на
+   H2O и Fe4-входе в 2024.3 и 2026.2).
+
+2. **CP2K 2026.2 абортит OT/diag restart WFN с лишними MO от smearing.**
+   `Wrong ncol value` (qs_mo_methods.F:105, `make_basis_sm` из
+   `calculate_first_density_matrix`). 2024.3 предупреждает
+   (qs_mo_io.F:793/806), обрезает колонки и пересчитывает занятия; 2026.2
+   (qs_mo_io.F:818) печатает только `number of MOs on restart unit is
+   greater than allocated` и падает. Воспроизведено на WFN Fe4 (82 452
+   байта): 2024.3 считает, 2026.2 падает за ~6 с; копия WFN под другим
+   именем падает так же (дело не в совпадении имени проекта и файла
+   рестарта). Поэтому на 2026.2 после smear_prepare (20 мин)
+   `smear_finalize`, `ot_cg`, `ot_cg_full`, `consensus_polish` падают rc=1
+   за ~12 с (Fe4 `tf51e`: fail на 4849 с).
+   Исправление (`58319b4`): на CP2K >= 2026.2 smearing-ступени
+   пропускаются (`_smear_prep_supported` по `cp2k_version` с кэшем); на
+   2024.3 лестница прежняя; в логе пишется
+   `SCF ladder: smearing rungs skipped on this CP2K`.
+
+3. **Пустой WFN и кэш ошибок.** Убитый CP2K может оставить main
+   `-RESTART.wfn` 0 байт, а последний хороший WFN — в `.bak-1` (5.175 Fe4
+   `tf0390`: 0 / 55 060 байт), после чего `ot_diis_full`…`consensus_polish`
+   падали rc=2 за 5 с (qs_mo_io.F строка 727). Теперь `wfn_usable()`
+   принимает только непустые файлы, при resume и после cancel/ошибки
+   берётся `.bak-1`, ошибка чтения рестарта не пишется в
+   `<project>.failed.json` (раньше она навсегда блокировала геометрию),
+   битый main уводится в `.bad`, лестница продолжает с восстановленного
+   состояния. Тесты: `test_worker_resume` 60/60 (+9 проверок),
+   `test_scf_ladder` 120/120, `test_profile_v3` 49/49,
+   `test_state_columns` 20/20, `test_cp2k_grid` 7/7.
+
+4. **Живой прогон Fe (2 CPU, 8 ГБ, 600 Ry).** Fe2 n=2 mult=9 baseline OT
+   DIIS FULL_SINGLE_INVERSE: шаг 266, residual 1.09e-4, E = -246.8214 Ha,
+   13 с/шаг (~58 мин); энергия ещё опускалась (-246.8177 Ha на шаге 164).
+   Fe4 n=4 dim=2 mult=17: baseline отменён проекцией на 5 шаге (conv
+   8.7e-2 -> 8.4e-2, E = -491.4 Ha); `ot_diis_full` 85 шагов / 3655 с до
+   residual 1.54e-4 и отменён проекцией (проекция 5637 > 5400 с на 4022 с);
+   `smear_prepare` с ADDED_MOS 16 разошёлся; на 94.249 `smear_finalize`
+   упал rc=1 (4849 с). Cu7 n=7 dim=3 на 94.249: cancelled по дедлайну на
+   4622 с (2 CPU) — n=7 при 600 Ry на 2 CPU не укладывается в 5400 с.
+
+5. **Оставшиеся canary-кейсы на CP2K 2026.2** (6 OMP, v32, дедлайн
+   5400 с, код `58319b4`; smearing-ступени пропущены):
+CANARY_RU

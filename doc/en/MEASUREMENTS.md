@@ -879,3 +879,60 @@ Observed failure mechanics (verified in the logs):
   step 68, Al2O3 FULL_ALL/smear_finalize step 17, Fe2O3 mult=1 smear_prepare).
 Diagnosing artifacts: `C:/papa/AI/scf_canary_v32_5400_full/`,
 `C:/papa/AI/scf_diag_v32_5400/`.
+
+## 24. CP2K 2026.2: smearing WFN, empty restart and live Fe (2026-12-23)
+
+Both live servers (94.249.197.247, 5.175.217.57) run CP2K 2026.2 while the
+test container `cp2k-mace-cpu-312` stayed on 2024.3. Live Fe workers
+(Fe2 `tb506e7012e0a` n=2 mult=9; Fe4 `tf51e778548ac` n=4 dim=2 mult=17;
+Fe4 `tf0390c1d452a` n=4) showed that the v32 smearing ladder does not work on
+2026.2, although it was used by the canary in section 23 on 2024.3.
+
+1. **ADDED_MOS too small for Fe4 smearing.** `_scf_solver_block` used
+   `max(16, 4*n_atoms)` = 16. Fe4 has 104 basis functions (40 alpha + 24 beta
+   occupied); CP2K printed `the last MO => Add more MOs for proper smearing`
+   every step and the density oscillated: step 10 conv 0.0948, step 11
+   0.0076, step 12 0.0026, step 13 0.0208, step 14 0.0633; the energy swung
+   by +0.02 Ha and the 20-step WFN gave an OT starting residual ~1.4e-2.
+   Fix: auto ADDED_MOS = -1 (all basis functions; checked on H2O and the Fe4
+   input in 2024.3 and 2026.2).
+
+2. **CP2K 2026.2 aborts an OT/diag restart WFN with extra MOs from
+   smearing.** `Wrong ncol value` (qs_mo_methods.F:105, `make_basis_sm` from
+   `calculate_first_density_matrix`). 2024.3 warns (qs_mo_io.F:793/806),
+   truncates the extra columns and recalculates the occupations; 2026.2
+   (qs_mo_io.F:818) prints only `number of MOs on restart unit is greater
+   than allocated` and aborts. Reproduced on the Fe4 WFN (82 452 bytes):
+   2024.3 runs, 2026.2 aborts in ~6 s; a copy under another file name aborts
+   too (not a project/restart-name collision). So on 2026.2 after
+   smear_prepare (20 min) `smear_finalize`, `ot_cg`, `ot_cg_full`,
+   `consensus_polish` all abort rc=1 in ~12 s (Fe4 `tf51e`: failed at
+   4849 s). Fix (`58319b4`): smearing rungs are skipped on CP2K >= 2026.2
+   (`_smear_prep_supported`, cached `cp2k_version`); 2024.3 keeps the old
+   ladder; the log says `SCF ladder: smearing rungs skipped on this CP2K`.
+
+3. **Empty WFN and failure cache.** A killed CP2K can leave a 0-byte main
+   `-RESTART.wfn` with the last good state in `.bak-1` (5.175 Fe4 `tf0390`:
+   0 / 55 060 bytes); every following rung then failed rc=2 in 5 s
+   (qs_mo_io.F line 727). `wfn_usable()` now accepts only non-empty files;
+   resume and cancel/error fall back to `.bak-1`; a restart-read error is not
+   written to `<project>.failed.json` (it used to poison the geometry for
+   good); an unreadable main WFN is moved to `.bad` and the ladder continues
+   from the restored state. Tests: `test_worker_resume` 60/60 (+9 checks),
+   `test_scf_ladder` 120/120, `test_profile_v3` 49/49, `test_state_columns`
+   20/20, `test_cp2k_grid` 7/7.
+
+4. **Live Fe (2 CPU, 8 GB, 600 Ry).** Fe2 n=2 mult=9 baseline OT DIIS
+   FULL_SINGLE_INVERSE: step 266, residual 1.09e-4, E = -246.8214 Ha,
+   13 s/step (~58 min); the energy was still decreasing (-246.8177 Ha at
+   step 164). Fe4 n=4 dim=2 mult=17: baseline cancelled by the projection
+   after 5 steps (conv 8.7e-2 -> 8.4e-2, E = -491.4 Ha); `ot_diis_full`
+   ran 85 steps / 3655 s to residual 1.54e-4 and was cancelled by the
+   projection (5637 > 5400 s at 4022 s); `smear_prepare` with ADDED_MOS 16
+   diverged; on 94.249 `smear_finalize` aborted rc=1 (4849 s). Cu7 n=7
+   dim=3 on 94.249: cancelled by the deadline at 4622 s (2 CPU) — n=7 at
+   600 Ry does not fit 5400 s on 2 CPU.
+
+5. **Remaining canary cases on CP2K 2026.2** (6 OMP, v32, deadline 5400 s,
+   code `58319b4`; smearing rungs skipped):
+CANARY_EN

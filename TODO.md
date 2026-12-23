@@ -1038,3 +1038,27 @@ consensus, old blocks/chains need no support. Order of work:
   appropriate.
 - One master per node is enforced by the panel, not by consensus.
 - The template worker supports both a reward address (default) and a wallet mode.
+
+## CP2K 2026.2: smearing WFN, empty restart, live Fe (2026-12-23)
+
+Live nodes run CP2K 2026.2 (test container 312 is 2024.3). Found and fixed in
+`58319b4` (details: MEASUREMENTS section 24):
+- [x] `ADDED_MOS` auto was `max(16, 4n)` - Fe4 (104 basis functions, 40+24
+  occupied) printed `the last MO => Add more MOs for proper smearing` every
+  step and the density oscillated; auto is now -1 (all basis functions).
+- [x] CP2K 2026.2 aborts an OT/diag restart WFN with extra MOs left by a
+  smearing preparation (`Wrong ncol value`, qs_mo_methods.F:105) while 2024.3
+  truncates them; smearing ladder rungs are skipped on CP2K >= 2026.2
+  (`_smear_prep_supported`), 2024.3 keeps the old ladder.
+- [x] Killed CP2K can leave a 0-byte main `-RESTART.wfn` with the good state
+  in `.bak-1`; `wfn_usable()` + `.bak-1` fallback on resume/cancel/error,
+  restart-read errors no longer write the `.failed.json` geometry cache, bad
+  main is quarantined to `.bad`.
+- Live Fe (2 CPU, 600 Ry): Fe2 n=2 baseline 266 steps/settled ~1.1e-4 in
+  58 min; Fe4 n=4 baseline cancelled after 5 steps, ot_diis_full 85 steps to
+  1.54e-4, cancelled at 4022 s, smear_prepare diverged (ADDED_MOS 16); Cu7
+  n=7 cancelled at 4622 s (deadline).
+- [~] Remaining canary cases on 2026.2 (Fe3 n=3 dim=3, Al2O3 n=5 dim=3,
+  2D Al2O3 n=10, 2D Fe2O3 n=10): CANARY_TODO
+- Fe2O3 n=5 dim=3 mult=11: repeat with policy `071246f` PASSED at 5341 s
+  (earlier canary row in section 23 was with the old max_scf=200 policy).
