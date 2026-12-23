@@ -1008,6 +1008,7 @@ function renderMasters(all, alive, external) {
         <div class="kv">
           <span>${t('port')} <code>${p.port || '-'}</code></span>
           <span>${t('folder')} <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
+          ${info && info.element ? `<span>${t('element')} <b class="mono">${esc(info.element)}</b></span>` : ''}
           ${info ? `<span>${t('protocol')} <code>${esc(info.protocol || '?')}</code></span>
           <span>${t('height')} <code>${numText(info.height)}</code></span>
           <span>${t('queue')} <code>${numText(info.pending)}</code></span>
@@ -3448,6 +3449,7 @@ async function loadElements() {
       `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('')
       + '<option value="__config__">' + t('Config.json - custom composition') + '</option>';
     master.value = ELEMENT_LIST.some((el) => el.symbol === 'Cu') ? 'Cu' : (ELEMENT_LIST[0] || {}).symbol;
+    applyMasterElementFromConfig();
   }
   const mace = $('#mace-element');
   if (mace) {
@@ -3463,12 +3465,26 @@ async function loadElements() {
   }
 }
 
-// suggest the master port from the settings (config.json -> port)
+// suggest the master port from the settings (config.json -> port) and show the
+// element the master will actually run: the select used to default to Cu even
+// when config.json was Fe, so the page misled the operator.
+let CONFIG_SYSTEM_NAME = null;
+function applyMasterElementFromConfig() {
+  const master = $('#m-element');
+  if (!master || !CONFIG_SYSTEM_NAME) return;
+  const known = [...master.options].some((o) => o.value === CONFIG_SYSTEM_NAME);
+  master.value = known ? CONFIG_SYSTEM_NAME : '__config__';
+}
 api('/api/config').then((d) => {
   if (!d.ok) return;
   const p = d.config.port;
   const v = (p && typeof p === 'object' && 'value' in p) ? p.value : p;
   if (v) $('#m-port').placeholder = `${v} ${t('(from settings)')}`;
+  const sys = d.config.system;
+  const sv = (sys && typeof sys === 'object' && 'value' in sys) ? sys.value : sys;
+  const name = sv && typeof sv === 'object' ? String(sv.name || '') : '';
+  CONFIG_SYSTEM_NAME = name || null;
+  applyMasterElementFromConfig();
 });
 refreshNetwork();
 
