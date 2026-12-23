@@ -183,7 +183,8 @@ function main() {
         const markupIds = new Set(idList(markup));
         for (const id of ['cp2k-refresh', 'btn-forks', 'btn-update', 'update-modal',
                           'master-list', 'worker-list', 'w-master-checks',
-                          'cfg-master', 'cfg-worker']) {
+                          'cfg-master', 'cfg-worker', 'btn-mace-start',
+                          'btn-mace-stop']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -213,6 +214,20 @@ function main() {
         check('with no master the launch fields are usable again',
             !locked('m-element') && !locked('m-port') && !locked('btn-master-start')
             && !locked('cfg-master-save'));
+
+        // One MACE pipeline at a time: while it runs, Start is disabled and
+        // Stop appears; the server refuses a second start as well.
+        t.applyRunLocks({ master: false, masterPort: null, worker: false, mace: true });
+        const maceStop = good.document.getElementById('btn-mace-stop');
+        check('a running MACE disables Start', locked('btn-mace-start'));
+        check('a running MACE locks the launch fields', locked('mace-element')
+            && locked('mace-model') && locked('mace-out'));
+        check('a running MACE shows the Stop button',
+            maceStop.hidden === false && maceStop.disabled === false);
+        t.applyRunLocks({ master: false, masterPort: null, worker: false, mace: false });
+        check('with no MACE Start is available and Stop is hidden',
+            !locked('btn-mace-start') && maceStop.hidden === true
+            && maceStop.disabled === true);
 
         // The worker card names the element the worker computes: the panel gets
         // it from the worker's own status file (readWorkerStatus in procs.js).

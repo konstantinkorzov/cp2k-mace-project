@@ -446,6 +446,7 @@
         </div>
         <div class="actions">
           <button class="btn" id="btn-mace-start"><%= T("Start MACE") %></button>
+          <button class="btn danger" id="btn-mace-stop" hidden><%= T("Stop MACE") %></button>
           <span id="mace-msg" class="muted"></span>
         </div>
         <div class="actions" style="margin-top:8px">
@@ -553,7 +554,7 @@ function t(text, vars) {
   return out;
 }
 
-const RUN_LOCKS = { master: false, worker: false, masterPort: null };
+const RUN_LOCKS = { master: false, worker: false, mace: false, masterPort: null };
 
 function lockEl(el, locked) {
   if (!el) return;
@@ -564,10 +565,23 @@ function applyRunLocks(state) {
   if (state) {
     RUN_LOCKS.master = Boolean(state.master);
     RUN_LOCKS.worker = Boolean(state.worker);
+    RUN_LOCKS.mace = Boolean(state.mace);
     RUN_LOCKS.masterPort = state.masterPort || null;
   }
   const master = RUN_LOCKS.master;
   const worker = RUN_LOCKS.worker;
+  const mace = RUN_LOCKS.mace;
+
+  // One MACE pipeline at a time: while it runs, the launch form and Start are
+  // closed and Stop appears. The server refuses a second start as well.
+  ['mace-element', 'mace-dir', 'mace-model', 'mace-out']
+    .forEach((id) => lockEl(document.getElementById(id), mace));
+  lockEl(document.getElementById('btn-mace-start'), mace);
+  const maceStop = document.getElementById('btn-mace-stop');
+  if (maceStop) {
+    maceStop.hidden = !mace;
+    maceStop.disabled = !mace;
+  }
 
   // One master at a time: Element, Port and the whole Settings block are part
   // of what a running master closes. The server refuses a second start as well
@@ -765,6 +779,7 @@ async function refreshOverview() {
     master: masters.length > 0 || external.length > 0,
     masterPort: runningMaster ? runningMaster.port : null,
     worker: workers.some((p) => p.alive),
+    mace: mace.length > 0,
   });
 }
 
@@ -1779,6 +1794,7 @@ if ($('#mace-out')) $('#mace-out').addEventListener('change', refreshMaceReport)
 
 $('#btn-mace-start').addEventListener('click', async () => {
   const btn = $('#btn-mace-start');
+  if (RUN_LOCKS.mace) return;
   btn.disabled = true;
   $('#mace-msg').textContent = t('starting...');
   const r = await api('/api/mace/run', {
@@ -1787,14 +1803,33 @@ $('#btn-mace-start').addEventListener('click', async () => {
     outputDir: $('#mace-out').value.trim() || null,
     model: $('#mace-model').value.trim() || null,
   });
-  btn.disabled = false;
   if (r.ok) {
+    btn.disabled = true;
     $('#mace-msg').innerHTML = `<span class="ok">${t('started')} (${esc(r.process.id)})</span>`;
     refreshOverview();
     setTimeout(refreshMaceReport, 1500);
   } else {
+    btn.disabled = Boolean(RUN_LOCKS.mace);
+    const msg = /already running/.test(String(r.error || ''))
+      ? t('a MACE pipeline is already running - stop it first') : r.error;
+    $('#mace-msg').innerHTML = `<span class="err">${esc(msg)}</span>`;
+  }
+});
+
+$('#btn-mace-stop').addEventListener('click', async () => {
+  const rec = ((overview && overview.processes) || [])
+    .find((p) => p.kind === 'mace' && p.alive);
+  if (!rec) { refreshOverview(); return; }
+  if (!confirm(t('Stop MACE?'))) return;
+  const btn = $('#btn-mace-stop');
+  btn.disabled = true;
+  const r = await api('/api/mace/stop', { id: rec.id });
+  if (r.ok) {
+    $('#mace-msg').innerHTML = `<span class="ok">${t('stopped')}</span>`;
+  } else {
     $('#mace-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
   }
+  refreshOverview();
 });
 
 /* ==================== wallet ==================== */

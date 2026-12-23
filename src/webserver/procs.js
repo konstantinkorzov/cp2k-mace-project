@@ -403,6 +403,19 @@ function masterRunning() {
     return null;
 }
 
+/** The live MACE pipeline of this box: one at a time (an adopted one too). */
+function maceRunning() {
+    adoptNewProcesses();
+    for (const rec of processes.values()) {
+        if (rec.kind === 'mace' && isAlive(rec.pid)) return rec;
+    }
+    // A pipeline started just now (or outside the panel) may not be adopted yet.
+    for (const rec of scanKnownProcesses()) {
+        if (rec.kind === 'mace' && isAlive(rec.pid)) return rec;
+    }
+    return null;
+}
+
 function masterBusyText(rec) {
     return 'a master is already running'
         + (rec && rec.port ? ` on port ${rec.port}` : '')
@@ -527,6 +540,11 @@ const ELEMENT_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 const ADDRESS_RE = /^dft1[0-9ac-hj-np-z]{59}$/;
 
 function startMace(opts = {}) {
+    const busy = maceRunning();
+    if (busy) {
+        throw new Error(`a MACE pipeline is already running (${busy.name || busy.id}, `
+            + `pid ${busy.pid}) - stop it first`);
+    }
     const args = ['mace_pipeline/run_mace.py'];
     if (opts.element) {
         if (!ELEMENT_RE.test(String(opts.element))) {
@@ -815,6 +833,7 @@ module.exports = {
     stop,
     startMaster,
     masterRunning,
+    maceRunning,
     masterBusyText,
     readWorkerStatus,
     startWorker,

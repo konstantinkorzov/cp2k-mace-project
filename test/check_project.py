@@ -347,7 +347,7 @@ def step_offline_tests():
     # button cannot kill one), and the page must keep escaping names/URLs that
     # come from other nodes.
     node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js",
-                  "test_one_master.js", "test_worker_card.js",
+                  "test_one_master.js", "test_one_mace.js", "test_worker_card.js",
                   "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_known_masters.js", "test_panel_boot.js",
                   "test_peer_rekey.js", "test_worker_rekey.js",
