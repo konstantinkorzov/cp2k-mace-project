@@ -247,6 +247,16 @@ def test_page():
         check("the info panel is selectable (panel events are enabled)",
               "pointer-events: auto; user-select: text" in text
               and "cursor: text" in text)
+        style = text.split("<style>", 1)[1].split("</style>", 1)[0]
+        bad_css = [line.strip() for line in style.splitlines()
+                   if line.strip().startswith("# ")]
+        check("the stylesheet has no bare '#' comment lines",
+              not bad_css, bad_css)
+        panel_css = (style.split("#panel {", 1)[1].split("}", 1)[0]
+                     if "#panel {" in style else "")
+        check("the info panel is a small absolute overlay, not a full-width block",
+              "position: absolute" in panel_css
+              and "width: 320px" in panel_css, panel_css)
 
 
 def main():

@@ -586,15 +586,16 @@ def generate_html(structures, output_path, summary=None, note=""):
         /* Main 3D view */
         #main-view {{
             flex-grow: 1;
+            min-height: 0;
             position: relative;
+            overflow: hidden;
         }}
         canvas {{ display: block; }}
 
-        /* Info panel */
-        # Info panel: readable and selectable text, not a pass-through overlay.
-        # pointer-events: auto lets the reader highlight values with the mouse
-        # (with pass-through events every click reached the canvas and text
-        # selection was impossible).
+        /* Info panel: readable and selectable text, not a pass-through overlay.
+           pointer-events: auto lets the reader highlight values with the mouse
+           (with pass-through events every click reached the canvas and text
+           selection was impossible). */
         #panel {{
             position: absolute; top: 20px; right: 20px; width: 320px;
             max-height: calc(100% - 40px); overflow: auto;
