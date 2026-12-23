@@ -473,6 +473,7 @@ def main():
         admission_tests()
         local_trust_tests()
         local_verify_hold_tests()
+        local_token_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
@@ -942,6 +943,44 @@ def local_verify_hold_tests():
               expired.get("status") == "ok"
               and TemplateService.LOCAL_VERIFY_HOLD_SEC >= 60,
               (expired, TemplateService.LOCAL_VERIFY_HOLD_SEC))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def local_token_tests():
+    print("--- the local worker token: private file, constant-time check ---")
+    from dftnet.core import local_token as lt
+    tmp = tempfile.mkdtemp(prefix="v301_tok_")
+    try:
+        path = lt.token_path(tmp)
+        tok = lt.ensure_token(tmp)
+        check("the token is a 64-hex secret under node/",
+              len(tok) == 64 and os.path.basename(path) == "local_worker.token",
+              (tok[:8], path))
+        mode = os.stat(path).st_mode & 0o777
+        check("the token file is private (0600)", mode == 0o600, oct(mode))
+        check("ensure_token returns the same token on the next start",
+              lt.ensure_token(tmp) == tok)
+        check("read_token returns the stored token", lt.read_token(path) == tok)
+        check("a correct token passes", lt.token_ok(tok, tok) is True)
+        check("a wrong or empty token is refused",
+              lt.token_ok(tok, "cd" * 32) is False
+              and lt.token_ok(tok, "") is False and lt.token_ok(tok, None)
+              is False)
+        check("no expected token trusts nobody",
+              lt.token_ok("", tok) is False)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("broken\n")
+        check("a malformed token file is not read",
+              lt.read_token(path) == "")
+        raised = False
+        try:
+            lt.ensure_token(tmp)
+        except lt.LocalTokenError:
+            raised = True
+        check("a malformed token file is an error, not regenerated", raised)
+        check("read_token of a missing file is empty",
+              lt.read_token(os.path.join(tmp, "nope")) == "")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

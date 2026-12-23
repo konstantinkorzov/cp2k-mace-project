@@ -151,6 +151,70 @@ def main():
           out.get("status") == "busy" and out.get("retry_after") == 12.0,
           out)
 
+    print("--- the local token travels only to loopback masters ---")
+
+    class TokHttp:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, params=None, json=None, timeout=None,
+                 headers=None):
+            self.calls.append({"url": url, "headers": headers})
+            return EncResp()
+
+    tok_http = TokHttp()
+    worker_client.CLIENT = tok_http
+    try:
+        live = th.http_post("http://127.0.0.1:8000", timeout=7,
+                            params={"worker_id": "w1", "session": "s1"},
+                            local_token=lambda: "ab" * 32)
+        live("/get-template", {"worker_address": "dft1q"})
+        remote = th.http_post("http://m:8000/", timeout=7,
+                              params={"worker_id": "w1", "session": "s1"},
+                              local_token="ab" * 32)
+        remote("/get-template", {"worker_address": "dft1q"})
+        missing = th.http_post("http://127.0.0.1:8000", timeout=7,
+                               params={"worker_id": "w1", "session": "s1"},
+                               local_token=lambda: "")
+        missing("/get-template", {"worker_address": "dft1q"})
+    finally:
+        worker_client.CLIENT = old_client
+    check("a loopback request carries the local token header",
+          tok_http.calls[0]["headers"] == {"X-Local-Token": "ab" * 32},
+          tok_http.calls[0])
+    check("the local token never goes to a remote master",
+          tok_http.calls[1]["headers"] is None, tok_http.calls[1])
+    check("a missing token adds no header",
+          tok_http.calls[2]["headers"] is None, tok_http.calls[2])
+
+    print("--- the encrypted client forwards extra headers ---")
+    from dftnet.transport.client import SecureClient
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="v301_http_") as td:
+        sc = SecureClient(b"k" * 32, os.path.join(td, "trust.json"))
+        sc.peer_key = lambda base, timeout=None: b"\x11" * 32  # type: ignore
+        raw_calls = []
+
+        class RawResp:
+            status_code = 503
+            content = b"busy"
+            headers = {}
+
+        class RawHttp:
+            def post(self, url, **kw):
+                raw_calls.append((url, kw.get("headers")))
+                return RawResp()
+
+        sc._http = RawHttp()
+        sc.post("http://127.0.0.1:8000/get-template",
+                params={"worker_id": "w1"},
+                json={"worker_address": "dft1q"},
+                headers={"X-Local-Token": "ab" * 32})
+    hdrs = raw_calls[0][1] if raw_calls else {}
+    check("SecureClient sends X-Secure and the extra local token header",
+          hdrs.get("X-Secure") == "1"
+          and hdrs.get("X-Local-Token") == "ab" * 32, hdrs)
+
     print("--- HTTP answers ---")
     check("a 200 object is the answer",
           th.answer_from_http(200, '{"status": "ok", "template": {}}')

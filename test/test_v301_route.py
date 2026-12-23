@@ -35,10 +35,11 @@ def check(name, cond, detail=""):
 
 
 class FakeRequest:
-    """The one thing the route uses: the raw body."""
+    """The one thing the route uses: the raw body and the headers."""
 
-    def __init__(self, raw: bytes) -> None:
+    def __init__(self, raw: bytes, headers: dict | None = None) -> None:
         self.raw = raw
+        self.headers = headers or {}
 
     async def body(self) -> bytes:
         return self.raw
@@ -64,7 +65,7 @@ class FakeService:
 
 
 def wire(enabled: bool, service: FakeService, seen: dict, auth=None,
-         absorb=None, is_loopback=None):
+         absorb=None, is_loopback=None, local_token=None):
     template_routes.use(template_routes.TemplateContext(
         service=service, enabled=enabled,
         auth_worker=auth or (lambda w, s: seen.update({"worker": w,
@@ -73,7 +74,8 @@ def wire(enabled: bool, service: FakeService, seen: dict, auth=None,
         rate_sec=1.0,
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                       detail=detail),
-        tr=lambda s: s, absorb_masters=absorb, is_loopback=is_loopback))
+        tr=lambda s: s, absorb_masters=absorb, is_loopback=is_loopback,
+        local_token=local_token))
 
 
 def call(raw: bytes, **kw):
@@ -109,15 +111,34 @@ def main():
           seen.get("rate") == ("template", "w1", 1.0))
     check("a non-loopback result is not local", service.local is False)
 
-    print("--- a loopback request is passed to the service as local ---")
-    local_req = FakeRequest(body)
+    print("--- a loopback request with the local token is passed as local ---")
+    TOK = "ab" * 32
+    local_req = FakeRequest(body, headers={"x-local-token": TOK})
     local_req.local = True
     wire(True, service, seen, is_loopback=lambda req: bool(
-        getattr(req, "local", False)))
+        getattr(req, "local", False)), local_token=TOK)
     asyncio.run(template_routes.submit_template_result(
         local_req, worker_id="w1", session="s1"))
-    check("a loopback result is accepted as local",
+    check("a loopback result with the token is accepted as local",
           service.local is True, service.local)
+
+    print("--- loopback alone is not trusted (proxy/token hardening) ---")
+    wire(True, service, seen, is_loopback=lambda req: True,
+         local_token=TOK)
+    for label, headers in (("no token", {}),
+                           ("an empty token", {"x-local-token": ""}),
+                           ("a wrong token", {"x-local-token": "cd" * 32})):
+        asyncio.run(template_routes.submit_template_result(
+            FakeRequest(body, headers=headers),
+            worker_id="w1", session="s1"))
+        check(f"loopback with {label} is not local",
+              service.local is False, service.local)
+    wire(True, service, seen, is_loopback=lambda req: True, local_token="")
+    asyncio.run(template_routes.submit_template_result(
+        FakeRequest(body, headers={"x-local-token": TOK}),
+        worker_id="w1", session="s1"))
+    check("a missing master token trusts nobody",
+          service.local is False, service.local)
     wire(True, service, seen)
 
     absorbed = []

@@ -224,13 +224,24 @@ def client_ip(request) -> str:
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
+# Any of these headers means a proxy/forwarder is in front of the master: such
+# a request is external even when the TCP peer is 127.0.0.1 (audit 17, M-2).
+# The check is for PRESENCE, not a truthy value: an empty header still proves
+# the request passed a proxy.
+PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host",
+                 "x-forwarded-proto", "x-forwarded-port", "x-real-ip",
+                 "via", "cf-connecting-ip", "true-client-ip",
+                 "x-client-ip", "x-cluster-client-ip")
+
 
 def is_loopback(request, loopback_hosts=None) -> bool:
     """Did the request come from this machine? (behind a proxy - no).
 
     Behind a reverse proxy on the same machine all external clients look like
-    127.0.0.1; the proxy adds X-Forwarded-For/X-Real-IP/Forwarded, and such a
-    request is considered external (audit 17, M-2).
+    127.0.0.1; the proxy adds X-Forwarded-For/X-Real-IP/Forwarded/Via, and such
+    a request is considered external (audit 17, M-2). A forwarder that adds
+    no headers at all cannot be told apart by the address alone - the template
+    local trust additionally requires the local worker token (local_token.py).
     """
     hosts = LOOPBACK_HOSTS if loopback_hosts is None else loopback_hosts
     client = getattr(request, "client", None)
@@ -238,10 +249,10 @@ def is_loopback(request, loopback_hosts=None) -> bool:
     if str(host) not in hosts:
         return False
     headers = getattr(request, "headers", None) or {}
-    for name in ("x-forwarded-for", "x-real-ip", "forwarded"):
+    for name in PROXY_HEADERS:
         try:
-            if headers.get(name):
+            if name in headers:
                 return False
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 - unreadable headers are not local
+            return False
     return True

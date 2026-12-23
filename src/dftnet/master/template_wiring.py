@@ -9,9 +9,12 @@ built by the task path, and a second acceptance path nobody asked for is only
 attack surface.
 """
 
+import os
 from typing import Any
 
 from ..chain import novelty as chain_novelty
+from ..core import local_token as local_token_mod
+from ..core import log
 from . import acceptance, verification
 from . import templates as templates_mod
 from .http import template_routes
@@ -84,6 +87,19 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             note_accepted(str((item.get("result") or {}).get("worker_id") or ""))
         return path
 
+    results_root = str(cfg.get("results_root") or "")
+    if not results_root:
+        out_dir = str(cfg.get("output_dir") or "")
+        results_root = os.path.dirname(out_dir) if out_dir else ""
+    local_tok = ""
+    if results_root:
+        try:
+            local_tok = local_token_mod.ensure_token(results_root)
+        except Exception as e:  # noqa: BLE001 - no token means remote verification
+            log.event(f"[Master] ! local worker token is not usable: "
+                      f"{type(e).__name__}: {e}",
+                      event="template.local_token_failed", level="warn")
+
     _service = TemplateService(
         cfg=cfg, queue=make_queue(cfg), rules=rules, verifier=verify,
         assemble=assemble, charge=int(cfg.get("charge") or 0),
@@ -95,7 +111,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         auth_worker=auth_worker, rate_limit=rate_limit, rate_sec=1.0,
         http_error=_http_error, tr=tr, absorb_masters=absorb_masters,
         is_trusted=is_trusted, client_ip=client_ip,
-        is_loopback=is_loopback))
+        is_loopback=is_loopback, local_token=local_tok))
     return _service
 
 

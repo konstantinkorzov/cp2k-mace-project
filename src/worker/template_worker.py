@@ -22,6 +22,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))          # src/
 
 from dftnet.core import identity  # noqa: E402
+from dftnet.core import local_token as local_token_mod  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
 from dftnet.worker import (  # noqa: E402
@@ -73,6 +74,11 @@ def main() -> int:
         str(os.environ.get("WORKER_RESULTS_DIR")
             or worker_cfg.get("results_dir") or "results"))
     worker_name = args.name or identity.new_worker_name()
+    local_token_path = local_token_mod.token_path(results_root)
+
+    def local_token_value() -> str:
+        """The master's loopback trust token of this machine ("" -> remote)."""
+        return local_token_mod.read_token(local_token_path)
 
     node_seed = None
     try:
@@ -219,7 +225,8 @@ def main() -> int:
         def ask(master: str, tpl: dict) -> dict:
             post = http_post(
                 master, timeout=RELEVANCE_STATUS_TIMEOUT_SEC,
-                params=functools.partial(auth_params, master))
+                params=functools.partial(auth_params, master),
+                local_token=local_token_value)
             return template_status(post, tpl)
         return ask_masters(template, usable_network_masters(), ask)
 
@@ -315,7 +322,8 @@ def main() -> int:
     initial_masters = usable_network_masters()
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
-        posts=[http_post(m, params=functools.partial(auth_params, m))
+        posts=[http_post(m, params=functools.partial(auth_params, m),
+                         local_token=local_token_value)
                for m in initial_masters],
         compute=compute, outbox=outbox,
         upload_state=[uploader_for(m) for m in initial_masters],
@@ -339,7 +347,8 @@ def main() -> int:
             if active != current:
                 template_runner.reconfigure(
                     masters=active,
-                    posts=[http_post(m, params=functools.partial(auth_params, m))
+                    posts=[http_post(m, params=functools.partial(auth_params, m),
+                                     local_token=local_token_value)
                            for m in active],
                     upload_state=[uploader_for(m) for m in active])
                 logger.info(f"Masters after discovery: {len(active)}: "

@@ -117,7 +117,8 @@ class SecureClient:
 
     # ---------------------------------------------------------------- core
     def request(self, method: str, url: str, params=None, json_body=None,
-                body: bytes | None = None, timeout: int | None = None):
+                body: bytes | None = None, timeout: int | None = None,
+                headers: dict | None = None):
         self._check_url(url)
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
@@ -132,9 +133,10 @@ class SecureClient:
             body = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
         env = secure.seal_request(self.seed, self.peer_key(base, timeout),
                                   method, path, query=query, body=body)
+        send_headers = {**selfinfo.port_headers(), **(headers or {}),
+                        "X-Secure": "1"}
         r = self._http.post(base + path, json=env, timeout=timeout or self.timeout,
-                            headers={"X-Secure": "1", **selfinfo.port_headers()},
-                            allow_redirects=False)
+                            headers=send_headers, allow_redirects=False)
         if r.status_code != 200:
             # A 426/403 from the master is not an envelope but an error text.
             # A sealed request fails at the middleware when the cached key is
@@ -171,6 +173,9 @@ class SecureClient:
              headers=None, **_kw):
         if data is not None and not isinstance(data, (bytes, bytearray)):
             raise SecureError("use upload_state() for streaming uploads")
+        if headers:
+            return self.request("POST", url, params=params, json_body=json,
+                                body=data, timeout=timeout, headers=headers)
         return self.request("POST", url, params=params, json_body=json,
                             body=data, timeout=timeout)
 

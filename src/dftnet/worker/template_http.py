@@ -93,8 +93,18 @@ def _retry_after_header(answer) -> str | None:
     return None
 
 
+def _is_loopback_target(base_url: str) -> bool:
+    """Is this master on THIS machine? The local token never leaves it."""
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1")
+
+
 def http_post(base_url: str, timeout: float = 60.0, params=None,
-              submit_timeout: float = SUBMIT_TIMEOUT_SEC):
+              submit_timeout: float = SUBMIT_TIMEOUT_SEC, local_token=None):
     """A `post(path, body)` over the HTTP API of one master.
 
     params carries the auth query (`worker_id`, `session`): the template
@@ -117,10 +127,20 @@ def http_post(base_url: str, timeout: float = 60.0, params=None,
         wait = (submit_timeout
                 if str(path).rstrip("/").endswith("/submit-template-result")
                 else timeout)
+        headers = None
+        if local_token is not None and _is_loopback_target(base):
+            try:
+                tok = local_token() if callable(local_token) else local_token
+            except Exception:  # noqa: BLE001 - no token means remote
+                tok = ""
+            if tok:
+                headers = {"X-Local-Token": str(tok)}
         try:
             from . import client as worker_client
-            answer = worker_client._http().post(
-                base + path, params=query, json=body, timeout=wait)
+            kw = {"params": query, "json": body, "timeout": wait}
+            if headers:
+                kw["headers"] = headers
+            answer = worker_client._http().post(base + path, **kw)
         except (requests.RequestException, OSError, TimeoutError,
                 RuntimeError, ValueError) as e:
             return {"status": "unreachable",

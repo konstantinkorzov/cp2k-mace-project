@@ -15,6 +15,7 @@ import json
 
 from fastapi import HTTPException, Request
 
+from ...core import local_token as local_token_mod
 from ...core import log
 from ...core import reasons as rc
 from ...protocol import consensus
@@ -35,7 +36,8 @@ class TemplateContext:
 
     def __init__(self, *, service, enabled: bool, auth_worker, rate_limit,
                  rate_sec: float, http_error, tr, absorb_masters=None,
-                 is_trusted=None, client_ip=None, is_loopback=None) -> None:
+                 is_trusted=None, client_ip=None, is_loopback=None,
+                 local_token: str = "") -> None:
         """Bind the route to this master (service, auth and translations)."""
         self.service = service
         self.enabled = bool(enabled)
@@ -48,6 +50,9 @@ class TemplateContext:
         self.is_trusted = is_trusted
         self.client_ip = client_ip
         self.is_loopback = is_loopback
+        # The local worker's trust token (local_token.py). Empty disables the
+        # local trust completely: every result goes through CP2K.
+        self.local_token = str(local_token or "")
 
 
 _CTX: TemplateContext | None = None
@@ -86,21 +91,28 @@ def _disabled() -> HTTPException:
 
 
 def _is_local(request) -> bool:
-    """Is this request from this computer's own worker (loopback)?
+    """Is this request from this computer's own worker (loopback + token)?
 
     Such a worker is trusted: its result is prioritized and accepted without
-    a second CP2K run. A reverse proxy on the same machine is not loopback
-    (`is_loopback` refuses forwarded headers), and a disabled hook means no.
+    a second CP2K run. Loopback alone is not enough: a same-host forwarder
+    without proxy headers would make an external client look local, so the
+    worker must also present the secret of <results>/node/local_worker.token
+    in X-Local-Token (local_token.py). A proxy cannot read the file, a broken
+    probe or a missing token means no (fail closed).
     """
     if _CTX is None or _CTX.is_loopback is None or request is None:
         return False
     try:
-        return bool(_CTX.is_loopback(request))
+        if not _CTX.is_loopback(request):
+            return False
+        headers = getattr(request, "headers", None) or {}
+        provided = str(headers.get(local_token_mod.HEADER) or "")
     except Exception as e:  # noqa: BLE001 - a broken probe is not a local request
         log.event(f"[Master] ! loopback probe failed: "
                   f"{type(e).__name__}: {e}",
                   event="template.loopback_probe_failed", level="warn")
         return False
+    return local_token_mod.token_ok(_CTX.local_token, provided)
 
 
 def _auth_or_401(worker_id: str | None, session: str | None) -> None:

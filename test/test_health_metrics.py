@@ -195,6 +195,24 @@ def test_loopback_only():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_loopback_guard_headers():
+    print("--- the loopback guard rejects proxy headers, even empty ones ---")
+    from dftnet.master.http import guards
+    check("plain loopback is local",
+          guards.is_loopback(req(host="127.0.0.1")) is True)
+    check("a remote address is not local",
+          guards.is_loopback(req(host="203.0.113.9")) is False)
+    for name in ("x-forwarded-for", "x-real-ip", "forwarded", "via",
+                 "x-forwarded-proto", "cf-connecting-ip", "true-client-ip"):
+        check(f"an empty {name} marks a proxy (not local)",
+              guards.is_loopback(
+                  req(host="127.0.0.1", headers={name: ""})) is False)
+        check(f"a set {name} marks a proxy (not local)",
+              guards.is_loopback(
+                  req(host="127.0.0.1", headers={name: "203.0.113.9"}))
+              is False)
+
+
 def test_broken_probes():
     print("--- broken probes never fail the endpoint ---")
     tmp = tempfile.mkdtemp(prefix="broken-")
@@ -220,6 +238,7 @@ def main():
     test_health_and_alerts()
     test_metrics()
     test_loopback_only()
+    test_loopback_guard_headers()
     test_broken_probes()
     print()
     print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")
