@@ -37,11 +37,11 @@
   },
   "system": {
     "value": {
-      "name": "Cu",
+      "name": "Fe",
       "composition": {
-        "Cu": 1
+        "Fe": 1
       },
-      "atom_diameter": 2.56
+      "atom_diameter": 2.48
     },
     "help": "What we compute: name is the system name (results/<name> directory, header field), composition is the formula unit, atom_diameter is the atom diameter (A); min_dist = diameter, max_dist = 2*diameter. Examples: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Every element must exist in PSEUDOPOTENTIALS (src/cp2k_runner.py)."
   },
