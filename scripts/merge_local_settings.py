@@ -9,18 +9,22 @@ to overlay the saved settings on the new release without losing new fields or
 help texts from the release.
 
     python3 scripts/merge_local_settings.py --release-root ROOT \
-        [--local-config OLD_CONFIG] [--local-worker OLD_WORKER]
+        [--local-config OLD_CONFIG] [--local-worker OLD_WORKER] \
+        [--base-config OLD_HEAD_CONFIG] [--base-worker OLD_HEAD_WORKER] \
+        [--results-root ROOT/results]
 
-* config.json entries are `{value, help}`: the release keeps its key set and
-  help texts, a local `value` wins (recursively for dict sections such as
-  `system` or `cluster`; nested `help` text stays from the release). The
-  `cp2k_profile` value is normalised with `consensus.normalize_profile`, so an
-  integer spelling (`4` instead of `4.0`) can never leak back as a
-  non-canonical profile.
-* worker.json is a plain object: local keys win recursively, new release keys
-  are kept.
-* A missing local file is ignored. Files are written as 2-space JSON with a
-  trailing newline (the repository spelling).
+* Operator values now live in results/config.local.json and
+  results/worker.local.json (runtime overlays, results is git-ignored); the
+  tracked src/config.json and src/worker.json stay at the release defaults and
+  are never rewritten here.
+* `--base-config`/`--base-worker` are the previous release versions of the
+  tracked files (git show HEAD:src/config.json before the checkout): only the
+  keys that differ between the saved local file and that old release are
+  written into the overlay, so new release defaults apply everywhere else.
+  Without them the saved local file is compared with the NEW release.
+* `cp2k_profile` is normalised with `consensus.normalize_profile`; a local
+  profile outside the consensus envelope is dropped (release default used).
+* A missing local file is ignored.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ if os.path.join(ROOT, "src") not in sys.path:
     sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from dftnet.protocol import consensus  # noqa: E402
+from dftnet.core import local_config  # noqa: E402
 
 
 def merge_values(release, local):
@@ -113,31 +118,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-root", default=ROOT)
     parser.add_argument("--local-config", default="")
     parser.add_argument("--local-worker", default="")
+    parser.add_argument("--base-config", default="")
+    parser.add_argument("--base-worker", default="")
+    parser.add_argument("--results-root", default="")
     args = parser.parse_args(argv)
     root = os.path.abspath(args.release_root)
+    results_root = (os.path.abspath(args.results_root) if args.results_root
+                    else os.path.join(root, "results"))
     changed: list[str] = []
     cfg_path = os.path.join(root, "src", "config.json")
     loc_cfg = _read(args.local_config)
     rel_cfg = _read(cfg_path)
     if loc_cfg is not None and rel_cfg is not None:
-        stale_profile = False
-        local_profile = ((loc_cfg.get("cp2k_profile") or {}).get("value")
-                         if isinstance(loc_cfg.get("cp2k_profile"), dict) else None)
-        if isinstance(local_profile, dict):
-            # profile_valid returns the list of problems: [] means valid.
-            stale_profile = bool(consensus.profile_valid(
-                consensus.normalize_profile(local_profile)))
-        _write(cfg_path, merge_config(rel_cfg, loc_cfg))
-        changed.append("src/config.json")
-        if stale_profile:
-            print("local cp2k_profile is outside the consensus envelope - "
-                  "the release default profile is used")
+        base_cfg = _read(args.base_config) or rel_cfg
+        over = local_config.migrate_docs(base_cfg, loc_cfg)
+        profile = over.get("cp2k_profile")
+        if profile is not None:
+            norm = consensus.normalize_profile(profile)
+            if consensus.profile_valid(norm):
+                over.pop("cp2k_profile", None)
+                print("local cp2k_profile is outside the consensus envelope - "
+                      "the release default profile is used")
+            else:
+                over["cp2k_profile"] = norm
+        out_path = local_config.config_overlay_path(results_root)
+        local_config.write_overlay(out_path, over)
+        changed.append(out_path)
     wrk_path = os.path.join(root, "src", "worker.json")
     loc_wrk = _read(args.local_worker)
     rel_wrk = _read(wrk_path)
     if loc_wrk is not None and rel_wrk is not None:
-        _write(wrk_path, merge_worker(rel_wrk, loc_wrk))
-        changed.append("src/worker.json")
+        base_wrk = _read(args.base_worker) or rel_wrk
+        over = local_config.migrate_docs(base_wrk, loc_wrk)
+        out_path = local_config.worker_overlay_path(results_root)
+        local_config.write_overlay(out_path, over)
+        changed.append(out_path)
     print("local settings merged: " + (", ".join(changed) if changed else "none"))
     return 0
 

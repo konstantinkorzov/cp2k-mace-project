@@ -60,9 +60,13 @@ class Config(dict):
         print()
 
     @classmethod
-    def load(cls, path: str) -> "Config":
-        with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+    def load(cls, path: str, overlay_path: str | None = None) -> "Config":
+        if overlay_path:
+            from dftnet.core import local_config
+            raw = local_config.load_config_doc(path, overlay_path)
+        else:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
         values = {}
         helps = {}
         for k, v in raw.items():

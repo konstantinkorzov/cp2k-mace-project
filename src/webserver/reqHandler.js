@@ -12,6 +12,7 @@ const procs = require('./procs');
 const maceReport = require('./mace_report');
 const update = require('./update');
 const { configJsonText } = require('./config_text');
+const cfgOverlay = require('./config_overlay');
 const knownMasters = require('./known_masters');
 
 // ==================== helpers ====================
@@ -221,7 +222,8 @@ async function onMasterStart(req, res) {
         let element = null;
         if (body.element) {
             element = presets.applyElementPreset(
-                global.paths.CONFIG_PATH, String(body.element)).name;
+                global.paths.CONFIG_PATH, String(body.element),
+                global.paths.CONFIG_OVERLAY_PATH).name;
         }
         const rec = await procs.startMaster({
             port: body.port,
@@ -310,7 +312,8 @@ async function onForks(req, res) {
 /** Peer URLs from the master's own config.json: a seed that needs no master. */
 function configuredPeers() {
     try {
-        const raw = JSON.parse(fs.readFileSync(global.paths.CONFIG_PATH, 'utf8'));
+        const raw = cfgOverlay.loadConfigDoc(
+            global.paths.CONFIG_PATH, global.paths.CONFIG_OVERLAY_PATH);
         const entry = raw.peers;
         const value = (entry && typeof entry === 'object' && 'value' in entry)
             ? entry.value : entry;
@@ -977,8 +980,11 @@ function onHardware(req, res) {
 
 function onGetConfig(req, res) {
     try {
-        const raw = fs.readFileSync(global.paths.CONFIG_PATH, 'utf8');
-        res.json({ ok: true, config: JSON.parse(raw) });
+        // Release defaults (src/config.json, tracked) + operator overlay
+        // (results/config.local.json, ignored): the tracked file stays clean.
+        const merged = cfgOverlay.loadConfigDoc(
+            global.paths.CONFIG_PATH, global.paths.CONFIG_OVERLAY_PATH);
+        res.json({ ok: true, config: merged });
     } catch (e) {
         bad(res, 500, String(e));
     }
@@ -989,35 +995,16 @@ function onSaveConfig(req, res) {
         const incoming = req.body && req.body.config;
         if (!incoming || typeof incoming !== 'object') return bad(res, 400, 'config must be an object');
         // Settings are closed while a master runs, in the API and not only in
-        // the page: src/config.json is read by the live master.
+        // the page: the live master holds the config in memory.
         const busy = procs.masterRunning();
         if (busy) return bad(res, 400, procs.masterBusyText(busy));
 
-        const raw = fs.readFileSync(global.paths.CONFIG_PATH, 'utf8');
-        const current = JSON.parse(raw);
-        // keep the file owner: the panel runs as root in the container, while the
-        // project in a bind mount belongs to the user (otherwise the file becomes root-owned)
-        let owner = null;
-        try { owner = fs.statSync(global.paths.CONFIG_PATH); } catch (e) { owner = null; }
-        const updated = {};
-        for (const key of Object.keys(current)) {
-            const cur = current[key];
-            const inc = incoming[key];
-            if (cur && typeof cur === 'object' && 'value' in cur && 'help' in cur) {
-                updated[key] = {
-                    value: (inc && typeof inc === 'object' && 'value' in inc) ? inc.value : cur.value,
-                    help: cur.help,
-                };
-            } else {
-                updated[key] = (inc !== undefined) ? inc : cur;
-            }
-        }
-        const tmp = global.paths.CONFIG_PATH + '.tmp';
-        fs.writeFileSync(tmp, configJsonText(updated), 'utf8');
-        if (owner) {
-            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
-        }
-        fs.renameSync(tmp, global.paths.CONFIG_PATH);
+        const baseDoc = cfgOverlay.readJson(global.paths.CONFIG_PATH) || {};
+        const existing = cfgOverlay.readJson(global.paths.CONFIG_OVERLAY_PATH) || {};
+        const over = cfgOverlay.overlayFromConfigDoc(baseDoc, incoming, existing);
+        cfgOverlay.writeOverlay(global.paths.CONFIG_OVERLAY_PATH, over,
+            global.paths.RESULTS_DIR);
+        const updated = cfgOverlay.mergeConfigDoc(baseDoc, over);
         // Keep the panel in sync even when the language was changed through
         // the API rather than the /lang/... link.
         const lang = updated.language && updated.language.value;
@@ -1045,7 +1032,8 @@ function onGetWorkerConfig(req, res) {
     // config.json is never exposed here, so the two roles cannot overwrite
     // each other's parameters.
     try {
-        const cfg = _readJsonFile(global.paths.WORKER_CONFIG_PATH, {});
+        const cfg = cfgOverlay.loadWorkerDoc(
+            global.paths.WORKER_CONFIG_PATH, global.paths.WORKER_OVERLAY_PATH);
         res.json({ ok: true, config: cfg });
     } catch (e) {
         bad(res, 500, String(e));
@@ -1058,20 +1046,16 @@ function onSaveWorkerConfig(req, res) {
         if (!incoming || typeof incoming !== 'object') {
             return bad(res, 400, 'config must be an object');
         }
-        const target = global.paths.WORKER_CONFIG_PATH;
-        const current = _readJsonFile(target, {});
+        const baseDoc = cfgOverlay.readJson(global.paths.WORKER_CONFIG_PATH) || {};
+        const current = cfgOverlay.loadWorkerDoc(
+            global.paths.WORKER_CONFIG_PATH, global.paths.WORKER_OVERLAY_PATH);
         const updated = Object.assign({}, current, incoming);
         // cp2k is a section: merge it too, so a form that sends one field
         // does not drop the rest of the section.
         updated.cp2k = Object.assign({}, current.cp2k || {}, incoming.cp2k || {});
-        let owner = null;
-        try { owner = fs.statSync(target); } catch (e) { owner = null; }
-        const tmp = target + '.tmp';
-        fs.writeFileSync(tmp, configJsonText(updated), 'utf8');
-        if (owner) {
-            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
-        }
-        fs.renameSync(tmp, target);
+        const over = cfgOverlay.overlayFromWorker(baseDoc, updated);
+        cfgOverlay.writeOverlay(global.paths.WORKER_OVERLAY_PATH, over,
+            global.paths.RESULTS_DIR);
         res.json({ ok: true, config: updated });
     } catch (e) {
         bad(res, 500, String(e));

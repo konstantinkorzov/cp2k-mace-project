@@ -88,8 +88,19 @@ def _element() -> str:
     if preferred:
         return preferred
     try:
-        with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
-            raw = json.load(f)
+        from ..core import local_config as local_cfg_mod  # noqa: F401
+    except Exception:  # noqa: BLE001 - relative import outside the package
+        local_cfg_mod = None
+    try:
+        if local_cfg_mod is not None:
+            base_path = os.path.join(PROJECT_ROOT, "src", "config.json")
+            raw = local_cfg_mod.load_config_doc(
+                base_path, local_cfg_mod.config_overlay_path(
+                    local_cfg_mod.default_results_root(PROJECT_ROOT)))
+        else:
+            with open(os.path.join(PROJECT_ROOT, "src", "config.json"),
+                      encoding="utf-8") as f:
+                raw = json.load(f)
     except Exception:  # noqa: BLE001
         return "Cu"
     system = raw.get("system")

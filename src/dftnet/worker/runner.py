@@ -91,6 +91,11 @@ def load_worker_config(explicit: str | None = None) -> dict:
         logging.getLogger("worker").warning(
             "%s is not an object - using defaults", path)
         return {}
+    from ..core import local_config as local_cfg_mod
+    overlay = local_cfg_mod.read_json(local_cfg_mod.worker_overlay_path(
+        local_cfg_mod.default_results_root(PROJECT_ROOT)))
+    if isinstance(overlay, dict) and overlay:
+        raw = local_cfg_mod.merge_values(raw, overlay)
     return {k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
             for k, v in raw.items()}
 

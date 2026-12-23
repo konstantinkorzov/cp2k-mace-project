@@ -12,6 +12,8 @@ const { configJsonText } = require('./config_text');
 
 const FILE = path.join(__dirname, '..', 'locales', 'ru.json');
 const CONFIG = path.join(__dirname, '..', 'config.json');
+const CONFIG_OVERLAY = path.join(__dirname, '..', '..', 'results', 'config.local.json');
+const cfgOverlay = require('./config_overlay');
 const LANGS = ['en', 'ru'];
 const DEFAULT = 'en';
 
@@ -48,7 +50,7 @@ function cookies(header) {
 
 function configLang() {
     try {
-        const raw = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+        const raw = cfgOverlay.loadConfigDoc(CONFIG, CONFIG_OVERLAY);
         const entry = raw && raw.language;
         const value = entry && typeof entry === 'object' && 'value' in entry
             ? entry.value : entry;
@@ -58,28 +60,20 @@ function configLang() {
     }
 }
 
-function saveConfigLang(lang, configPath = CONFIG) {
-    // The cookie controls this panel; the file controls the master, worker and
-    // the next panel start. Keep them in sync, or the panel is Russian while
-    // the master still prints English. configJsonText keeps the tracked-file
-    // spelling canonical: a plain JSON.stringify wrote box_padding 5 instead
-    // of 5.0 and 0.00001 instead of 1e-05, breaking test_config_text.js
-    // (found live 2026-12-20 when the panel language was switched).
+function saveConfigLang(lang, configPath = CONFIG, overlayPath = CONFIG_OVERLAY) {
+    // The cookie controls this panel; the overlay controls the master, worker
+    // and the next panel start. The tracked src/config.json stays clean.
     try {
-        const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        const entry = raw && raw.language;
-        if (entry && typeof entry === 'object' && 'value' in entry) {
-            entry.value = lang;
-        } else {
-            raw.language = { value: lang, help: '' };
-        }
-        const st = fs.statSync(configPath);
-        const tmp = configPath + '.tmp';
-        fs.writeFileSync(tmp, configJsonText(raw), 'utf8');
-        try { fs.chownSync(tmp, st.uid, st.gid); } catch (e) { /* not root */ }
-        fs.renameSync(tmp, configPath);
+        const base = cfgOverlay.readJson(configPath) || {};
+        const over = cfgOverlay.readJson(overlayPath) || {};
+        const entry = base && base.language;
+        const baseLang = entry && typeof entry === 'object' && 'value' in entry
+            ? entry.value : entry;
+        if (String(baseLang) === String(lang)) delete over.language;
+        else over.language = lang;
+        cfgOverlay.writeOverlay(overlayPath, over, path.dirname(overlayPath));
     } catch (e) {
-        // The cookie still changes the panel; the file is simply not writable.
+        // The cookie still changes the panel; the overlay is simply not writable.
     }
 }
 

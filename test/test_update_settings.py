@@ -147,6 +147,10 @@ def test_cli_roundtrip():
                                         "help": "old"}}, f)
         with open(os.path.join(local_dir, "src", "worker.json"), "w") as f:
             json.dump({"cp2k": {"template_deadline_sec": 3600}}, f)
+        before_cfg = open(os.path.join(tmp, "src", "config.json"),
+                          encoding="utf-8").read()
+        before_wrk = open(os.path.join(tmp, "src", "worker.json"),
+                          encoding="utf-8").read()
         proc = subprocess.run(
             [sys.executable,
              os.path.join(SCRIPTS, "merge_local_settings.py"),
@@ -155,18 +159,54 @@ def test_cli_roundtrip():
              "--local-worker", os.path.join(local_dir, "src", "worker.json")],
             cwd=ROOT, capture_output=True, text=True, timeout=60)
         check("the helper exits 0", proc.returncode == 0, proc.stderr)
-        with open(os.path.join(tmp, "src", "config.json"), encoding="utf-8") as f:
+        check("CLI leaves the tracked release files untouched",
+              open(os.path.join(tmp, "src", "config.json"),
+                   encoding="utf-8").read() == before_cfg
+              and open(os.path.join(tmp, "src", "worker.json"),
+                       encoding="utf-8").read() == before_wrk)
+        with open(os.path.join(tmp, "results", "config.local.json"),
+                  encoding="utf-8") as f:
             cfg_text = f.read()
-        cfg = json.loads(cfg_text)
-        check("CLI merged the config and wrote canonical JSON",
-              cfg["language"]["value"] == "ru"
-              and '"box_padding": 4.0' in cfg_text
-              and cfg_text.endswith("\n"), cfg_text[:300])
-        with open(os.path.join(tmp, "src", "worker.json"), encoding="utf-8") as f:
-            wrk = json.load(f)
-        check("CLI merged worker settings and kept release keys",
-              wrk["cp2k"]["template_deadline_sec"] == 3600
-              and wrk["new"] == 1, wrk)
+        over = json.loads(cfg_text)
+        check("CLI writes only the changed config key into the overlay",
+              over == {"language": "ru"} and cfg_text.endswith("\n"),
+              (over, cfg_text[:200]))
+        with open(os.path.join(tmp, "results", "worker.local.json"),
+                  encoding="utf-8") as f:
+            wover = json.load(f)
+        check("CLI writes the changed worker setting into its overlay",
+              wover == {"cp2k": {"template_deadline_sec": 3600}}, wover)
+
+        # With the OLD release base, a value equal to the old default is not
+        # a local override: the new release default must apply.
+        old_base = os.path.join(tmp, "old_config.json")
+        with open(old_base, "w", encoding="utf-8") as f:
+            json.dump({"language": {"value": "ru", "help": "old"},
+                       "cp2k_profile": {"value": {"box_padding": 4,
+                                                  "cutoff": 400},
+                                        "help": "old"}}, f)
+        old_worker = os.path.join(tmp, "old_worker.json")
+        with open(old_worker, "w", encoding="utf-8") as f:
+            json.dump({"cp2k": {"template_deadline_sec": 3600}}, f)
+        proc2 = subprocess.run(
+            [sys.executable,
+             os.path.join(SCRIPTS, "merge_local_settings.py"),
+             "--release-root", tmp,
+             "--local-config", os.path.join(local_dir, "src", "config.json"),
+             "--local-worker", os.path.join(local_dir, "src", "worker.json"),
+             "--base-config", old_base,
+             "--base-worker", old_worker],
+            cwd=ROOT, capture_output=True, text=True, timeout=60)
+        check("the helper exits 0 with the old base", proc2.returncode == 0,
+              proc2.stderr)
+        with open(os.path.join(tmp, "results", "config.local.json"),
+                  encoding="utf-8") as f:
+            over2 = json.load(f)
+        with open(os.path.join(tmp, "results", "worker.local.json"),
+                  encoding="utf-8") as f:
+            wover2 = json.load(f)
+        check("a value equal to the old release base is not pinned in the overlay",
+              over2 == {} and wover2 == {}, (over2, wover2))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -196,9 +236,17 @@ def test_profile_message():
                  os.path.join(SCRIPTS, "merge_local_settings.py"),
                  "--release-root", work, "--local-config", loc],
                 capture_output=True, text=True)
-            merged = json.load(open(os.path.join(work, "src", "config.json"),
-                                    encoding="utf-8"))
-            cut = merged["cp2k_profile"]["value"]["cutoff"]
+            over_path = os.path.join(work, "results", "config.local.json")
+            over = (json.load(open(over_path, encoding="utf-8"))
+                    if os.path.exists(over_path) else {})
+            if "cp2k_profile" in over:
+                cut = over["cp2k_profile"]["cutoff"]
+            else:
+                release = json.load(open(
+                    os.path.join(work, "src", "config.json"),
+                    encoding="utf-8"))
+                cut = release["cp2k_profile"]["value"]["cutoff"]
+            merged = {"release_untouched": True}
             said = "outside the consensus envelope" in (out.stdout or "")
             check(f"CLI: {name} local profile reports stale={expect_msg} "
                   f"and keeps cutoff {expect_cut}",

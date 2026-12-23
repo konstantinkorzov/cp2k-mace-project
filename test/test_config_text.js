@@ -70,22 +70,57 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-writers-'));
 try {
     const i18n = require('../src/webserver/i18n');
     const presets = require('../src/webserver/presets');
+    const overlay = require('../src/webserver/config_overlay');
     const one = path.join(tmp, 'config.json');
+    const over = path.join(tmp, 'config.local.json');
     fs.writeFileSync(one, raw, 'utf8');
-    i18n.saveConfigLang('ru', one);
-    const langText = fs.readFileSync(one, 'utf8');
-    check('saveConfigLang keeps the canonical spelling',
-        configJsonText(JSON.parse(langText)) === langText
-        && JSON.parse(langText).language.value === 'ru',
+    i18n.saveConfigLang('ru', one, over);
+    const langText = fs.readFileSync(over, 'utf8');
+    check('saveConfigLang writes only the overlay, not the tracked file',
+        fs.readFileSync(one, 'utf8') === raw
+        && JSON.parse(langText).language === 'ru'
+        && configJsonText(JSON.parse(langText)) === langText,
         langText.slice(0, 200));
+    i18n.saveConfigLang('en', one, over);
+    check('returning the language to the release default drops the override',
+        !('language' in JSON.parse(fs.readFileSync(over, 'utf8'))),
+        fs.readFileSync(over, 'utf8'));
+
+    const baseDoc = JSON.parse(raw);
+    baseDoc.system = {
+        value: { name: 'Fe', composition: { Fe: 1 }, atom_diameter: 2.48 },
+        help: baseDoc.system && baseDoc.system.help,
+    };
     const two = path.join(tmp, 'config2.json');
-    fs.writeFileSync(two, raw, 'utf8');
-    presets.applyElementPreset(two, 'Cu');
-    const presetText = fs.readFileSync(two, 'utf8');
-    check('applyElementPreset keeps the canonical spelling',
-        configJsonText(JSON.parse(presetText)) === presetText
-        && JSON.parse(presetText).system.value.name === 'Cu',
+    const over2 = path.join(tmp, 'config2.local.json');
+    fs.writeFileSync(two, JSON.stringify(baseDoc, null, 2) + '\n', 'utf8');
+    presets.applyElementPreset(two, 'Cu', over2);
+    const presetText = fs.readFileSync(over2, 'utf8');
+    check('applyElementPreset writes the element to the overlay only',
+        JSON.parse(presetText).system.name === 'Cu'
+        && JSON.parse(fs.readFileSync(two, 'utf8')).system.value.name === 'Fe'
+        && configJsonText(JSON.parse(presetText)) === presetText,
         presetText.slice(0, 200));
+    const merged = overlay.loadConfigDoc(two, over2);
+    check('the merged config shows the overlaid element and release help',
+        merged.system.value.name === 'Cu'
+        && merged.system.help === baseDoc.system.help, merged.system);
+    const dif = overlay.overlayFromConfigDoc(baseDoc, merged);
+    check('overlay diff keeps only the changed key',
+        Object.keys(dif).length === 1 && dif.system.name === 'Cu', dif);
+    check('worker overlay diff is sparse and merges back',
+        overlay.deepEqual(
+            overlay.overlayFromWorker({ cp2k: { a: 1, b: 2 }, x: 1 },
+                { cp2k: { a: 9, b: 2 }, x: 1 }),
+            { cp2k: { a: 9 } })
+        && overlay.loadWorkerDoc(two, over2) !== null);
+    const wbase = path.join(tmp, 'worker.json');
+    const wover = path.join(tmp, 'worker.local.json');
+    fs.writeFileSync(wbase, JSON.stringify({ cp2k: { omp: 0, t: 100 } }), 'utf8');
+    fs.writeFileSync(wover, JSON.stringify({ cp2k: { t: 900 } }), 'utf8');
+    const wm = overlay.loadWorkerDoc(wbase, wover);
+    check('worker.json + overlay merges release keys with local values',
+        wm.cp2k.omp === 0 && wm.cp2k.t === 900, wm);
 } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
 }

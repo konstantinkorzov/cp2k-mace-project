@@ -103,10 +103,13 @@ function resolveDir(dir) {
     return abs;
 }
 
-/** Default master port from src/config.json (key "port"). */
+/** Default master port from the merged config (key "port"). */
 function configuredMasterPort() {
     try {
-        const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'config.json'), 'utf8'));
+        const overlay = require('./config_overlay');
+        const raw = overlay.loadConfigDoc(
+            path.join(ROOT, 'src', 'config.json'),
+            path.join(ROOT, 'results', 'config.local.json'));
         const entry = raw.port;
         const value = (entry && typeof entry === 'object' && 'value' in entry) ? entry.value : entry;
         const port = parseInt(value, 10);

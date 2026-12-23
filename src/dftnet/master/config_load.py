@@ -14,6 +14,7 @@ import json
 import os
 
 from .. import chain
+from ..core import local_config
 from ..core import log
 from ..core.paths import project_root
 from ..protocol import consensus
@@ -205,14 +206,18 @@ def load(cfg, results_root: str, *, tr):
     return cfg
 
 
-def persist_value(path: str, key: str, value: object, tr) -> None:
-    """Save a value into config.json without breaking the {value, help} format."""
-    with open(path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-    entry = raw.get(key)
-    if isinstance(entry, dict) and "value" in entry:
-        entry["value"] = value
-    else:
-        raw[key] = {"value": value, "help": tr("changed via master-cli")}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False, indent=2)
+def overlay_path(results_root: str) -> str:
+    """Path of the runtime settings overlay (results/config.local.json)."""
+    return local_config.config_overlay_path(results_root)
+
+
+def persist_value(path: str, overlay_path: str, key: str, value: object,
+                  tr) -> None:
+    """Save one runtime setting into the overlay; the tracked file stays clean.
+
+    `path` is the tracked config.json (its release value is the default): a
+    value returned to the default is removed from the overlay, so a later
+    release default change is picked up.
+    """
+    base = local_config.read_json(path) or {}
+    local_config.set_overlay_value(overlay_path, key, value, base_doc=base)

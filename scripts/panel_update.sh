@@ -138,15 +138,25 @@ if [ -n "$FOREIGN" ]; then
 fi
 if [ -n "$SAVE_DIR" ]; then
     echo "local settings saved for merge: src/config.json / src/worker.json"
+    # The previous release versions: only the keys that differ between the
+    # saved local file and THIS old release become the results overlay; new
+    # release defaults apply everywhere else.
+    "${SAFE[@]}" show HEAD:src/config.json > "$SAVE_DIR/base_config.json" 2>/dev/null || true
+    "${SAFE[@]}" show HEAD:src/worker.json > "$SAVE_DIR/base_worker.json" 2>/dev/null || true
+    [ -s "$SAVE_DIR/base_config.json" ] || rm -f "$SAVE_DIR/base_config.json"
+    [ -s "$SAVE_DIR/base_worker.json" ] || rm -f "$SAVE_DIR/base_worker.json"
     "${RUNAS[@]}" "${SAFE[@]}" checkout -- "${SETTINGS_FILES[@]}" 2>/dev/null || true
 fi
 
 merge_saved_settings() {
     [ -n "$SAVE_DIR" ] || return 0
+    local extra=()
+    [ -f "$SAVE_DIR/base_config.json" ] && extra+=(--base-config "$SAVE_DIR/base_config.json")
+    [ -f "$SAVE_DIR/base_worker.json" ] && extra+=(--base-worker "$SAVE_DIR/base_worker.json")
     if ! PYTHONPATH="$REPO/src" python3 "$REPO/scripts/merge_local_settings.py" \
             --release-root "$REPO" \
             --local-config "$SAVE_DIR/src/config.json" \
-            --local-worker "$SAVE_DIR/src/worker.json"; then
+            --local-worker "$SAVE_DIR/src/worker.json" "${extra[@]}"; then
         echo "FAIL merging local settings (saved copy: $SAVE_DIR) - nothing was stopped"
         return 1
     fi

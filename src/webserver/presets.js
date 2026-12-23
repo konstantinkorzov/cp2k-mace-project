@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { configJsonText } = require('./config_text');
+const cfgOverlay = require('./config_overlay');
 
 const ELEMENTS_PATH = path.join(__dirname, '..', 'elements.json');
 
@@ -35,25 +35,18 @@ function loadElements() {
 
 const { basis: BASIS, list: ELEMENT_LIST, presets: ELEMENT_PRESETS } = loadElements();
 
-function applyElementPreset(configPath, element) {
+function applyElementPreset(configPath, element, overlayPath) {
     const preset = ELEMENT_PRESETS[element];
     if (!preset) throw new Error(`unknown element: ${element}`);
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const cfg = JSON.parse(raw);
-    let owner = null;
-    try { owner = fs.statSync(configPath); } catch (e) { owner = null; }
-    const prev = cfg.system;
-    const help = (prev && typeof prev === 'object' && prev.help) ? prev.help : '';
-    cfg.system = { value: preset, help };
-    // configJsonText keeps the tracked-file spelling canonical (profile floats
-    // as 5.0 / 1e-05, trailing newline) - the same reason as in reqHandler.js
-    // (found live 2026-12-20).
-    const tmp = configPath + '.tmp';
-    fs.writeFileSync(tmp, configJsonText(cfg), 'utf8');
-    // the panel runs as root in the container while the project is a bind
-    // mount owned by the user
-    try { if (owner) fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* ignore */ }
-    fs.renameSync(tmp, configPath);
+    if (!overlayPath) throw new Error('applyElementPreset needs the overlay path');
+    const baseDoc = cfgOverlay.readJson(configPath) || {};
+    const over = cfgOverlay.readJson(overlayPath) || {};
+    const prev = baseDoc.system;
+    const baseSystem = (prev && typeof prev === 'object' && 'value' in prev) ? prev.value : prev;
+    // The release default may already be this element: then no override.
+    if (cfgOverlay.deepEqual(baseSystem, preset)) delete over.system;
+    else over.system = preset;
+    cfgOverlay.writeOverlay(overlayPath, over, path.dirname(overlayPath));
     return preset;
 }
 

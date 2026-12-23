@@ -243,7 +243,7 @@ def install_signal_handlers():
 
 
 # ---------- Config loading ----------
-CONFIG = config_load.load(Config.load(CONFIG_PATH), RESULTS_ROOT, tr=tr)
+CONFIG = config_load.load(Config.load(CONFIG_PATH, config_load.overlay_path(RESULTS_ROOT)), RESULTS_ROOT, tr=tr)
 # The live numeric limits: built from the loaded config + env, then mutated in
 # place by the admin API (_apply_cluster_settings). Read through this object,
 # never cached into another module-level name.
@@ -937,7 +937,7 @@ admin_routes.use(admin_routes.AdminContext(
     chain=chain_mod, local_head=LOCAL_HEAD,
     persist_peers=_persist_peers,
     persist_config=functools.partial(config_load.persist_value,
-                                     CONFIG_PATH, tr=tr),
+                                     CONFIG_PATH, config_load.overlay_path(RESULTS_ROOT), tr=tr),
     normalize_peer=peer_liveness.normalize,
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
@@ -1017,7 +1017,7 @@ def _bootstrap_config(args) -> int:
         # Update the LIVE dict: the HTTP contexts hold this object (a new dict
         # made the upload and the check use different dirs - two-node run).
         CONFIG.clear()
-        CONFIG.update(Config.load(CONFIG_PATH))
+        CONFIG.update(Config.load(CONFIG_PATH, config_load.overlay_path(RESULTS_ROOT)))
         config_load.load(CONFIG, results_dir, tr=tr)
         RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE = (
             CONFIG[k] for k in ("results_root", "log_file", "pid_file",
