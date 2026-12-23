@@ -176,6 +176,42 @@ async function main() {
     check('the verified tag is passed to the script',
         launched.opts.env.UPDATE_TAG === 'v30.1.2',
         launched.opts.env.UPDATE_TAG);
+    check('the launcher reports the log offset',
+        Number.isInteger(started.offset) && started.offset >= 0, started);
+
+    console.log('--- 4b. update status exposes failures instead of silent reload ---');
+    const logPath = update.LOG_FILE;
+    const logBefore = fs.existsSync(logPath) ? fs.readFileSync(logPath) : null;
+    try {
+        update.start('v30.1.2');
+        let st2 = update.status();
+        check('while the script works the status is running',
+            st2.ok && st2.state === 'running', st2);
+        fs.appendFileSync(logPath,
+            '=== 2099-01-01T00:00:00+00:00 update: HEAD abc\n'
+            + 'target tag: v30.1.2\n'
+            + 'FAIL dirty tree ( src/dftnet/worker/runner.py) - '
+            + 'commit or stash local code changes; nothing was stopped\n');
+        st2 = update.status();
+        check('a dirty-tree failure is reported with its reason',
+            st2.ok && st2.state === 'failed'
+            && /dirty tree/.test(st2.error || ''), st2);
+        check('the status carries the log tail',
+            /dirty tree/.test(st2.tail || ''), st2.tail);
+        update.start('v30.1.2');
+        fs.appendFileSync(logPath,
+            '=== 2099-01-01T00:00:00+00:00 update: HEAD abc\n'
+            + '=== 2099-01-01T00:00:10+00:00 update done\n');
+        st2 = update.status();
+        check('a finished update is reported as done',
+            st2.ok && st2.state === 'done', st2);
+    } finally {
+        if (logBefore === null) {
+            try { fs.unlinkSync(logPath); } catch (e) { /* none */ }
+        } else {
+            fs.writeFileSync(logPath, logBefore);
+        }
+    }
     delete process.env.WEBUI_ALLOW_UPDATE;
 
     console.log('--- 5. the script: verify first, then stop, then start ---');

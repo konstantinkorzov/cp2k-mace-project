@@ -23,6 +23,9 @@ const LOG_FILE = path.join(ROOT, 'logs', 'update.log');
 const CACHE_MS = 10 * 60 * 1000;
 
 let cache = { at: 0, value: null };
+// The update currently launched by this panel process (memory only): the
+// script writes its outcome to LOG_FILE, status() reads the new bytes.
+let run = null;
 
 /**
  * Is the web update button allowed on this node?
@@ -220,6 +223,10 @@ function start(tag) {
                         'update by hand or drop the variable' };
     }
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+    let offset = 0;
+    try {
+        if (fs.existsSync(LOG_FILE)) offset = fs.statSync(LOG_FILE).size;
+    } catch (e) { offset = 0; }
     const fd = fs.openSync(LOG_FILE, 'a');
     // The restarted panel keeps the same settings; the script gets the exact
     // tag that was verified, never "whatever is newest at run time".
@@ -231,9 +238,90 @@ function start(tag) {
         detached: true,
         stdio: ['ignore', fd, fd],
     });
+    const rec = { at: Date.now(), offset, tag: tag ? String(tag) : null,
+                  pid: child.pid || null, exitCode: null, spawnError: null };
+    run = rec;
+    if (typeof child.on === 'function') {
+        child.on('error', (err) => {
+            if (run === rec) rec.spawnError = String((err && err.message) || err);
+        });
+        child.on('exit', (code) => {
+            if (run === rec) rec.exitCode = Number.isInteger(code) ? code : -1;
+        });
+    }
     child.unref();
     try { fs.closeSync(fd); } catch (e) { /* the child keeps its own copy */ }
-    return { pid: child.pid || null };
+    return { pid: child.pid || null, offset };
+}
+
+/** Bytes the update script appended to the log since this run started. */
+function _logSince(offset) {
+    try {
+        const st = fs.statSync(LOG_FILE);
+        let from = Number.isFinite(offset) && offset >= 0 && offset <= st.size
+            ? offset : 0;
+        const MAX = 256 * 1024;
+        if (st.size - from > MAX) from = st.size - MAX;
+        const len = st.size - from;
+        if (len <= 0) return '';
+        const fd = fs.openSync(LOG_FILE, 'r');
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, from);
+        fs.closeSync(fd);
+        return buf.toString('utf8');
+    } catch (e) {
+        return '';
+    }
+}
+
+function _scriptOutcome(text) {
+    let fail = null;
+    let done = false;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith('FAIL ')) fail = line.slice(5).trim();
+        else if (/update done$/.test(line)) done = true;
+    }
+    return { fail, done };
+}
+
+function _tail(text, lines = 12) {
+    return String(text || '').split(/\r?\n/).filter((l) => l.trim())
+        .slice(-lines).join('\n');
+}
+
+/**
+ * Outcome of the update launched by THIS panel process.
+ *
+ * The script is detached and the panel may be killed by it, so a successful
+ * update is observed by losing the connection and reconnecting to the fresh
+ * panel. A failure happens BEFORE any role is stopped: the panel stays alive
+ * and this reports the FAIL line (e.g. dirty tree) instead of the page
+ * reloading silently and keeping the New version button forever.
+ */
+function status() {
+    if (!run) return { ok: true, state: 'idle' };
+    const elapsed = Math.max(0, (Date.now() - run.at) / 1000);
+    const text = _logSince(run.offset);
+    const outcome = _scriptOutcome(text);
+    let error = run.spawnError || outcome.fail || null;
+    if (!error && run.exitCode !== null && run.exitCode !== 0 && !outcome.done) {
+        error = 'the update script exited with code ' + run.exitCode;
+    }
+    if (error) {
+        return { ok: true, state: 'failed', error, elapsed,
+                 tag: run.tag, pid: run.pid, tail: _tail(text) };
+    }
+    if (outcome.done || run.exitCode === 0) {
+        return { ok: true, state: 'done', elapsed, tag: run.tag, pid: run.pid };
+    }
+    if (elapsed > 300) {
+        return { ok: true, state: 'failed', elapsed, tag: run.tag, pid: run.pid,
+                 error: 'the update did not finish in 300 s', tail: _tail(text) };
+    }
+    return { ok: true, state: 'running', elapsed, tag: run.tag,
+             pid: run.pid, tail: _tail(text) };
 }
 
 /** Tests only: replace the git runner and the spawner. */
@@ -245,4 +333,4 @@ function _inject(runner, launched) {
     if (launched) spawner = launched;
 }
 
-module.exports = { check, start, enabled, _inject, SCRIPT, LOG_FILE };
+module.exports = { check, start, status, enabled, _inject, SCRIPT, LOG_FILE };

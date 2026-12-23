@@ -798,6 +798,7 @@ async function refreshOverview() {
 // server for 10 min); the button appears only when the branch is behind.
 let updateState = null;
 let updateReload = null;
+let updateToken = 0;
 
 async function checkUpdate() {
   const btn = $('#btn-update');
@@ -828,12 +829,54 @@ function closeUpdatePrompt() {
   $('#update-modal').hidden = true;
 }
 
+async function pollUpdate(token, deadline) {
+  if (token !== updateToken) return;
+  const st = await api('/api/update/status');
+  if (token !== updateToken) return;
+  if (st && st.ok && st.state === 'failed') {
+    $('#up-ok').disabled = false;
+    $('#up-msg').innerHTML = '<span class="err">'
+      + esc(t('the update failed: ') + (st.error || 'unknown error')) + '</span>';
+    return;
+  }
+  if (st && st.ok && st.state === 'done') {
+    $('#up-msg').textContent = t('the update is done - reloading the page...');
+    clearTimeout(updateReload);
+    updateReload = setTimeout(() => location.reload(), 1200);
+    return;
+  }
+  if (st && st.ok && st.state === 'running') {
+    clearTimeout(updateReload);
+    updateReload = setTimeout(() => pollUpdate(token, deadline), 1000);
+    return;
+  }
+  if (!st || !st.ok) {
+    // A successful update kills this panel process: the status request fails
+    // while the fresh panel starts. Wait for it; a 401 on the new panel sends
+    // the page to /login inside api().
+    if (st && /sign-in required/i.test(String(st.error || ''))) return;
+    if (Date.now() < deadline) {
+      clearTimeout(updateReload);
+      updateReload = setTimeout(() => pollUpdate(token, deadline), 1500);
+    } else {
+      $('#up-ok').disabled = false;
+      $('#up-msg').innerHTML = '<span class="err">'
+        + esc(t('the update failed: ') + ((st && st.error) || t('no answer from the panel'))) + '</span>';
+    }
+    return;
+  }
+  // idle on a fresh panel after the restart
+  location.reload();
+}
+
 async function runUpdate() {
   const ok = $('#up-ok');
   ok.disabled = true;
-  $('#up-msg').textContent = t('updating...');
-  // The script pulls the code, stops every role and the panel, then starts a
-  // fresh panel: this page will lose its connection for a moment.
+  $('#up-msg').textContent = t('the update is running...');
+  // The script checks the tag, stops every role and the panel, then starts a
+  // fresh panel: this page will lose its connection for a moment. The outcome
+  // is read from logs/update.log through /api/update/status; a failure before
+  // any role is stopped is shown in this dialog instead of a silent reload.
   const r = await api('/api/update/run', { confirm: true });
   if (!r.ok) {
     ok.disabled = false;
@@ -841,9 +884,10 @@ async function runUpdate() {
       + esc(r.error || t('could not start the update')) + '</span>';
     return;
   }
-  $('#up-msg').textContent = t('the update is running: the page will reload in 15 s');
+  updateToken += 1;
+  const token = updateToken;
   clearTimeout(updateReload);
-  updateReload = setTimeout(() => location.reload(), 15000);
+  pollUpdate(token, Date.now() + 300000);
 }
 
 if ($('#btn-update')) {

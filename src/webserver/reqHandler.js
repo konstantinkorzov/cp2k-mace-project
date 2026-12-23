@@ -102,6 +102,7 @@ exports.handle = function (app) {
     app.get('/api/status', onStatus);
     app.get('/api/verified', onVerified);
     app.get('/api/update/check', onUpdateCheck);
+    app.get('/api/update/status', onUpdateStatus);
     app.post('/api/update/run', onUpdateRun);
     app.get('/api/cluster', onClusterStatus);
     app.get('/api/log', onLog);
@@ -1095,6 +1096,14 @@ async function onUpdateCheck(req, res) {
     }
 }
 
+function onUpdateStatus(req, res) {
+    try {
+        res.json(update.status());
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
 async function onUpdateRun(req, res) {
     try {
         // The web update is off unless the node opted in: it runs new code as
@@ -1115,7 +1124,7 @@ async function onUpdateRun(req, res) {
         }
         const launched = update.start(state.tag || null);
         res.json({ ok: true, started: true, pid: launched.pid,
-                   commits: state.behind });
+                   offset: launched.offset, commits: state.behind });
     } catch (e) {
         bad(res, 500, String(e));
     }
