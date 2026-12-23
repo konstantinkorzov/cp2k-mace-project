@@ -397,6 +397,7 @@
           <div style="flex:0 0 auto"><button class="btn secondary" id="worker-log-refresh"><%= T("Refresh") %></button></div>
         </div>
         <pre class="log" id="worker-log"></pre>
+        <div class="muted" id="worker-progress" style="margin-top:6px"></div>
       </div>
 
       <div class="card">
@@ -1228,6 +1229,69 @@ const logs = {
   mace: { id: null, offset: 0 },
 };
 
+/* --- the worker log projection: steps left, countdown and elapsed ---
+ * The worker prints "SCF projection after N steps: ... ~K more steps,
+ * elapsed E s, left L s, eta <epoch>, ..." every five SCF steps. The line
+ * below the log turns the latest one into a live countdown; a new task or a
+ * finished run clears it. */
+const workerProgress = { buf: '', state: null };
+
+function resetWorkerProgress() {
+  workerProgress.buf = '';
+  workerProgress.state = null;
+  renderWorkerProgress();
+}
+
+function fmtProgressSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const pad = (v) => String(v).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+}
+
+function renderWorkerProgress() {
+  const box = $('#worker-progress');
+  if (!box) return;
+  const st = workerProgress.state;
+  if (!st) { box.textContent = ''; return; }
+  const now = Date.now() / 1000;
+  const left = Math.max(0, st.eta - now);
+  const elapsed = Math.max(0, st.elapsed + (now - (st.eta - st.left)));
+  box.textContent = t('~{steps} SCF steps left, ~{left} to the estimated finish, {elapsed} since the start', {
+    steps: Math.round(st.steps),
+    left: fmtProgressSec(left),
+    elapsed: fmtProgressSec(elapsed),
+  });
+}
+
+function feedWorkerProgress(chunk) {
+  if (!chunk) return;
+  workerProgress.buf += chunk;
+  const lines = workerProgress.buf.split('\n');
+  workerProgress.buf = lines.pop() || '';
+  for (const line of lines) {
+    if (line.includes('Computing the structure issued by the master') ||
+        line.includes('resuming the saved job')) {
+      workerProgress.state = null;
+    }
+    const m = line.match(/SCF projection after (\d+) steps:.*?~(\d+) more steps, elapsed (\d+) s, left (\d+) s, eta (\d+),/);
+    if (m) {
+      workerProgress.state = {
+        steps: Number(m[2]), elapsed: Number(m[3]),
+        left: Number(m[4]), eta: Number(m[5]),
+      };
+    }
+    if (/Run \S+ (CONVERGED|cancelled|failed)\b/.test(line)) {
+      workerProgress.state = null;
+    }
+  }
+  renderWorkerProgress();
+}
+
+setInterval(renderWorkerProgress, 1000);
+
 function refreshLogSelects(masters, workers, mace) {
   const fill = (sel, list, kind) => {
     const el = $(sel);
@@ -1251,6 +1315,7 @@ function refreshLogSelects(masters, workers, mace) {
       logs[kind].id = el.value;
       logs[kind].offset = 0;
       resetLogPane($('#' + kind + '-log'));
+      if (kind === 'worker') resetWorkerProgress();
       pollLog(kind);
     });
   });
@@ -1271,8 +1336,14 @@ async function pollLog(kind) {
   if (!pre || !state.id) return;
   const data = await api(`/api/process/log?id=${encodeURIComponent(state.id)}&offset=${state.offset}`);
   if (!data.ok) return;
-  if (data.offset < state.offset) resetLogPane(pre);
-  if (data.chunk) pre.textContent += data.chunk;
+  if (data.offset < state.offset) {
+    resetLogPane(pre);
+    if (kind === 'worker') resetWorkerProgress();
+  }
+  if (data.chunk) {
+    pre.textContent += data.chunk;
+    if (kind === 'worker') feedWorkerProgress(data.chunk);
+  }
   state.offset = data.offset;
   logFollowBottom(pre);
 }

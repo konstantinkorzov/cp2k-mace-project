@@ -285,10 +285,12 @@ class _StallWatch:
                 phase_cap = min(self._deadline, self._deadline * cap)
         else:
             phase_cap = min(self._deadline, self._phase_deadline)
+        eta = int(time.time() + left_steps)
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
-            f"estimated {projected:.0f} s of the "
+            f"elapsed {elapsed:.0f} s, left {left_steps:.0f} s, "
+            f"eta {eta}, estimated {projected:.0f} s of the "
             f"{self._deadline:.0f} s deadline (phase {phase_cap:.0f} s)")
         if phase_cap < projected <= self._deadline:
             self._logger.info(

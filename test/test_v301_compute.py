@@ -155,11 +155,14 @@ def main():
 
     print("--- a stuck SCF is cancelled ---")
     class Log:
+        def __init__(self):
+            self.lines = []
+
         def info(self, message, *args, **kwargs):
-            pass
+            self.lines.append(str(message))
 
         def warning(self, message, *args, **kwargs):
-            pass
+            self.lines.append(str(message))
 
     seen = {}
 
@@ -235,6 +238,14 @@ def main():
     check("a run that fits the deadline is not cancelled early",
           out.get("state_path") == "/tmp/t.wfn" and seen.get("fit_stop") == 11,
           (out, seen))
+    lg = Log()
+    compute_with_runner(
+        fast_enough, {"eps_scf": 1e-6, "template_deadline_sec": 2700}, lg)(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    proj = [m for m in lg.lines if "SCF projection after" in m]
+    check("the projection line carries elapsed, left and eta for the panel",
+          bool(proj) and "elapsed " in proj[-1] and " s, left " in proj[-1]
+          and " s, eta " in proj[-1], proj[-1:])
 
     def too_slow(task, cfg, logger, cancel=None, **kw):
         for i in range(1, 11):
