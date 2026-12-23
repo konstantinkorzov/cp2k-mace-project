@@ -270,6 +270,66 @@ def test_older_block_retried_after_backoff():
               verifier._claim(blocks) == 2, verifier._next_try)
 
 
+def test_fresh_tail_priority():
+    """Fresh blocks are retried quickly; old history waits while they exist."""
+    print("--- 3e. the fresh tail has priority over old history")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 40)
+        fake = FakeWiring(system=True, delay=0.0)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        # Everything verified except one old block (2) and the fresh tail
+        # (39, 40 - inside the last-30 window of a 40-block chain).
+        for b in blocks[1:]:
+            seq = int(b["seq"])
+            if seq not in (2, 39, 40):
+                status.mark(seq, b["block_id"], True, source=None)
+        check("the window starts 30 blocks below the head",
+              verifier._fresh_floor(40) == 11
+              and verifier._is_fresh(11, blocks)
+              and not verifier._is_fresh(10, blocks),
+              verifier._fresh_floor(40))
+        # A fresh block in backoff: old history must NOT be picked instead.
+        with verifier._state_lock:
+            verifier._next_try[40] = time.time() + 60
+            verifier._next_try[39] = time.time() + 60
+        check("no old block is picked while a fresh block waits in backoff",
+              verifier._claim(blocks) is None, verifier._claim(blocks))
+        # A fresh block in flight, the other ready -> the ready fresh one.
+        with verifier._state_lock:
+            verifier._next_try[40] = 0
+            verifier._next_try[39] = 0
+            verifier._inflight.add(40)
+        check("a fresh block is preferred newest-first",
+              verifier._claim(blocks) == 39)
+        with verifier._state_lock:
+            verifier._inflight.discard(40)
+            verifier._inflight.discard(39)
+        # Fresh system failure: short backoff, old failure: the long one.
+        verifier._verify(40, blocks)
+        fresh_wait = verifier._next_try.get(40, 0) - time.time()
+        check("a fresh system failure is retried in seconds",
+              0 < fresh_wait <= verifier.FRESH_BACKOFF_SEC,
+              (fresh_wait, verifier.FRESH_BACKOFF_SEC))
+        check("the fresh retry is not counted toward the drop limit",
+              40 not in verifier._transient_tries,
+              verifier._transient_tries)
+        with verifier._state_lock:
+            verifier._next_try[39] = time.time() + 60
+        check("the fresh block in backoff still blocks old history",
+              verifier._claim(blocks) is None, verifier._next_try)
+        verifier._verify(2, blocks)
+        old_wait = verifier._next_try.get(2, 0) - time.time()
+        check("an old system failure keeps the long backoff",
+              old_wait > verifier.FRESH_BACKOFF_SEC + 30, old_wait)
+        # Once the fresh tail is verified, old history is worked again.
+        status.mark(39, "id39", True, source=None)
+        status.mark(40, "id40", True, source=None)
+        with verifier._state_lock:
+            verifier._next_try[2] = 0
+        check("old history is claimed again after the fresh tail",
+              verifier._claim(blocks) == 2)
+
+
 def test_limits():
     """0/None mean one run; a typo cannot spawn an army of threads."""
     print("--- 4. the limit is clamped")
@@ -292,6 +352,7 @@ def main():
     test_system_failure_is_transient()
     test_full_verification_stops_the_counter()
     test_older_block_retried_after_backoff()
+    test_fresh_tail_priority()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

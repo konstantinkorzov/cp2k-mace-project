@@ -49,6 +49,11 @@ class LazyVerifier:
     # not a verdict: retry soon and do not count it toward the drop limit.
     # Otherwise a busy node would "reject" a perfectly good chain in an hour.
     BUSY_RETRY_SEC = 15
+    # A local system failure (OOM/SIGKILL/timeout) on a block of the fresh
+    # window is retried in seconds, not after the long history backoff: the
+    # tail is what workers and task issuing wait for. Older history keeps
+    # `backoff_sec` (300 s by default).
+    FRESH_BACKOFF_SEC = 20
     # A hard cap for the pool: the limit is a node policy, this is a guard
     # against a typo in config.json (1000 threads is never a good idea).
     MAX_POOL = 32
@@ -219,30 +224,49 @@ class LazyVerifier:
 
             head = blocks[-1]
             head_seq = int(head["seq"])
+            # The last RECENT_WINDOW blocks first, newest first: this is the
+            # part a worker/transaction client is most likely to touch.
+            floor = self._fresh_floor(head_seq)
+            fresh = [int(b["seq"]) for b in pending
+                     if int(b["seq"]) >= floor]
             seq: int | None = None
-            if (not status.is_verified(head_seq, head.get("block_id"))
-                    and ready(head_seq)):
-                seq = head_seq
+            if fresh:
+                # The fresh tail has priority: while any block of the window
+                # (or the head) is unverified - even if it is in flight or
+                # temporarily in backoff - old history is NOT touched. The
+                # pool waits for the fresh block to become free and retries it,
+                # instead of spending CP2K on ancient blocks while the tail a
+                # worker depends on stays unverified.
+                ready_fresh = [s for s in fresh if ready(s)]
+                if ready_fresh:
+                    seq = max(ready_fresh)
             else:
-                # The last RECENT_WINDOW blocks first, newest first: this is
-                # the part a worker/transaction client is most likely to touch.
-                floor = max(1, head_seq - self.RECENT_WINDOW + 1)
-                recent = [int(b["seq"]) for b in pending
-                          if floor <= int(b["seq"]) < head_seq
-                          and ready(int(b["seq"]))]
-                if recent:
-                    seq = max(recent)
-                else:
-                    older = [int(b["seq"]) for b in pending
-                             if int(b["seq"]) < floor
-                             and int(b["seq"]) not in self._random_tried
-                             and ready(int(b["seq"]))]
-                    if older:
-                        seq = random.SystemRandom().choice(older)
-                        self._random_tried.add(seq)
+                older = [int(b["seq"]) for b in pending
+                         if int(b["seq"]) < floor
+                         and int(b["seq"]) not in self._random_tried
+                         and ready(int(b["seq"]))]
+                if older:
+                    seq = random.SystemRandom().choice(older)
+                    self._random_tried.add(seq)
             if seq is not None:
                 self._inflight.add(seq)
             return seq
+
+    def _fresh_floor(self, head_seq: int) -> int:
+        """Lowest height of the fresh window ending at `head_seq`."""
+        return max(1, int(head_seq) - self.RECENT_WINDOW + 1)
+
+    def _is_fresh(self, seq: int, blocks: list[dict]) -> bool:
+        """Is this height inside the fresh tail window (head included)?"""
+        if not blocks:
+            return False
+        return int(seq) >= self._fresh_floor(int(blocks[-1]["seq"]))
+
+    def _system_backoff(self, seq: int, blocks: list[dict]) -> int:
+        """Retry delay after a local system failure: seconds for fresh."""
+        if not self._is_fresh(seq, blocks):
+            return self.backoff_sec
+        return max(10, min(self.backoff_sec, self.FRESH_BACKOFF_SEC))
 
     def _current_block_id(self, seq: int) -> str | None:
         """Block id at `seq` in the active chain right now (None - unknown)."""
@@ -361,14 +385,15 @@ class LazyVerifier:
             # is the machine's failure, not a verdict on the block. It is
             # retried with backoff and is NOT counted toward the drop limit:
             # repeated OOM on a small node must never turn into a chain reset.
+            wait = self._system_backoff(seq, blocks)
             with self._state_lock:
-                self._next_try[seq] = time.time() + self.backoff_sec
+                self._next_try[seq] = time.time() + wait
                 self._random_tried.discard(int(seq))
             if not status.is_verified(seq, block.get("block_id")):
                 status.mark(seq, block.get("block_id"), False, source=source,
                             reason=text)
             log.event(f"[Verify] block {seq}: local system failure ({text}) "
-                      f"- not a verdict, retry in {self.backoff_sec} s",
+                      f"- not a verdict, retry in {wait} s",
                       event="verify.system_failure", level="warn", seq=seq,
                       reason=text)
             return
