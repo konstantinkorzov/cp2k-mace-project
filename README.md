@@ -64,9 +64,14 @@ panel provides the operator interface.
 **Requirements:** Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk
 (~15 GB CPU / ~24 GB GPU image plus calculation data).
 
-- Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
-  Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
-  (after installing, enable **Settings → Resources → WSL Integration** for Ubuntu).
+- Windows: WSL2 is required — <https://learn.microsoft.com/windows/wsl/install>.
+  Docker Desktop is optional: `run.sh` inside WSL2 installs the native Linux
+  Docker Engine itself, adds the user to the `docker` group, starts the daemon
+  and enables systemd autostart (adding `systemd=true` to `/etc/wsl.conf` when
+  needed; one `wsl --shutdown` then reopening Ubuntu activates it if systemd
+  was not running yet). On WSL1 the script prints an upgrade warning and the
+  `wsl --set-version <distro> 2` commands; a running WSL1 cannot be converted
+  from inside automatically.
 - Linux: `run.sh` installs Docker automatically when it is missing (requires
   root/`sudo` and internet access). Debian, Ubuntu and their derivatives use the
   official Docker apt repository (falling back to the distribution package

@@ -63,9 +63,15 @@ CP2K в сети машин: **мастер** выдаёт задания, **в�
 **Требования:** Linux или Windows + WSL2, Docker, `git`, ~40 ГБ диска
 (~15 ГБ образ CPU / ~24 ГБ GPU плюс данные расчётов).
 
-- Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
-  Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
-  (после установки включите **Settings → Resources → WSL Integration** для Ubuntu).
+- Windows: нужен WSL2 — <https://learn.microsoft.com/windows/wsl/install>.
+  Docker Desktop не обязателен: `run.sh` внутри WSL2 сам ставит нативный Docker
+  Engine для Linux, добавляет пользователя в группу `docker`, запускает демон
+  и включает автозапуск через systemd (при необходимости добавляет
+  `systemd=true` в `/etc/wsl.conf`; если systemd ещё не активен, достаточно
+  один раз выполнить `wsl --shutdown` и заново открыть Ubuntu). На WSL1
+  скрипт выводит предупреждение и команды перехода на WSL2
+  (`wsl --set-version <дистрибутив> 2`); автоматически конвертировать
+  запущенный WSL1 изнутри нельзя.
 - Linux: `run.sh` автоматически устанавливает Docker, если его нет (нужны
   права root/`sudo` и доступ в интернет). В Debian, Ubuntu и производных
   используется официальный apt-репозиторий Docker (при недоступности — пакет

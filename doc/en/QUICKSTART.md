@@ -77,13 +77,24 @@ does not own the wallet, it only receives a reward address.
 Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk (~15 GB CPU / ~24 GB GPU
 image plus calculation data).
 
-- Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
-  Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
-  (after installing, enable **Settings → Resources → WSL Integration** for Ubuntu).
+- Windows: **WSL2** is required — <https://learn.microsoft.com/windows/wsl/install>.
+  Docker Desktop is not required: when `./run.sh` runs inside WSL2, the script
+  installs the native Linux Docker Engine itself (same path as on Linux), adds
+  the user to the `docker` group (and immediately re-execs via `sg docker`),
+  starts the daemon and enables autostart through `systemd` (writing
+  `[boot] systemd=true` to `/etc/wsl.conf` when needed). If systemd was not
+  active in the current WSL boot, Docker is started for this session and one
+  `wsl --shutdown` in PowerShell (then reopen Ubuntu) activates the autostart.
+- **WSL1 cannot run the native Docker Engine or systemd.** On WSL1 the script
+  prints a warning and the upgrade commands: `wsl --set-default-version 2` and
+  `wsl --set-version <distro> 2`. Converting a running WSL1 from inside is not
+  possible: the distro must be stopped and the Windows Virtual Machine Platform
+  feature may need administrator rights and a reboot.
 - Linux: `run.sh` installs Docker automatically when it is missing (requires
   root/`sudo` and internet access): Debian, Ubuntu and derivatives via the
   official Docker apt repository (fallback: `docker.io`), Fedora/RHEL-family via
-  `dnf`, Arch via `pacman`, openSUSE via `zypper`. If `git` is missing in a
+  `dnf`, Arch via `pacman`, openSUSE via `zypper`. WSL2 uses the same apt path,
+  plus the systemd/group/autostart setup for WSL. If `git` is missing in a
   minimal image, install it first (`apt install git`, `dnf install git`,
   `pacman -S git`). Manual installation:
   <https://docs.docker.com/engine/install/>.

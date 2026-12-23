@@ -75,15 +75,28 @@
 Linux или Windows + WSL2, Docker, `git`, ~40 ГБ диска (~15 ГБ образ CPU / ~24 ГБ
 GPU плюс данные расчётов).
 
-- Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
-  Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
-  (после установки включите **Settings → Resources → WSL Integration** для Ubuntu).
+- Windows: нужен **WSL2** — <https://learn.microsoft.com/windows/wsl/install>.
+  Docker Desktop не обязателен: при запуске `./run.sh` внутри WSL2 скрипт сам
+  ставит нативный Docker Engine для Linux (как на Linux), добавляет
+  пользователя в группу `docker` (и сразу перезапускает скрипт через
+  `sg docker`), запускает демон и включает автозапуск через `systemd`
+  (при необходимости прописывает `[boot] systemd=true` в `/etc/wsl.conf`).
+  Если systemd ещё не был включён в текущей загрузке WSL, Docker запускается
+  в этой сессии, а для автостарта один раз нужно выполнить `wsl --shutdown` в
+  PowerShell и снова открыть Ubuntu.
+- **WSL1 не поддерживает нативный Docker Engine и systemd.** При запуске на
+  WSL1 скрипт выведет предупреждение и команды для перехода на WSL2:
+  `wsl --set-default-version 2` и `wsl --set-version <дистрибутив> 2`.
+  Автоматически конвертировать запущенный WSL1 изнутри нельзя: дистрибутив
+  должен быть остановлен, а компонент Windows Virtual Machine Platform может
+  потребовать прав администратора и перезагрузки.
 - Linux: `run.sh` автоматически устанавливает Docker, если его нет (нужны
   права root/`sudo` и доступ в интернет): в Debian, Ubuntu и производных —
   официальный apt-репозиторий Docker (резервно — `docker.io`), в Fedora и
-  семействе RHEL — `dnf`, в Arch — `pacman`, в openSUSE — `zypper`. Если в
-  минимальном образе нет `git`, установите его сначала (`apt install git`,
-  `dnf install git`, `pacman -S git`). Ручная установка:
+  семействе RHEL — `dnf`, в Arch — `pacman`, в openSUSE — `zypper`. В WSL2
+  используется тот же apt-путь, но с настройкой systemd/группы/автозапуска
+  для WSL. Если в минимальном образе нет `git`, установите его сначала
+  (`apt install git`, `dnf install git`, `pacman -S git`). Ручная установка:
   <https://docs.docker.com/engine/install/>.
 
 ## 3. Код, контейнер, панель

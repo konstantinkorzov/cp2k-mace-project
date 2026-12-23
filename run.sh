@@ -68,6 +68,9 @@ usage() {
     echo ""
     echo "If Docker is missing, the script installs it automatically: Debian/Ubuntu"
     echo "(apt), Fedora/RHEL family (dnf), Arch (pacman), openSUSE (zypper)."
+    echo "On WSL2 it installs the native Linux Docker Engine inside WSL, configures"
+    echo "systemd autostart and adds the user to the docker group; on WSL1 it"
+    echo "prints the WSL2 upgrade instructions."
     echo ""
 
     echo "Examples:"
@@ -264,7 +267,7 @@ install_docker_zypper() {
 }
 
 install_docker() {
-    echo ">>> Docker not found. Detected distribution: ${OS_PRETTY:-unknown}."
+    echo ">>> Docker is not available. Detected distribution: ${OS_PRETTY:-unknown}."
     if command -v apt-get &>/dev/null; then
         install_docker_apt
     elif command -v dnf &>/dev/null; then
@@ -282,6 +285,171 @@ install_docker() {
     fi
 }
 
+# ==========================================
+# WSL (Windows) helpers
+# ==========================================
+# WSL1 is a syscall translation layer: it has no real Linux kernel and no
+# systemd, so the native Linux Docker Engine cannot run there (only Docker
+# Desktop's remote VM). WSL2 is the newer architecture with a real Linux kernel
+# in a lightweight VM; systemd and Docker Engine work natively there.
+is_wsl() {
+    [[ -n "${WSL_DISTRO_NAME:-}" ]] && return 0
+    grep -qiE '(microsoft|wsl)' /proc/version 2>/dev/null
+}
+
+wsl_version() {
+    local rel
+    rel="$(uname -r 2>/dev/null || true)"
+    case "$rel" in
+        *WSL2*|*microsoft-standard*) echo 2 ;;
+        *[Mm]icrosoft*) echo 1 ;;
+        *) echo 0 ;;
+    esac
+}
+
+systemd_running() {
+    [[ -d /run/systemd/system ]] \
+        && [[ "$(cat /proc/1/comm 2>/dev/null || true)" == "systemd" ]]
+}
+
+wsl_warn_upgrade() {
+    local distro="${WSL_DISTRO_NAME:-Ubuntu}"
+    echo "WARNING: WSL1 detected ($(uname -r 2>/dev/null || echo unknown))."
+    echo "  WSL2 is the newer generation (a real Linux kernel in a light VM) and"
+    echo "  is required to run the native Linux Docker Engine inside WSL."
+    echo "  WSL1 cannot run Docker Engine or systemd natively."
+    echo ""
+    echo "  In Windows PowerShell (as Administrator) run:"
+    echo "      wsl --set-default-version 2"
+    echo "      wsl --set-version $distro 2"
+    echo "  If Windows asks to enable Virtual Machine Platform or reboot, accept it."
+    echo "  Then reopen $distro and rerun:"
+    echo "      ./run.sh --cpu -d"
+    echo "  More: https://learn.microsoft.com/windows/wsl/install"
+    if [[ -t 0 && -t 1 ]]; then
+        read -r -p "Press Enter to exit..." _ || true
+    fi
+}
+
+ensure_wsl_systemd() {
+    local cfg="/etc/wsl.conf" tmp
+    if grep -qE '^[[:space:]]*systemd[[:space:]]*=[[:space:]]*true' "$cfg" 2>/dev/null; then
+        return 0
+    fi
+    tmp="$(mktemp)"
+    if [[ -f "$cfg" ]]; then
+        awk '
+            BEGIN { inboot = 0; added = 0 }
+            /^[[:space:]]*\[boot\][[:space:]]*$/ {
+                inboot = 1
+                print
+                if (!added) { print "systemd=true"; added = 1 }
+                next
+            }
+            /^[[:space:]]*\[/ { inboot = 0 }
+            inboot && /^[[:space:]]*systemd[[:space:]]*=/ { next }
+            { print }
+            END {
+                if (!added) {
+                    if (NR > 0) print ""
+                    print "[boot]"
+                    print "systemd=true"
+                }
+            }
+        ' "$cfg" > "$tmp"
+    else
+        printf '[boot]\nsystemd=true\n' > "$tmp"
+    fi
+    $SUDO install -m 0644 "$tmp" "$cfg"
+    rm -f "$tmp"
+    echo ">>> WSL: enabled systemd in /etc/wsl.conf ([boot] systemd=true)."
+}
+
+docker_daemon_up() {
+    if command -v docker &>/dev/null && docker info &>/dev/null; then
+        return 0
+    fi
+    # -n: never hang on a hidden sudo password prompt while probing.
+    if [[ -n "${SUDO:-}" ]] && $SUDO -n docker info &>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+wait_for_docker_daemon() {
+    local tries="${1:-45}" i
+    for ((i = 0; i < tries; i++)); do
+        if docker_daemon_up; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+enable_docker_unit() {
+    if systemd_running; then
+        $SUDO systemctl daemon-reload 2>/dev/null || true
+        $SUDO systemctl enable --now docker 2>/dev/null || \
+            $SUDO systemctl start docker 2>/dev/null || true
+        return 0
+    fi
+    local unit="" u
+    for u in /lib/systemd/system/docker.service /usr/lib/systemd/system/docker.service; do
+        if [[ -f "$u" ]]; then
+            unit="$u"
+            break
+        fi
+    done
+    if [[ -n "$unit" ]]; then
+        $SUDO mkdir -p /etc/systemd/system/multi-user.target.wants
+        $SUDO ln -sf "$unit" /etc/systemd/system/multi-user.target.wants/docker.service
+        echo ">>> WSL: docker.service enabled for the next systemd boot."
+    fi
+}
+
+start_wsl_dockerd_manual() {
+    echo ">>> WSL: starting dockerd in the background for this session..."
+    $SUDO sh -c 'nohup dockerd >/tmp/dockerd-wsl.log 2>&1 </dev/null &'
+    if wait_for_docker_daemon 60; then
+        return 0
+    fi
+    echo "ERROR: dockerd did not start in WSL. Last lines of /tmp/dockerd-wsl.log:" >&2
+    $SUDO tail -n 20 /tmp/dockerd-wsl.log 2>/dev/null >&2 || true
+    return 1
+}
+
+wsl_setup_docker() {
+    local ver
+    ver="$(wsl_version)"
+    [[ "$ver" == "2" ]] || return 0
+    # Docker Desktop integration or an already running native engine is fine.
+    if docker_daemon_up; then
+        return 0
+    fi
+    if ! command -v dockerd &>/dev/null; then
+        echo ">>> WSL2: Docker Engine (dockerd) is missing; installing Docker for Linux inside WSL..."
+        install_docker || return 1
+    fi
+    if systemd_running; then
+        enable_docker_unit
+        if wait_for_docker_daemon 45; then
+            return 0
+        fi
+        echo ">>> WSL: systemd is running but docker.service did not start; trying dockerd directly..."
+        start_wsl_dockerd_manual || return 1
+        return 0
+    fi
+    # This WSL boot has no systemd yet. Enable it for the next boot AND start
+    # dockerd now so the user's first ./run.sh completes in one go.
+    ensure_wsl_systemd || true
+    enable_docker_unit
+    start_wsl_dockerd_manual || return 1
+    echo ">>> WSL: Docker is running now. After this run, to activate systemd (and Docker autostart):"
+    echo ">>>      run 'wsl --shutdown' in Windows PowerShell, reopen Ubuntu, and rerun ./run.sh."
+    return 0
+}
+
 ensure_docker_group() {
     if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
         return 0
@@ -297,8 +465,30 @@ docker_accessible() {
     docker info &>/dev/null
 }
 
+WSL_VERSION=0
+if is_wsl; then
+    WSL_VERSION="$(wsl_version)"
+fi
+if [[ "$WSL_VERSION" == "1" ]]; then
+    if command -v docker &>/dev/null && docker info &>/dev/null; then
+        echo "WARNING: WSL1 detected - WSL2 is required for the native Linux Docker Engine."
+        echo ">>> Continuing with the already reachable Docker; upgrade to WSL2 when possible."
+    else
+        wsl_warn_upgrade
+        exit 1
+    fi
+fi
+
 if ! command -v docker &>/dev/null; then
     install_docker
+elif [[ "$WSL_VERSION" == "2" ]] && ! command -v dockerd &>/dev/null \
+        && ! (command -v docker &>/dev/null && docker info &>/dev/null); then
+    echo ">>> WSL2: found a Docker CLI without a Linux engine; installing Docker Engine inside WSL..."
+    install_docker
+fi
+
+if [[ "$WSL_VERSION" == "2" ]]; then
+    wsl_setup_docker
 fi
 
 ensure_docker_group
