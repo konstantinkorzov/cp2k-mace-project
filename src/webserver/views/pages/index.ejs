@@ -1118,6 +1118,7 @@ function renderWorkers(all) {
       <div class="actions">
         <button class="btn secondary" data-show-log="${p.id}" data-kind="worker">${t('Log')}</button>
         <button class="btn secondary" data-cp2k="1">${t('CP2K log')}</button>
+        ${p.alive ? `<button class="btn secondary" data-reset="${p.id}">${t('Reset task')}</button>` : ''}
         ${p.alive ? `<button class="btn danger" data-stop="${p.id}">${t('Stop')}</button>` : ''}
       </div>
     </div>`;
@@ -1127,6 +1128,14 @@ function renderWorkers(all) {
     if (!confirm(t('Stop the worker?'))) return;
     const r = await api('/api/process/stop', { id: b.dataset.stop });
     if (!r.ok) alert(r.error);
+    refreshOverview();
+  }));
+  $$('[data-reset]', box).forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(t('Reset the unfinished task of this worker? The worker keeps running.'))) return;
+    const r = await api('/api/worker/reset', { id: b.dataset.reset });
+    if (!r.ok) { alert(r.error); return; }
+    const msg = $('#w-msg');
+    if (msg) msg.innerHTML = `<span class="muted">${esc(t('reset requested'))}</span>`;
     refreshOverview();
   }));
   $$('[data-show-log]', box).forEach((b) => b.addEventListener('click', () => showLog('worker', b.dataset.showLog)));

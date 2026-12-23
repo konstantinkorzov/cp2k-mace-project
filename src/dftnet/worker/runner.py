@@ -470,6 +470,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 msg = ("cancelled: the template is no longer relevant on the "
                        "masters (stale base or closed size)")
                 kind = "system"
+            elif why == "user_reset":
+                msg = "cancelled: reset requested from the panel"
+                kind = "system"
             else:
                 msg = "cancelled: the master head moved"
                 kind = "system"

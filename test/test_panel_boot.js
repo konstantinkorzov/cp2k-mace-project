@@ -191,6 +191,12 @@ function main() {
             !markupIds.has('wal-content'), 'wal-content found in the markup');
         check('the final DFT checkbox is checked by default',
             /id="mace-final-dft"[^>]*\bchecked\b/.test(markup), 'not checked');
+        const reqSrc = fs.readFileSync(
+            path.join(ROOT, 'src', 'webserver', 'reqHandler.js'), 'utf8');
+        check('the panel exposes /api/worker/reset',
+            reqSrc.includes("'/api/worker/reset'"));
+        check('the worker card has the Reset task button',
+            html.includes('data-reset=') && html.includes("t('Reset task')"));
 
         // The Settings blocks: the form is loaded when the <details> opens; with
         // the crashed script the function did not exist and the block stayed at

@@ -111,6 +111,7 @@ exports.handle = function (app) {
     app.get('/api/overview', onOverview);
     app.post('/api/master/start', onMasterStart);
     app.post('/api/worker/start', onWorkerStart);
+    app.post('/api/worker/reset', onWorkerReset);
     app.post('/api/process/stop', onProcessStop);
     app.get('/api/process/log', onProcessLog);
     app.get('/api/cp2k/log', onCp2kLog);
@@ -244,6 +245,16 @@ async function onWorkerStart(req, res) {
             masters: Array.isArray(body.masters) ? body.masters : [],
         });
         res.json({ ok: true, process: rec });
+    } catch (e) {
+        bad(res, 400, e.message || String(e));
+    }
+}
+
+function onWorkerReset(req, res) {
+    try {
+        const id = (req.body || {}).id;
+        if (!id) return bad(res, 400, 'process id required');
+        res.json(procs.resetWorker(id));
     } catch (e) {
         bad(res, 400, e.message || String(e));
     }

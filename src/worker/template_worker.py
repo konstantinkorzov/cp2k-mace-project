@@ -11,6 +11,7 @@ trusted by the master, which re-checks the block against its own config.
 
 import argparse
 import functools
+import json
 import os
 import re
 import sys
@@ -222,8 +223,46 @@ def main() -> int:
             return template_status(post, tpl)
         return ask_masters(template, usable_network_masters(), ask)
 
+    def reset_requested() -> bool:
+        """Did the panel ask to drop THIS task (not the worker)?
+
+        The panel writes logs/workers/status/<pid>.reset with the task's
+        started_at. A marker from another (older) task is ignored, and the
+        marker is consumed here; the active run is cancelled and the saved
+        pending job is cleared, so the next cycle asks for a new template.
+        """
+        path = worker_status.reset_flag_path(runner.PROJECT_ROOT)
+        if not os.path.exists(path):
+            return False
+        marker = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = f.read()
+            parsed = json.loads(raw) if raw else {}
+            marker = parsed if isinstance(parsed, dict) else {}
+        except (OSError, ValueError) as exc:
+            logger.warning(f"Reset marker is unreadable: {exc}")
+        try:
+            os.remove(path)
+        except OSError as exc:
+            logger.warning(f"Reset marker is not removed: {exc}")
+        current = wstatus.data.get("started_at")
+        wanted = marker.get("started_at")
+        try:
+            stale = (wanted is not None and current is not None
+                     and abs(float(wanted) - float(current)) > 1.0)
+        except (TypeError, ValueError):
+            stale = False
+        if stale:
+            logger.warning("Ignored a reset request from a previous task")
+            return False
+        pending.clear()
+        logger.warning("Reset of the current task requested from the panel")
+        return True
+
     raw_compute = compute_with_runner(runner.run_task, get_cfg, logger,
-                                      relevance=check_relevance)
+                                      relevance=check_relevance,
+                                      should_cancel=reset_requested)
 
     def compute(template, species, points):
         """Run one draw and show it on the worker card while CP2K works."""

@@ -29,6 +29,12 @@ def status_dir(project_root: str) -> str:
     return os.path.join(project_root, "logs", "workers", "status")
 
 
+def reset_flag_path(project_root: str, pid: int | None = None) -> str:
+    """File the panel writes to ask this worker to drop its current task."""
+    return os.path.join(status_dir(project_root),
+                        f"{int(pid if pid is not None else os.getpid())}.reset")
+
+
 def _alive(pid: int) -> bool:
     """Is this pid still running (signal 0 probes existence)?"""
     try:

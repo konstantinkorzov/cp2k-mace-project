@@ -43,6 +43,13 @@ DEADLINE_SEC = 5400       # a template run that outlives this is abandoned
 # that only needs a few more steps. Skip projection for this many SCF steps
 # after a restart; the full deadline timer still bounds the run.
 RESTART_PROJECTION_GRACE = 15
+# The projection is an extrapolation and can be wrong near convergence. When
+# it says at least 90% of the job is behind us, the last part is finished even
+# if it crosses the deadline; a run that is clearly hung is still stopped:
+# after the deadline a projection that wants another full deadline (or twice
+# the deadline already spent) is cancelled regardless.
+FINAL_STRETCH = 0.90
+FINAL_STRETCH_CAP = 1.5
 
 
 class _StallWatch:
@@ -292,12 +299,43 @@ class _StallWatch:
             f"elapsed {elapsed:.0f} s, left {left_steps:.0f} s, "
             f"eta {eta}, estimated {projected:.0f} s of the "
             f"{self._deadline:.0f} s deadline (phase {phase_cap:.0f} s)")
+        progress = elapsed / projected if projected > 0 else 0.0
+        window_passed = elapsed >= self._deadline
+        if window_passed and (left_steps >= self._deadline
+                              or elapsed >= 2.0 * self._deadline):
+            # The gate above is already past and the extrapolation wants as
+            # much time again: oscillation near convergence or a divergence,
+            # not a finish. Cancel regardless of the progress.
+            self._logger.warning(
+                f"SCF looks hung: {elapsed:.0f} s spent (deadline "
+                f"{self._deadline:.0f} s) and the projection still wants "
+                f"{left_steps:.0f} s (~{remaining:.0f} more steps) - "
+                f"cancelling regardless")
+            setattr(self._cancel, "reason", "estimate")
+            self._cancel.set()
+            return
         if phase_cap < projected <= self._deadline:
             self._logger.info(
                 f"SCF projection is past its phase share ({phase_cap:.0f} s) "
                 f"but still fits the {self._deadline:.0f} s deadline - "
                 f"continuing")
         if projected > self._deadline:
+            if progress >= FINAL_STRETCH:
+                # Almost done by the projection itself: do not throw the work
+                # away because the estimate crosses the deadline. Move the
+                # hard deadline just enough for the remaining part (capped).
+                now = time.monotonic()
+                cap = self._run_started + self._deadline * FINAL_STRETCH_CAP
+                target = min(now + max(left_steps * 1.25 + 60.0, 60.0), cap)
+                current = float(getattr(self._cancel, "deadline_at", 0.0)
+                                or 0.0)
+                if target > current:
+                    setattr(self._cancel, "deadline_at", target)
+                grace = max(0.0, target - now)
+                self._logger.info(
+                    f"SCF projection is {progress:.0%} done: finishing the "
+                    f"last part past the deadline (up to {grace:.0f} s grace)")
+                return
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
                 f"{self._deadline:.0f} s: conv {conv:.2e} -> "
@@ -312,7 +350,7 @@ def compute_with_runner(run_task, cfg, logger,
                         deadline_sec: float | None = None,
                         stall_steps: int = STALL_STEPS,
                         estimate_steps: int = ESTIMATE_AFTER_STEPS,
-                        relevance=None):
+                        relevance=None, should_cancel=None):
     """Build `compute(template, species, points)` over a worker's run_task.
 
     cfg is the physics of the offer: a dict, or a callable returning it (the
@@ -356,14 +394,26 @@ def compute_with_runner(run_task, cfg, logger,
         cancel = threading.Event()
         setattr(cancel, "deadline_at", time.monotonic() + deadline)
         setattr(cancel, "deadline_expired", False)
+        timer_box: dict = {}
 
         def _expire():
+            # The deadline can be moved further out by the final-stretch rule
+            # below: wait for the new moment instead of killing the run.
+            remaining = float(getattr(cancel, "deadline_at", 0.0) or 0.0) \
+                - time.monotonic()
+            if remaining > 0.05:
+                t = threading.Timer(remaining, _expire)
+                t.daemon = True
+                timer_box["timer"] = t
+                t.start()
+                return
             setattr(cancel, "deadline_expired", True)
             setattr(cancel, "reason", "deadline")
             cancel.set()
 
         timer = threading.Timer(deadline, _expire)
         timer.daemon = True
+        timer_box["timer"] = timer
         timer.start()
         try:
             eps_scf = float(run_cfg.get("eps_scf") or DEFAULT_EPS_SCF)
@@ -380,10 +430,31 @@ def compute_with_runner(run_task, cfg, logger,
         guarded = dict(run_cfg) if isinstance(run_cfg, dict) else run_cfg
         if isinstance(guarded, dict):
             guarded["scf_guard_progress"] = True
+        stop_reset = threading.Event()
+        reset_thread = None
+        if should_cancel is not None:
+            def _watch_reset() -> None:
+                while not stop_reset.wait(1.0):
+                    if cancel.is_set():
+                        return
+                    try:
+                        why = should_cancel()
+                    except Exception as e:  # noqa: BLE001 - a hook is not fatal
+                        logger.info(f"Reset hook failed: {type(e).__name__}: {e}")
+                        why = None
+                    if why:
+                        setattr(cancel, "reason", "user_reset")
+                        cancel.set()
+                        return
+            reset_thread = threading.Thread(target=_watch_reset, daemon=True)
+            reset_thread.start()
         try:
             ok, data = run_task(task, guarded, watch, cancel=cancel)
         finally:
-            timer.cancel()
+            stop_reset.set()
+            if reset_thread is not None:
+                reset_thread.join(timeout=1.0)
+            timer_box["timer"].cancel()
             if monitor is not None:
                 monitor.stop()
         data = data or {}

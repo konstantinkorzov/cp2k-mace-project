@@ -6,12 +6,15 @@ Run: python3 test/test_v301_compute.py
 
 import os
 import sys
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker import template_compute as tc  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
 
 TOTAL = 0
@@ -89,6 +92,87 @@ def template() -> dict:
     return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
                              n_atoms=3, nonce=5, base_id="ab" * 32,
                              worker_address=payable(0x22))
+
+
+def projection_guard_tests():
+    """Final stretch past the deadline and the hang guard."""
+    print("--- final stretch and hang guard ---")
+
+    class Lg:
+        def __init__(self):
+            self.lines = []
+
+        def info(self, message, *a, **k):
+            self.lines.append(("info", str(message)))
+
+        def warning(self, message, *a, **k):
+            self.lines.append(("warn", str(message)))
+
+    orig_mono = time.monotonic
+    try:
+        clock = [1000.0]
+        tc.time.monotonic = lambda: clock[0]
+
+        # 1) projected just past the deadline, but > 90% of the job is done
+        cancel = threading.Event()
+        setattr(cancel, "deadline_at", 1000.0 + 5400.0)
+        lg = Lg()
+        w = tc._StallWatch(lg, cancel, eps_scf=1e-5,
+                           deadline_sec=5400.0, estimate_steps=5)
+        vals = [1.0e-2, 3.0e-3, 8.0e-4, 2.0e-4, 1.4e-5]
+        for i, v in enumerate(vals, 1):
+            if i == len(vals):
+                clock[0] = 1000.0 + 5100.0
+            w.info(f"  | {i:4d}   {v:.3e}    -100.000000    -1.00e-05   100.0")
+        check("a projection >90% done past the deadline does not cancel",
+              not cancel.is_set(), [m for _k, m in lg.lines])
+        check("the hard deadline is moved for the last part",
+              float(getattr(cancel, "deadline_at")) > 1000.0 + 5400.0,
+              getattr(cancel, "deadline_at", None))
+        check("the final stretch is logged",
+              any("done: finishing" in m for _k, m in lg.lines),
+              [m for _k, m in lg.lines][-2:])
+
+        # 2) the window passed and the projection wants another full deadline:
+        #    a hang, cancelled regardless
+        clock[0] = 1000.0
+        cancel2 = threading.Event()
+        setattr(cancel2, "deadline_at", 1000.0 + 5400.0)
+        lg2 = Lg()
+        w2 = tc._StallWatch(lg2, cancel2, eps_scf=1e-5,
+                            deadline_sec=5400.0, estimate_steps=5)
+        vals2 = [1.0e-2, 9.5e-3, 9.2e-3, 9.0e-3, 8.9e-3]
+        for i, v in enumerate(vals2, 1):
+            if i == len(vals2):
+                clock[0] = 1000.0 + 5500.0
+            w2.info(f"  | {i:4d}   {v:.3e}    -100.000000    -1.00e-05   1000.0")
+        check("a hang after the deadline is cancelled regardless",
+              cancel2.is_set() and getattr(cancel2, "reason", "") == "estimate",
+              (cancel2.is_set(), getattr(cancel2, "reason", "")))
+        check("the hang is explained in the log",
+              any("looks hung" in m for _k, m in lg2.lines),
+              [m for _k, m in lg2.lines][-1:])
+    finally:
+        tc.time.monotonic = orig_mono
+
+    # 3) a panel reset cancels the current run with its own reason
+    calls = []
+
+    def want_reset():
+        calls.append(1)
+        return True
+
+    def run_task(task, cfg, logger, cancel=None, **kw):
+        while cancel is not None and not cancel.is_set():
+            time.sleep(0.01)
+        return False, {"error": True, "reason_kind": "system",
+                       "message": f"cancelled: {getattr(cancel, 'reason', '')}"}
+
+    out = compute_with_runner(run_task, {}, Lg(), deadline_sec=30.0,
+                              should_cancel=want_reset)(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a reset request cancels the current run as user_reset",
+          bool(calls) and out.get("error") == "cancelled: user_reset", out)
 
 
 def main():
@@ -320,6 +404,7 @@ def main():
     check("the deadline cancels a slow run", out.get("error") == "cancelled")
 
     test_verify_progress_logging()
+    projection_guard_tests()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

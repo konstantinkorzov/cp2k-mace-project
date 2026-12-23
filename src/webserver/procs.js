@@ -667,6 +667,39 @@ function readWorkerStatus(pid, dir) {
     }
 }
 
+function resetWorker(id) {
+    // Drop the unfinished task without stopping the worker process. A running
+    // CP2K is cancelled through a marker in the status directory; while idle
+    // only the saved pending job is removed so the next cycle asks for fresh
+    // work. The marker carries started_at so a late click cannot kill the NEXT
+    // task (the worker ignores a marker from another task).
+    const rec = find(id);
+    if (!rec || rec.kind !== 'worker') throw new Error('worker not found');
+    const pid = Number(rec.pid);
+    if (!pid || !isAlive(pid)) throw new Error('worker is not running');
+    const st = readWorkerStatus(pid);
+    if (st && st.state === 'working') {
+        fs.mkdirSync(WORKER_STATUS_DIR, { recursive: true });
+        const marker = path.join(WORKER_STATUS_DIR, `${pid}.reset`);
+        fs.writeFileSync(marker, JSON.stringify({
+            at: Date.now() / 1000,
+            started_at: st.started_at == null ? null : st.started_at,
+        }));
+        return { ok: true, pid, working: true };
+    }
+    const safe = String(rec.name || 'worker').replace(/[^A-Za-z0-9_-]/g, '_')
+        .slice(0, 40) || 'worker';
+    const job = path.join(ROOT, 'results', 'templates', `job-${safe}.json`);
+    let cleared = false;
+    try {
+        fs.unlinkSync(job);
+        cleared = true;
+    } catch (e) {
+        if (e.code !== 'ENOENT') throw new Error('cannot clear the saved job: ' + e.message);
+    }
+    return { ok: true, pid, working: false, cleared };
+}
+
 function publicRecord(rec) {
     return {
         id: rec.id,
@@ -882,6 +915,7 @@ module.exports = {
     macePlan,
     masterBusyText,
     readWorkerStatus,
+    resetWorker,
     startWorker,
     startMace,
     readLog,
