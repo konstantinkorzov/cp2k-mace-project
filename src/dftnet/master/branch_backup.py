@@ -127,7 +127,7 @@ def save(element_dir: str, *, ancestor: int, old_height: int, peer: str,
         for b in blocks:
             rel = str(b.get("state_path") or "")
             if rel:
-                book.mark_used(rel)
+                book.mark_used(rel, owner="backup")
     except Exception as e:  # noqa: BLE001 - no pins means the switch must not proceed
         log.event(f"[Backup] could not pin the saved states: {e}",
                   event="backup.pin_failed", level="error")
@@ -182,7 +182,7 @@ def pin_saved(element_dir: str, blobs_book: Any = None) -> list[str]:
             from . import blobs as blobs_mod
             blobs_book = blobs_mod.app_blobs()
         for rel in paths:
-            blobs_book.mark_used(rel)
+            blobs_book.mark_used(rel, owner="backup")
     except Exception as e:  # noqa: BLE001 - a missing pin is loud, not fatal
         log.event(f"[Backup] could not pin the saved states: {e}",
                   event="backup.pin_failed", level="warn")
@@ -245,13 +245,17 @@ def clear(element_dir: str, *, keep: set[str] | None = None) -> None:
                   event="backup.clear_failed", level="debug")
     shutil.rmtree(_root(element_dir), ignore_errors=True)
     keep_set = {str(p) for p in (keep or ())}
-    release = [rel for rel in paths if rel not in keep_set]
-    if release:
+    if paths:
         try:
             from . import blobs as blobs_mod
             book = blobs_mod.app_blobs()
-            for rel in release:
-                book.mark_unused(rel)
+            # Release ONLY the backup owner: a state still referenced by the
+            # active chain keeps its chain owner, so the GC cannot delete it.
+            for rel in paths:
+                book.mark_unused(rel, owner="backup")
+            for rel in paths:
+                if rel in keep_set:
+                    book.mark_used(rel, owner="chain")
         except Exception as e:  # noqa: BLE001 - a stale mark only leaks disk
             log.event(f"[Backup] could not release the saved states: {e}",
                       event="backup.unpin_failed", level="debug")

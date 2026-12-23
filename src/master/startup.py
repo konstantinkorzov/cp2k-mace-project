@@ -263,9 +263,10 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
           f"{(chain_mod.forkid(ctx.cfg['output_dir'])
              or 'none yet (block 1 defines it)')[:16]}")
     saved_states = branch_backup.state_paths(ctx.cfg["output_dir"])
-    with ctx.blobs.lock:
-        ctx.blobs.used.update(chk.get("used_blobs") or ())
-        ctx.blobs.used.update(saved_states)
+    for rel in chk.get("used_blobs") or ():
+        ctx.blobs.mark_used(rel, owner="chain")
+    for rel in saved_states:
+        ctx.blobs.mark_used(rel, owner="backup")
     # A `verifying` candidate persisted by the previous process has no owner:
     # release the slot so the new reorg can record its progress again.
     forks.app_forks().clear_stale_verifying(ctx.cfg["output_dir"])

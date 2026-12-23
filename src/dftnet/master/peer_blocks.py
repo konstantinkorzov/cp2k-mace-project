@@ -237,9 +237,11 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 # The genesis has no DFT result: it is verified by construction.
                 ctx.dft_status.mark(seq, header.get("block_id"),
                                     int(seq) == 1, source=peer)
-            if os.path.exists(os.path.join(
-                    chain_mod.blobs_dir(element_dir), f"{sha}.wfn")):
-                ctx.blobs.mark_used(header.get("state_path"))
+            # The path is referenced by the chain even when the state file is
+            # not here yet: used is the set of paths the local chain points at
+            # and missing_used()/the GC rely on it. The lazy verifier downloads
+            # and verifies such blocks.
+            ctx.blobs.mark_used(header.get("state_path"))
             try:
                 frames.export_from_chain(cfg, chain_mod, [seq])
             except Exception as e:  # noqa: BLE001

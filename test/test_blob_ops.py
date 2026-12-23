@@ -128,10 +128,44 @@ def test_health_metric():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_owner_refcount():
+    print("--- one state, two owners: releasing one keeps the blob ---")
+    tmp = tempfile.mkdtemp(prefix="blob-owners-")
+    book = blobs_mod.Blobs()
+    sha = "ee" * 32
+    rel = "blobs/" + sha + ".wfn"
+    path = os.path.join(tmp, sha + ".wfn")
+    try:
+        with open(path, "wb") as f:
+            f.write(b"state")
+        book.mark_used(rel, owner="chain")
+        book.mark_used(rel, owner="backup")
+        book.mark_unused(rel, owner="backup")
+        gone = book.gc(tmp, 10 ** 9, pending_sec=0, orphan_sec=0)
+        check("clearing the backup keeps the state of the active chain",
+              gone == 0 and os.path.exists(path) and rel in book.used,
+              (gone, rel in book.used))
+        book.mark_unused(rel, owner="chain")
+        gone2 = book.gc(tmp, 10 ** 9, pending_sec=0, orphan_sec=0)
+        check("with no owners left the GC removes the state",
+              gone2 == 1 and not os.path.exists(path)
+              and rel not in book.used, (gone2, rel in book.used))
+        # A path inserted straight into `used` (legacy callers/tests) is still
+        # released by mark_unused without an owner record.
+        rel2 = "blobs/" + "ff" * 32 + ".wfn"
+        book.used.add(rel2)
+        book.mark_unused(rel2)
+        check("a legacy direct mark is released",
+              rel2 not in book.used, sorted(book.used))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_missing_used()
     test_fetch_fallback()
     test_health_metric()
+    test_owner_refcount()
     print()
     print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")
     return 1 if FAILED else 0

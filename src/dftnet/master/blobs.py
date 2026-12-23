@@ -27,25 +27,50 @@ from ..protocol import consensus
 
 
 class Blobs:
-    """Used/pending bookkeeping plus the sweep."""
+    """Used/pending bookkeeping plus the sweep.
+
+    A state file can be referenced by more than one owner: the active chain
+    and a saved rollback branch (or another reference). `used` is the union;
+    `_owners` maps a path to its owners so that releasing one owner (e.g. the
+    rollback backup is cleared) never unpins a file the active chain still
+    needs. `mark_unused(rel)` without an owner releases the chain owner.
+    """
 
     def __init__(self) -> None:
         self.used: set = set()             # "blobs/<name>" referenced by a block
+        self._owners: dict[str, set[str]] = {}   # rel -> set of owner tags
         self.pending: dict = {}            # "blobs/<name>" -> time delete was asked
         self.lock = threading.Lock()
 
-    def mark_used(self, rel: str | None) -> None:
-        """The block references the file: the GC must keep it."""
+    def mark_used(self, rel: str | None, owner: str = "chain") -> None:
+        """The owner references the file: the GC must keep it."""
         if rel:
+            key = str(rel)
+            tag = str(owner or "chain")
             with self.lock:
-                self.used.add(str(rel))
-                self.pending.pop(str(rel), None)
+                self._owners.setdefault(key, set()).add(tag)
+                self.used.add(key)
+                self.pending.pop(key, None)
 
-    def mark_unused(self, rel: str | None) -> None:
-        """The block that referenced the file is gone (reorg)."""
+    def mark_unused(self, rel: str | None, owner: str = "chain") -> None:
+        """The owner no longer references the file (reorg, cleared backup).
+
+        The file stays used while another owner still references it.
+        """
         if rel:
+            key = str(rel)
+            tag = str(owner or "chain")
             with self.lock:
-                self.used.discard(str(rel))
+                owners = self._owners.get(key)
+                if owners is not None:
+                    owners.discard(tag)
+                    if not owners:
+                        self._owners.pop(key, None)
+                        self.used.discard(key)
+                elif key in self.used:
+                    # A path inserted directly into `used` (old callers/tests)
+                    # has no owner record: releasing it drops the mark.
+                    self.used.discard(key)
 
     def schedule_delete(self, rel: str | None) -> None:
         """Do not delete at once: the block may have been written by a parallel
@@ -92,6 +117,7 @@ class Blobs:
                 removed += 1
                 with self.lock:
                     self.pending.pop(rel, None)
+                    self._owners.pop(rel, None)
             except OSError:
                 pass
         if total > max_bytes:
