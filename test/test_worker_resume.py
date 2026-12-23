@@ -411,6 +411,28 @@ def run_task_resume_tests(tmp):
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
 
 
+def missing_element_dir_tests(tmp):
+    print("--- a new element from another master gets its work directory ---")
+    results_root = os.path.join(tmp, "other_master_results")
+    task_cfg = {"element": "Fe", "potential": "GTH-PBE-q16",
+                "species": ["Fe", "Fe"], "composition": {"Fe": 1},
+                "charge": 0, "multiplicity": 1}
+    local = worker_runner._local_cfg(task_cfg, tmp, results_root,
+                                     worker_cfg={"cp2k": {}})
+    fe_dir = os.path.join(results_root, "Fe")
+    check("_local_cfg creates results/<element> for a new element",
+          os.path.isdir(fe_dir) and local.get("output_dir") == fe_dir,
+          (local.get("output_dir"), os.path.isdir(fe_dir)))
+    deep_inp = os.path.join(tmp, "deep", "nested", "proj.inp")
+    ci.write_cp2k_input(
+        deep_inp, "proj", [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+        {"element": "Fe", "species": ["Fe", "Fe"],
+         "output_dir": os.path.dirname(deep_inp), "hartree_to_ev": 27.211},
+        max_scf=2)
+    check("write_cp2k_input creates a missing directory itself",
+          os.path.isfile(deep_inp))
+
+
 def restart_print_tests(tmp):
     print("--- periodic wavefunction dumps ---")
     coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
@@ -692,6 +714,7 @@ def main():
         job_store_tests(tmp)
         client_resume_tests(tmp)
         run_task_resume_tests(tmp)
+        missing_element_dir_tests(tmp)
         restart_print_tests(tmp)
         launcher_tests(tmp)
         background_refresh_tests()

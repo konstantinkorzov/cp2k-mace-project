@@ -169,8 +169,12 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
             if type(cnt) is not int or cnt < 1:
                 raise ValueError(f"invalid count of {sym}: {cnt!r}")
 
-    # local execution: command, timeout, directories are ours
+    # local execution: command, timeout, directories are ours. The worker
+    # serves any element from any master: a new element's directory may not
+    # exist yet (live 2026-12-23: Fe from another master failed on opening
+    # results/Fe/Fe2_*.inp), so create it before the run.
     out_dir = os.path.join(results_root, element)
+    os.makedirs(out_dir, exist_ok=True)
     local = worker_cfg if worker_cfg is not None else load_worker_config()
     cp2k = local.get("cp2k") if isinstance(local.get("cp2k"), dict) else {}
     cfg["cp2k_cmd"] = os.environ.get("CP2K_CMD") or str(

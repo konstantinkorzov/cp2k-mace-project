@@ -608,6 +608,12 @@ def write_cp2k_input(inp_path: str, project: str, coords, cfg: dict, *,
     text = render_cp2k_input(project, coords, cfg, max_scf=max_scf,
                              scf_guess=scf_guess,
                              wfn_restart_file=wfn_restart_file)
+    # The run directory is local state (results/<element>): a worker may be
+    # asked for an element it has never computed before, so never assume the
+    # directory already exists.
+    parent = os.path.dirname(os.path.abspath(inp_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(inp_path, "w", encoding="utf-8") as f:
         f.write(text)
 
