@@ -207,7 +207,7 @@ needed.
 |---|---|
 | **Master** | Start/stop; `Element` (Cu by default); `Port` — empty means auto (a free port from 8000), or explicit; **one master at a time** — while it runs, Element, Port and Settings are locked (the API refuses too); **asks for a reward address (`dft1...`) on start** and passes it as `--reward-address`, no wallet and no password; queue, chain height, peers (add/remove), block verification strip (share of the chain this node has checked with CP2K), **Competing branches** card (candidate branch, live `verifying` progress, `checked k / total`, rollback copy), node keys (trust/rekey), "Settings" (`src/config.json`, hardware presets: desktop / GPU / cluster); logs. |
 | **Worker** | Start/stop; the name is a process and node identity label; **asks for a reward address on start** (`--reward-address`); the master list with a **paperclip** (the pinned master is asked first; default pin on `127.0.0.1`); "verbose CP2K log" checkbox (this run only); live SCF/CP2K log; the card shows the reward address and **the element/size of the current template** from `logs/workers/status/<pid>.json` (the worker has no port); master-key pins; "Settings" (`src/worker.json`: hardware presets with auto-detection, CPU threads (OMP), MPI ranks, launcher and restart dump). |
-| **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log; "Open structures" serves the HTML report from the configured output directory. |
+| **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log; a **Stop MACE** button stops the pipeline; **one MACE at a time** — while it runs, Start and the form fields are locked (the API refuses too); final DFT checkbox; "Open structures" serves the HTML report from the configured output directory. |
 | **Wallet** | A separate entity for holding and spending coins; **the master and the worker do not use it**. **The panel creates nothing by itself:** the list is empty by default; a wallet appears via "Create" (name + password of at least 12 characters). **The password may be shared by several wallets.** "System (element)" selects a separate chain (Cu and Fe have their own coins, UTXO and height). Click a tx for details; send to **all known masters**; "+ address"; **Import** from a BIP39 recovery phrase (12/15/18/21/24 words); **Recovery phrase** shows the 24-word backup of an opened wallet (needs its password). **The wallet does not need the master on its own host:** it asks every master it knows (`peers` from `src/config.json`, the panel's address book, and `/peers` + `/get_masters` from reachable masters), merges mempools (`results/.wallet/mempool.json`, bodies fetched by id via `/tx/by-id`) and keeps the chain fresh in `results/.wallet/chain/<system>` (local blocks hardlinked, tail fetched from a reachable master). |
 
 **The panel's address book.** The Worker tab lists every master the worker can
@@ -221,7 +221,10 @@ forgotten after a month unseen.
 (`git fetch`, cached 10 minutes) and shows **New version** in the header when
 the branch is behind. The dialog warns that roles will be stopped and the panel
 restarted; on confirmation the panel runs `scripts/panel_update.sh`
-**detached** and the page reloads in 15 s. The script fetches and verifies the
+**detached** and polls `GET /api/update/status` (new lines of
+`logs/update.log`); on success the page reloads, and on failure (for example,
+`dirty tree` or an unsigned tag) the dialog shows the error text, the page does
+not reload and the button is enabled again. The script fetches and verifies the
 **signed tag** against the read-only trust file (explicit
 `ALLOWED_SIGNERS_FILE`, then `~/.config/cp2k/allowed_signers`, else the repo's
 `allowed_signers`, mounted at `/etc/cp2k/allowed_signers`) **before** stopping
@@ -962,6 +965,12 @@ energy and forces are what MACE provides (see Yang et al., J. Chem. Theory
 Comput. 2025, 21, 8601, which studies Cu/Ag nanoparticles of 100-10,000 atoms
 with the same PBE-D3BJ / DZVP-MOLOPT / GTH / gamma-point setup).
 
+**Stop and one run at a time.** The MACE tab shows **Stop MACE** while the pipeline
+is alive (including a process adopted from `/proc` after a panel restart); Start
+and the form fields (`element/dir/model/out`) are locked, and `POST /api/mace/run`
+refuses while another MACE runs. Stopping aborts the current stage; the next run
+continues from the last written checkpoint.
+
 **Checkpoint and resume.** The pipeline writes `mace_state_<system>.json`
 atomically after every finished stage: trained model, each relaxed size, the
 analysis, and each final CP2K result. The previous good state is kept as
@@ -1055,7 +1064,7 @@ Signs of a healthy run in `logs/master.log`:
 | The worker finds no work | the master is busy syncing or has no open template quota (`busy`) — wait, or point the worker at another master. |
 | The panel says "started outside the panel" | the role was started from the terminal/container; the panel sees and can stop it, but the password lives in the container environment. |
 | `acceptance quota exhausted` | the worker key has no accepted history yet (new-key pool 2/h) or the node quota is full; after the first accepted block the history is recorded automatically (`workers_history.json`, rebuilt from the chain if lost). |
-| Update refused: "not signed" / "dirty tree" | the release tag must be signed by a key in the mounted `allowed_signers`, and only `src/config.json`/`src/worker.json` may be dirty; see `logs/update.log`. |
+| Update refused: "not signed" / "dirty tree" | the release tag must be signed by a key in the mounted `allowed_signers`, and only `src/config.json`/`src/worker.json` may be dirty; the panel shows the error in the dialog and does not reload, details in `logs/update.log`. |
 | `chain_stalled` / `master_behind` in `/health` | check peers, the master log and `/admin/sync`; a fresh chain at height 1 does not fire `chain_stalled`. |
 
 ---
