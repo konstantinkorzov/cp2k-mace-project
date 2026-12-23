@@ -40,10 +40,10 @@
   "html_name": "structures.html",
   "_extrapolation_model": "Which potential relaxes sizes ABOVE the training data (the extrapolation band): foundation - the pretrained MACE-MP-0 from foundation_model (it stays physical for larger clusters); finetuned - the dataset model (on a tiny cluster dataset it collapses outside the trained sizes: Cu n=8 went to 1.49 A, n=9-10 to 0.01-0.65 A). The report marks extrapolated rows.",
   "extrapolation_model": "foundation",
-  "_final_dft": "One CP2K single point (same consensus profile) on each MACE minimum up to max_atoms: gives the true HOMO-LUMO gap, magnetic moment and energy of the FINAL geometry. MACE itself has no electronic-structure head. Opt-in (enabled=false by default or --final-dft): a 600 Ry Quickstep run with the gap pass takes minutes to tens of minutes per size on CPU, and is not affordable at all for large nanoparticles. Cached by geometry hash in output_dir/dft_final.",
+  "_final_dft": "One CP2K single point + gap pass (same consensus profile) on each BFGS minimum: gives the true HOMO-LUMO gap, magnetic moment and energy of the FINAL relaxed geometry. MACE itself has no electronic-structure head. Enabled by default (the panel checkbox / --final-dft; --no-final-dft skips it). The size limit is automatic: max_atoms is derived from the dataset and final CP2K runs only for non-extrapolated sizes (n <= largest chain frame size). If CP2K fails on a relaxed structure, the report falls back to the pre-MACE chain DFT frame and marks it. Cached atomically by geometry hash in output_dir/dft_final; the pipeline state is checkpointed atomically.",
   "final_dft": {
-    "enabled": false,
-    "max_atoms": 8,
+    "enabled": true,
+    "max_atoms": "auto",
     "timeout_sec": 7200
   },
   "E0s": "average",

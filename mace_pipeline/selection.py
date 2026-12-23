@@ -358,6 +358,27 @@ def cluster_health(coords, species=None, radii: dict | None = None) -> dict:
     }
 
 
+def final_dft_max_for(results: dict, data_max: int,
+                      explicit: int | None = None) -> int:
+    """Largest non-extrapolated size: final CP2K runs only up to it.
+
+    Sizes above the dataset maximum are extrapolated (foundation model); a
+    final DFT on them is not required and would be very expensive. The limit
+    is derived from the sizes actually found, so no manual max_atoms tuning is
+    needed. An explicit value can only lower the automatic limit.
+    """
+    non_extrap = [int(n) for n in results if int(n) <= int(data_max or 0)]
+    if not non_extrap:
+        return 0
+    limit = max(non_extrap)
+    if explicit is not None:
+        try:
+            limit = min(limit, max(0, int(explicit)))
+        except (TypeError, ValueError):
+            pass
+    return limit
+
+
 def distinct_minima(items, energy_tol: float = 0.005) -> list[tuple[float, str]]:
     """Distinct minima among relaxed structures: [(energy, fingerprint)].
 

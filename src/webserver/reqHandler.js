@@ -139,6 +139,7 @@ exports.handle = function (app) {
     app.post('/api/wallet/confirmations', onWalletConfirmations);
 
     // MACE
+    app.get('/api/mace/plan', onMacePlan);
     app.post('/api/mace/run', onMaceRun);
     app.post('/api/mace/stop', onProcessStop);
     app.get('/api/mace/report', onMaceReportInfo);
@@ -834,6 +835,15 @@ async function onWalletTx(req, res) {
 
 // ---------- MACE ----------
 
+function onMacePlan(req, res) {
+    try {
+        const query = req.query || {};
+        res.json(procs.macePlan({ element: query.element, outputDir: query.dir }));
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
 function onMaceRun(req, res) {
     try {
         const body = req.body || {};
@@ -842,6 +852,7 @@ function onMaceRun(req, res) {
             resultsDir: body.resultsDir,
             outputDir: body.outputDir,
             model: body.model,
+            finalDft: typeof body.finalDft === 'boolean' ? body.finalDft : undefined,
             skipTrain: Boolean(body.skipTrain),
             skipSearch: Boolean(body.skipSearch),
         });

@@ -309,6 +309,7 @@ def step_offline_tests():
                           ("test_mace_validation.py", 60),
                           ("test_mace_search.py", 90),
                           ("test_mace_analysis.py", 60),
+                          ("test_mace_checkpoint.py", 60),
                           ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),

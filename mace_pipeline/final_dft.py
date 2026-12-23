@@ -94,6 +94,21 @@ def worker_cfg(element: str, species, multiplicity: int, out_dir: str,
     return cfg
 
 
+def _atomic_json(path: str, data: dict) -> None:
+    """Atomic cache write: a killed run leaves either the old or the new JSON."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
 def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
               n: int, timeout_sec: int, log) -> dict:
     """Deterministic diagonalization from the converged state: gap and spectrum."""
@@ -120,9 +135,13 @@ def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
     _is_error, rc = run_cp2k_with_live_log(
         inp, out, int(timeout_sec), out_dir, cfg, kill_info=kill)
     if rc != 0:
-        log(f"  ! final gap pass failed (rc={rc}, timeout={kill.get('timeout')})")
-        return {}
+        why = f"gap pass failed (rc={rc}" + (
+            ", timeout" if kill.get("timeout") else "") + ")"
+        log(f"  ! final {why}")
+        return {"_error": why}
     spec = parse_eigenvalues(out, consensus.HARTREE_TO_EV) or {}
+    if not spec:
+        return {"_error": "gap pass produced no eigenvalues"}
     return spec
 
 
@@ -168,10 +187,22 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
     res = cp2k_worker.run_dft_for_single_structure(
         coords, n, 3, f"mace_n{n}", cfg, force_recompute=False, save_wfn=True)
     if res.get("error"):
-        data = {"ok": False, "n": n, "hash": ghash, "error": str(res)}
-        with open(cache_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=1)
-        log(f"  ! final CP2K n={n} failed: {res}")
+        rc = res.get("rc")
+        why = [f"rc={rc}"] if rc is not None else []
+        if res.get("timeout"):
+            why.append("timeout")
+        if res.get("diverged"):
+            why.append("SCF diverged")
+        if res.get("cancelled"):
+            why.append("cancelled")
+        if not why:
+            why.append("CP2K did not converge")
+        data = {"ok": False, "n": n, "hash": ghash,
+                "geometry": [[float(x) for x in row] for row in coords],
+                "species": [str(s) for s in species],
+                "error": "final CP2K failed (" + ", ".join(why) + ")"}
+        _atomic_json(cache_path, data)
+        log(f"  ! final CP2K n={n} failed: {data['error']}")
         return data
 
     energy = float(res["energy_ev"])
@@ -180,11 +211,17 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
                 for fx, fy, fz in forces) if forces else None)
     props = {}
     gap = res.get("gap")
+    gap_error = None
     wfn = res.get("wfn_path")
     if wfn and os.path.exists(wfn):
         props = _gap_pass(coords, cfg, wfn, out_dir, n, timeout_sec, log)
-        if props.get("homo_lumo_gap_ev") is not None:
+        if props.get("_error"):
+            gap_error = str(props["_error"])
+            props = {}
+        elif props.get("homo_lumo_gap_ev") is not None:
             gap = float(props["homo_lumo_gap_ev"])
+    elif gap is None:
+        gap_error = "no converged wavefunction for the gap pass"
     mag = res.get("mag")
     formation_per_atom = None
     if iso_map:
@@ -205,6 +242,7 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
         "formation_per_atom_ev": formation_per_atom,
         "fmax": fmax,
         "gap": gap,
+        "gap_error": gap_error,
         "gap_alpha_ev": props.get("gap_alpha_ev"),
         "gap_beta_ev": props.get("gap_beta_ev"),
         "homo_ev": props.get("homo_ev"),
@@ -216,8 +254,7 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
         "scf_steps": res.get("scf_steps"),
         "elapsed_sec": round(time.time() - t0, 1),
     }
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
+    _atomic_json(cache_path, data)
     log(f"  final CP2K n={n}: E={energy:.4f} eV, gap={gap}, mag={mag}, "
         f"dt={data['elapsed_sec']} s")
     return data

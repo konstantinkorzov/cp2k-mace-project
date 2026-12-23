@@ -100,6 +100,26 @@ const started = Date.now();
         check('the refusal comes before the argument check',
             !/invalid system name/.test(msg), msg);
     }
+    // macePlan reports an unfinished checkpoint so the panel can warn/resume.
+    const stateFile = path.join(ROOT, 'logs', 'mace_state_UnitTest.json');
+    try {
+        fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+        fs.writeFileSync(stateFile, JSON.stringify({
+            complete: false, stage: 'search', results: { 2: {} },
+            updated_at: 1,
+        }));
+        const plan = procs.macePlan({ outputDir: 'logs', element: 'UnitTest' });
+        check('macePlan sees an unfinished checkpoint',
+            plan.ok && plan.resumable === true && plan.stage === 'search'
+            && plan.results === 1, JSON.stringify(plan));
+        fs.unlinkSync(stateFile);
+        const none = procs.macePlan({ outputDir: 'logs', element: 'UnitTest' });
+        check('macePlan reports no resumable checkpoint when absent',
+            none.ok && none.resumable === false, JSON.stringify(none));
+    } catch (e) {
+        try { fs.unlinkSync(stateFile); } catch (err) { /* none */ }
+        check('macePlan checkpoint check runs', false, String(e));
+    }
     stopChild();
     finish();
 }());

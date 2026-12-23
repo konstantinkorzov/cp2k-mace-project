@@ -8,6 +8,7 @@ import sys
 import os
 import re
 import json
+import html as html_lib
 import numpy as np
 from collections import Counter
 
@@ -206,7 +207,12 @@ def _summary_block(summary, note=""):
         for issue in (s.get("geometry_issues") or []):
             flags.append(f"<span class='flag-x'>{issue}</span>")
         if s.get("final_error"):
-            flags.append("<span class='flag-x'>CP2K(min) failed</span>")
+            err = html_lib.escape(str(s.get("final_error") or ""))
+            flags.append("<span class='flag-x' title='" + err
+                         + "'>CP2K(min) failed - pre-MACE DFT shown</span>")
+        elif s.get("final_attempted") and s.get("final_dft") \
+                and not s.get("final_gap"):
+            flags.append("<span class='flag-x'>CP2K(min) gap failed</span>")
         flag = " ".join(flags)
         # Electronic structure of the FINAL geometry (CP2K single point) when
         # computed; otherwise the best chain DFT frame of that size.
@@ -247,11 +253,12 @@ def _summary_block(summary, note=""):
         "<h3>Minima by size</h3>"
         + (f"<div class='note'>{note}</div>" if note else "")
         + "<div class='note'>DFT E/n is the best chain frame of that size "
-          "(the same energy scale as E). Gap and magnetic moment: CP2K "
-          "single point on the MACE minimum when computed (n <= final_dft.max_atoms), "
-          "otherwise the best chain DFT frame of that size. MACE itself "
-          "predicts only energy and forces. Extrapolated rows (n > dataset "
-          "maximum) are relaxed with the foundation MACE-MP-0 model.</div>"
+          "(the same energy scale as E). Gap and magnetic moment: final CP2K "
+          "single point + gap pass on the BFGS minimum for every non-extrapolated "
+          "size; if it fails, the best chain DFT frame from before MACE training "
+          "is shown and the row is marked failed. MACE itself predicts only "
+          "energy and forces. Extrapolated rows (n > dataset maximum) are "
+          "relaxed with the foundation MACE-MP-0 model and have no final CP2K.</div>"
         + f"<table>{head}{''.join(rows)}</table>"
         + (f"<div class='charts'>{charts}</div>" if charts else "")
     )
@@ -405,6 +412,10 @@ def generate_html(structures, output_path, summary=None, note=""):
             info_lines.append(f"<b>Max distance:</b> {dists['max']:.4f} Å")
             
         row = summary_by_n.get(s["n_atoms"], {})
+        final_attempted = bool(row.get("final_attempted"))
+        final_ok = bool(row.get("final_dft"))
+        final_gap_missing = final_ok and row.get("final_gap") is None
+        final_mag_missing = final_ok and row.get("final_mag") is None
 
         if s["energy"] is not None:
             info_lines.append(f"<b>Energy (MACE):</b> {s['energy']:.6f} eV")
@@ -412,6 +423,25 @@ def generate_html(structures, output_path, summary=None, note=""):
             info_lines.append(
                 f"<b>CP2K single point (same geometry):</b> "
                 f"{row['final_e_per_atom']:.4f} eV/atom")
+        if final_attempted and not final_ok:
+            why = html_lib.escape(str(row.get("final_error") or "did not converge"))
+            info_lines.append(
+                "<b style='color:#ff9966;'>Final CP2K DFT on this BFGS "
+                f"minimum failed:</b> {why}. Results below are taken from the "
+                "DFT frame of the chain BEFORE MACE training (another geometry "
+                "of this size).")
+        elif final_gap_missing or final_mag_missing:
+            why = []
+            if final_gap_missing:
+                why.append("gap: " + str(row.get("final_gap_error")
+                                         or "not available"))
+            if final_mag_missing:
+                why.append("magnetic moment: not available")
+            info_lines.append(
+                "<b style='color:#ff9966;'>Final CP2K on this minimum is "
+                f"incomplete:</b> {html_lib.escape('; '.join(why))}. The missing "
+                "values are taken from the DFT frame of the chain BEFORE MACE "
+                "training.")
 
         if s["be_per_atom"] is not None:
             info_lines.append(f"<b>Binding energy:</b> {s['be_per_atom']:.4f} eV/atom")
@@ -436,8 +466,8 @@ def generate_html(structures, output_path, summary=None, note=""):
                 if ga is not None and gb is not None and abs(ga - gb) > 1e-3:
                     spin = f" (α {ga:.3f}, β {gb:.3f})"
                 info_lines.append(
-                    f"<b>HOMO-LUMO gap (DFT, best frame of this size):</b> "
-                    f"{dft_gap:.4f} eV{spin}")
+                    f"<b>HOMO-LUMO gap (DFT before MACE, best frame of this "
+                    f"size):</b> {dft_gap:.4f} eV{spin}")
             else:
                 info_lines.append(
                     "<b>HOMO-LUMO gap:</b> <span style='color:#888;'>n/a</span>")
@@ -455,8 +485,8 @@ def generate_html(structures, output_path, summary=None, note=""):
             dft_mag = row.get("dft_best_mag")
             if dft_mag is not None:
                 info_lines.append(
-                    f"<b>Magnetic moment (DFT, best frame of this size):</b> "
-                    f"{dft_mag:.4f} μB")
+                    f"<b>Magnetic moment (DFT before MACE, best frame of this "
+                    f"size):</b> {dft_mag:.4f} μB")
             else:
                 info_lines.append(
                     "<b>Magnetic moment:</b> <span style='color:#888;'>n/a</span>")
@@ -464,10 +494,6 @@ def generate_html(structures, output_path, summary=None, note=""):
         for issue in (row.get("geometry_issues") or []):
             info_lines.append(
                 f"<b style='color:#ff9966;'>Geometry warning:</b> {issue}")
-        if row.get("final_error"):
-            info_lines.append(
-                "<b style='color:#ff9966;'>CP2K final check failed:</b> "
-                f"{row['final_error']}")
         a = row.get("analysis") or {}
         if a.get("n_atoms"):
             env = a.get("environments") or {}
@@ -856,8 +882,18 @@ def generate_html(structures, output_path, summary=None, note=""):
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
 
-    with open(output_path, "w", encoding="utf-8") as f: 
+    parent_dir = os.path.dirname(os.path.abspath(output_path))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    tmp = f"{output_path}.tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write(html)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, output_path)
     print(f"HTML saved: {output_path}")
 
 # ---------- PUBLIC FUNCTION FOR IMPORT ----------

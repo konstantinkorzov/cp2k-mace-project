@@ -184,11 +184,13 @@ function main() {
         for (const id of ['cp2k-refresh', 'btn-forks', 'btn-update', 'update-modal',
                           'master-list', 'worker-list', 'w-master-checks',
                           'cfg-master', 'cfg-worker', 'btn-mace-start',
-                          'btn-mace-stop']) {
+                          'btn-mace-stop', 'mace-final-dft']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
             !markupIds.has('wal-content'), 'wal-content found in the markup');
+        check('the final DFT checkbox is checked by default',
+            /id="mace-final-dft"[^>]*\bchecked\b/.test(markup), 'not checked');
 
         // The Settings blocks: the form is loaded when the <details> opens; with
         // the crashed script the function did not exist and the block stayed at
@@ -221,13 +223,14 @@ function main() {
         const maceStop = good.document.getElementById('btn-mace-stop');
         check('a running MACE disables Start', locked('btn-mace-start'));
         check('a running MACE locks the launch fields', locked('mace-element')
-            && locked('mace-model') && locked('mace-out'));
+            && locked('mace-model') && locked('mace-out')
+            && locked('mace-final-dft'));
         check('a running MACE shows the Stop button',
             maceStop.hidden === false && maceStop.disabled === false);
         t.applyRunLocks({ master: false, masterPort: null, worker: false, mace: false });
         check('with no MACE Start is available and Stop is hidden',
             !locked('btn-mace-start') && maceStop.hidden === true
-            && maceStop.disabled === true);
+            && maceStop.disabled === true && !locked('mace-final-dft'));
 
         // The worker card names the element the worker computes: the panel gets
         // it from the worker's own status file (readWorkerStatus in procs.js).

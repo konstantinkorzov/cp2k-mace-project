@@ -25,6 +25,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -48,6 +49,7 @@ import analysis as analysis_mod     # noqa: E402
 import search as minima_search      # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
+import checkpoint as mace_checkpoint  # noqa: E402
 
 
 class ShiftedEnergyCalculator(Calculator):
@@ -462,16 +464,125 @@ def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
     """One best structure per size in one file (what the report page shows)."""
     base, ext = os.path.splitext(best_xyz)
     out = f"{base}_minima{ext}"
-    wrote = 0
-    with open(out, "w", encoding="utf-8") as dst:
-        for n in sizes:
-            src = f"{base}_n{n}{ext}"
-            if not os.path.exists(src):
+    chunks = []
+    for n in sizes:
+        src = f"{base}_n{n}{ext}"
+        if not os.path.exists(src):
+            continue
+        with open(src, encoding="utf-8") as f:
+            chunks.append(f.read())
+    if not chunks:
+        return None
+    mace_checkpoint.atomic_write_text(out, "".join(chunks))
+    return out
+
+
+def frames_digest(frames: list[dict]) -> str:
+    """A deterministic digest of the training/validation frames."""
+    h = hashlib.sha256()
+    for fr in frames:
+        payload = [fr.get("seq"), fr.get("seed"), fr.get("energy"),
+                   fr.get("ref_energy"), fr.get("e_form_total_ev"),
+                   fr.get("multiplicity"), fr.get("geometry"),
+                   fr.get("forces")]
+        h.update(json.dumps(payload, sort_keys=True, default=str).encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def run_signature(cfg: dict, element: str, train_frames: list[dict],
+                  valid_frames: list[dict], target_mode: str,
+                  multiplicity: str, split: str,
+                  model_arg: str | None) -> str:
+    """What a checkpoint belongs to: data, model and search settings."""
+    payload = {
+        "element": element,
+        "dataset": frames_digest(train_frames),
+        "valid": frames_digest(valid_frames),
+        "target": target_mode,
+        "multiplicity": multiplicity,
+        "split": split,
+        "search": cfg.get("search"),
+        "extrapolation_model": cfg.get("extrapolation_model"),
+        "foundation_model": cfg.get("foundation_model"),
+        "E0s": cfg.get("E0s"),
+        "train": {k: cfg.get(k) for k in (
+            "device", "seed", "max_num_epochs", "lr", "batch_size",
+            "eval_interval", "energy_weight", "forces_weight")},
+        "model_arg": (os.path.abspath(model_arg) if model_arg else None),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def clear_previous(output_dir: str, element: str,
+                   html_name: str = "structures.html",
+                   keep_model: str | None = None) -> int:
+    """Erase the previous MACE results of this system (fresh start)."""
+    out = str(output_dir)
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", str(element))
+    targets: list[str] = []
+    for pat in (f"{element}_start*.xyz", f"{element}_best*",
+                f"{element}_train.xyz", f"{element}_valid.xyz",
+                f"{element}_bfgs.log"):
+        targets.extend(glob.glob(os.path.join(out, pat)))
+    targets.extend(glob.glob(os.path.join(out, "**", f"mace_{safe}*"),
+                             recursive=True))
+    if html_name:
+        targets.append(os.path.join(out, html_name))
+    keep = os.path.abspath(keep_model) if keep_model else None
+    removed = 0
+    for path in sorted(set(targets)):
+        try:
+            if not os.path.exists(path) or os.path.isdir(path):
                 continue
-            with open(src, encoding="utf-8") as f:
-                dst.write(f.read())
-            wrote += 1
-    return out if wrote else None
+            if keep and os.path.abspath(path) == keep:
+                continue
+            os.remove(path)
+            removed += 1
+        except OSError:
+            pass
+    fd_dir = os.path.join(out, "dft_final", str(element).replace(os.sep, "_"))
+    if os.path.isdir(fd_dir):
+        try:
+            shutil.rmtree(fd_dir)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def ensure_result_files(results: dict, best_xyz: str,
+                        size_multiplicity) -> list[str]:
+    """Rebuild missing per-size best xyz files from checkpointed results."""
+    from ase import Atoms
+    from ase.io import write
+    base = os.path.splitext(best_xyz)[0]
+    written = []
+    for n, row in sorted(results.items()):
+        path = f"{base}_n{int(n)}.xyz"
+        if os.path.isfile(path):
+            continue
+        geom = row.get("geometry") or []
+        species = row.get("species") or []
+        if not geom or len(species) != len(geom):
+            continue
+        try:
+            atoms = Atoms(symbols=[str(s) for s in species],
+                          positions=np.asarray(geom, dtype=float))
+            atoms.info["energy"] = float(row["energy"])
+            atoms.info["free_energy"] = float(row["energy"])
+            mult = int(size_multiplicity(int(n)) or 0)
+            if mult:
+                atoms.info["multiplicity"] = mult
+            tmp = f"{path}.tmp-{os.getpid()}"
+            write(tmp, atoms, format="extxyz")
+            os.replace(tmp, path)
+            written.append(path)
+        except Exception as e:  # noqa: BLE001 - the report still has the data
+            print(f"  ! could not rebuild {path}: {e}")
+    return written
 
 
 def build_summary(results: dict, chain_frames: list[dict],
@@ -518,7 +629,8 @@ def build_summary(results: dict, chain_frames: list[dict],
         ref = dft_best.get(int(n)) or {}
         fr = ref.get("frame") or {}
         dft_e = ref.get("energy")
-        final = r.get("final") if isinstance(r.get("final"), dict) else {}
+        final_present = isinstance(r.get("final"), dict)
+        final = r.get("final") if final_present else {}
         final_ok = bool(final.get("ok")) and final.get("energy_ev") is not None
         final_e = (r.get("final_e_per_atom")
                    if final_ok and r.get("final_e_per_atom") is not None
@@ -545,17 +657,21 @@ def build_summary(results: dict, chain_frames: list[dict],
             "dft_best_gap_alpha": fr.get("gap_alpha_ev"),
             "dft_best_gap_beta": fr.get("gap_beta_ev"),
             "dft_best_mag": fr.get("mag"),
-            # CP2K single point on the final geometry (when within max_atoms)
+            # CP2K single point on the final geometry (non-extrapolated sizes)
+            "final_attempted": final_present,
             "final_dft": final_ok,
             "final_e_per_atom": final_e,
             "final_gap": final.get("gap") if final_ok else None,
+            "final_gap_error": (final.get("gap_error")
+                                if final_ok and final.get("gap") is None
+                                else None),
             "final_gap_alpha": final.get("gap_alpha_ev") if final_ok else None,
             "final_gap_beta": final.get("gap_beta_ev") if final_ok else None,
             "final_mag": final.get("mag") if final_ok else None,
             "final_spin": final.get("mulliken_total_spin") if final_ok else None,
             "final_s2": final.get("s2") if final_ok else None,
-            "final_error": (final.get("error") if final and not final_ok
-                            else None),
+            "final_error": (final.get("error") or "final CP2K did not converge"
+                            if final_present and not final_ok else None),
         })
     by_n = {row["n"]: row for row in rows}
     for row in rows:
@@ -668,6 +784,37 @@ def main():
     else:
         train_frames, valid_frames = frames, []
 
+    signature = run_signature(cfg, element, train_frames, valid_frames,
+                              target_mode, multiplicity, split, args.model)
+    state_file = mace_checkpoint.state_path(cfg["output_dir"], element)
+    loaded, loaded_from = mace_checkpoint.load_state(state_file)
+    resume = (isinstance(loaded, dict)
+              and loaded.get("search_signature") == signature
+              and not loaded.get("complete"))
+    if loaded is not None and not resume:
+        reason = "completed" if loaded.get("complete") else "settings changed"
+        print(f"  checkpoint ignored ({reason}); starting from scratch")
+    if resume:
+        print(f"  resuming from checkpoint {loaded_from} "
+              f"(stage {loaded.get('stage') or '?'})")
+        results = {int(k): v for k, v in (loaded.get("results") or {}).items()}
+        state = dict(loaded)
+        state["results"] = results
+        state["complete"] = False
+    else:
+        removed = clear_previous(
+            cfg["output_dir"], element,
+            html_name=cfg.get("html_name", "structures.html"),
+            keep_model=args.model)
+        if removed:
+            print(f"  previous MACE results erased ({removed} files)")
+        mace_checkpoint.remove_state(state_file)
+        results = {}
+        state = {"version": mace_checkpoint.STATE_VERSION,
+                 "element": element, "search_signature": signature,
+                 "stage": "new", "results": {}, "complete": False,
+                 "sizes": [], "data_max": 0}
+
     dataset = os.path.join(cfg["output_dir"], f"{element}_train.xyz")
     write_dataset(train_frames, element, dataset, system=system_info)
     valid_dataset = None
@@ -677,7 +824,23 @@ def main():
     print(f"Dataset: {dataset}" +
           (f" (+ {valid_dataset})" if valid_dataset else ""))
 
-    model = args.model
+    def persist(stage=None, **extra):
+        if stage:
+            state["stage"] = stage
+        state["results"] = results
+        state.update(extra)
+        mace_checkpoint.save_state(state_file, state)
+
+    model = None
+    if resume:
+        saved = state.get("model")
+        if saved and os.path.exists(str(saved)):
+            model = str(saved)
+            print(f"Model from checkpoint: {model}")
+        elif args.model:
+            model = args.model
+    else:
+        model = args.model
     if not model and not args.skip_train:
         model = train_model(cfg, dataset, cfg["output_dir"],
                             valid_dataset=valid_dataset)
@@ -687,6 +850,11 @@ def main():
     elif not model and args.skip_train:
         print("[x] --skip-train without --model")
         return 1
+    if model:
+        state["model"] = model
+        if not results:
+            state["stage"] = "trained"
+        persist()
 
     if args.skip_search:
         print("Search skipped (--skip-search)")
@@ -706,15 +874,16 @@ def main():
     extra_sizes = [n for n in sizes if n > data_max]
     best_xyz = os.path.join(cfg["output_dir"], f"{element}_best.xyz")
     logfile = os.path.join(cfg["output_dir"], f"{element}_bfgs.log")
-    # all-optimized/isomers accumulate across groups; start them clean
-    for suffix in ("_all_optimized.xyz", "_isomers.xyz"):
-        p = f"{os.path.splitext(best_xyz)[0]}{suffix}"
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-    results = {}
+    # all-optimized/isomers accumulate across groups; start them clean only
+    # when no size has been recovered from the checkpoint
+    if not results:
+        for suffix in ("_all_optimized.xyz", "_isomers.xyz"):
+            p = f"{os.path.splitext(best_xyz)[0]}{suffix}"
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
     def size_multiplicity(n: int) -> int:
         counts = Counter(int(fr["multiplicity"]) for fr in chain_frames
@@ -724,7 +893,11 @@ def main():
 
     def run_group(group_sizes, calc_obj, label, start_name, model_label,
                   calc_spec=None):
-        starts = build_starts(element, group_sizes, chain_frames, search,
+        pending = [int(n) for n in group_sizes if int(n) not in results]
+        if not pending:
+            print(f"  {label}: sizes {group_sizes} already in checkpoint")
+            return {}
+        starts = build_starts(element, pending, chain_frames, search,
                               system=system_info)
         if not starts:
             print(f"  ! no starting structures for {group_sizes} ({label})")
@@ -732,16 +905,25 @@ def main():
         start_xyz = os.path.join(cfg["output_dir"], start_name)
         write(start_xyz, starts, format="extxyz")
         print(f"Starting structures: {len(starts)} → {start_xyz} ({label})")
+
+        def on_size(n, row):
+            row["model"] = model_label
+            results[int(n)] = row
+            persist("search",
+                    sizes=sorted({int(x) for x in sizes}),
+                    data_max=int(data_max))
+            print(f"  checkpoint: n={int(n)} saved")
+
         res = minima_search.run_search(
             calc=calc_obj, xyz_path=start_xyz, output_xyz=best_xyz,
             logfile=logfile, settings=search,
             charge=int(system_info["charge"]),
             multiplicity_by_size={int(n): size_multiplicity(int(n))
-                                  for n in group_sizes},
-            calc_spec=calc_spec, log=print,
+                                  for n in pending},
+            calc_spec=calc_spec, log=print, on_size=on_size,
         )
         for n in res:
-            res[n]["model"] = model_label
+            res[n].setdefault("model", model_label)
         return res
 
     calc_trained = None
@@ -802,6 +984,9 @@ def main():
     for n, r in sorted(results.items()):
         print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "
               f"minima {r.get('distinct', '?')}")
+    rebuilt = ensure_result_files(results, best_xyz, size_multiplicity)
+    if rebuilt:
+        print(f"  rebuilt {len(rebuilt)} per-size xyz file(s) from checkpoint")
 
     # Structure and diversity analysis for every found minimum (diagnostic
     # only: coordination, surface, CNA local labels, centrosymmetry, nearest
@@ -867,22 +1052,29 @@ def main():
                   f"CNA {a['cna_by_class']}")
     except Exception as e:  # noqa: BLE001 - the report is still useful
         print(f"  ! structure analysis skipped: {e}")
+    persist("analysis")
 
     # Final electronic structure: MACE has no gap/spin head; one CP2K single
     # point (consensus profile) on the relaxed geometry gives the correct
-    # HOMO-LUMO gap, magnetic moment and energy for the FINAL cluster. Sizes
-    # above final_dft.max_atoms are skipped (a 600 Ry Quickstep run is not
-    # affordable for large nanoparticles).
+    # HOMO-LUMO gap, magnetic moment and energy for the FINAL cluster. The size
+    # limit is automatic: only non-extrapolated sizes (n <= data_max) are run,
+    # so no extra sizes without training data are attempted.
     fd_cfg = cfg.get("final_dft") if isinstance(cfg.get("final_dft"), dict) else {}
     fd_enabled = bool(fd_cfg.get("enabled", False))
     if args.final_dft is True:
         fd_enabled = True
     if args.final_dft is False:
         fd_enabled = False
-    fd_max = (args.final_dft_max if args.final_dft_max is not None
-              else int(fd_cfg.get("max_atoms", 12)))
+    fd_max = selection.final_dft_max_for(results, data_max,
+                                        args.final_dft_max)
     fd_timeout = int(fd_cfg.get("timeout_sec", 7200))
-    if fd_enabled and results:
+    if fd_enabled and results and fd_max > 0:
+        print(f"  final CP2K: single point + gap pass on non-extrapolated "
+              f"sizes n <= {fd_max}")
+        for n, r in results.items():
+            if int(n) > int(fd_max):
+                r.pop("final", None)
+                r.pop("final_e_per_atom", None)
         try:
             import final_dft as final_dft_mod
             fd_dir = os.path.join(cfg["output_dir"], "dft_final",
@@ -890,6 +1082,10 @@ def main():
             for n in sorted(results):
                 r = results[n]
                 if int(n) > int(fd_max):
+                    continue
+                existing = r.get("final")
+                if isinstance(existing, dict) and existing.get("n") == int(n):
+                    print(f"  final CP2K n={n}: from checkpoint")
                     continue
                 geom = r.get("geometry")
                 if not geom:
@@ -908,8 +1104,14 @@ def main():
                     r["final"] = data
                     if data.get("ok") and data.get("formation_per_atom_ev") is not None:
                         r["final_e_per_atom"] = data["formation_per_atom_ev"]
+                    persist("final_dft")
         except Exception as e:  # noqa: BLE001 - the report is still useful
             print(f"  ! final CP2K step skipped: {e}")
+    elif not fd_enabled:
+        print("  final CP2K on the relaxed structures: disabled")
+        for r in results.values():
+            r.pop("final", None)
+            r.pop("final_e_per_atom", None)
 
     # The page shows ONE best structure per size (the per-size minima), not
     # every relaxed start: ten dimers with slightly different energies were the
@@ -926,6 +1128,9 @@ def main():
                 f"'minimum' = best of the starts, not a proven global one")
         xyz_to_html.structure_to_html(minima_xyz, html, summary=summary, note=note)
         print(f"HTML: {html}")
+        persist("done", complete=True)
+    else:
+        persist("done", complete=True)
 
     print("Done")
     return 0

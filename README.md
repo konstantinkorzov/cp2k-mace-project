@@ -940,20 +940,34 @@ Yang et al., JCTC 2025). `--json-out path` saves the full report; model and
 reference sections are skipped cleanly when unavailable.
 
 **Electronic structure of the final minimum.** MACE predicts only energy and
-forces. With `final_dft.enabled` (off by default; `--final-dft` enables it)
-the pipeline runs one CP2K single point of the same consensus profile on each
-MACE minimum up to `final_dft.max_atoms` (default 8): that gives the true
-HOMO-LUMO gap, magnetic moment, S² and energy of the FINAL geometry (cached by
-geometry hash in `dft_final/`; `--final-dft` / `--no-final-dft` /
-`--final-dft-max N` override the config). One 600 Ry run with the gap pass
-takes minutes to tens of minutes per size on CPU, so it is opt-in. Above
-`max_atoms` the CP2K run is skipped and the gap and magnetic moment fall back
-to the best chain DFT frame of that size. For large nanoparticles (hundreds to
-thousands of atoms) a full CP2K single point is not feasible; there the report
-leaves electronic structure as n/a or chain data — energy and forces are what
-MACE provides (see Yang et al., J. Chem. Theory Comput. 2025, 21, 8601, which
-studies Cu/Ag nanoparticles of 100-10,000 atoms with the same PBE-D3BJ /
-DZVP-MOLOPT / GTH / gamma-point setup).
+forces. With `final_dft.enabled` (on by default; the MACE tab checkbox is
+checked by default and sends `--final-dft` / `--no-final-dft`) the pipeline runs
+one CP2K single point + gap pass of the same consensus profile on each MACE
+minimum: that gives the true HOMO-LUMO gap, magnetic moment, S² and energy of
+the FINAL BFGS geometry (cached atomically by geometry hash in
+`dft_final/<system>/`). The size limit is automatic: `max_atoms` is derived
+from the dataset and final CP2K runs only for non-extrapolated sizes
+(`n <= largest chain frame size`); `--final-dft-max N` can only lower it. If
+CP2K fails on a relaxed structure, the report falls back to the best chain DFT
+frame from before MACE training and marks that structure (info panel warning
+and a `CP2K(min) failed - pre-MACE DFT shown` row flag). For large
+nanoparticles (hundreds to thousands of atoms) a full CP2K single point is not
+feasible; there the report leaves electronic structure as n/a or chain data —
+energy and forces are what MACE provides (see Yang et al., J. Chem. Theory
+Comput. 2025, 21, 8601, which studies Cu/Ag nanoparticles of 100-10,000 atoms
+with the same PBE-D3BJ / DZVP-MOLOPT / GTH / gamma-point setup).
+
+**Checkpoint and resume.** The pipeline writes `mace_state_<system>.json`
+atomically after every finished stage: trained model, each relaxed size, the
+analysis, and each final CP2K result. The previous good state is kept as
+`mace_state_<system>.json.bak`; if the main file is damaged the backup is used.
+Starting the same pipeline again continues from the last completed stage
+(search skips finished sizes, final CP2K skips finished sizes; a killed CP2K
+run is repeated). Starting a new calculation from scratch (completed checkpoint
+or changed dataset/search/model settings, or a fresh output) erases the
+previous MACE results; the panel asks for confirmation with a warning that the
+operation is long and erases previous results. An unfinished checkpoint is
+resumed without erasing.
 
 **By default it works without the internet.** The image contains the pretrained
 **MACE-MP-0 (small)** (`/opt/mace-models/mace-mp-0-small.model`, 32.6 MB);

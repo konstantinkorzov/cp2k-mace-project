@@ -451,12 +451,14 @@ def run_search(calc, xyz_path: str, output_xyz: str,
                charge: int = 0,
                multiplicity_by_size: dict | None = None,
                calc_spec: dict | None = None,
-               log=print) -> dict:
+               log=print, on_size=None) -> dict:
     """Relax all starts in xyz_path and return results by atom count.
 
     Starts are relaxed to a tight fmax; global moves (rattle/scale, MO/MD
     annealing, exchange, species swap) explore around each start and keep all
     distinct isomers. output_xyz is the base of the per-size `_n<N>.xyz` files.
+    `on_size(n, row)` is called after each finished size so the pipeline can
+    checkpoint its result before starting the next size.
     """
     from ase.io import read
     starts = read(xyz_path, index=":")
@@ -497,6 +499,8 @@ def run_search(calc, xyz_path: str, output_xyz: str,
                                             int(charge),
                                             int(multi.get(n, 0) or 0), log,
                                             n_starts=len(by_n[n]))
+                if on_size is not None:
+                    on_size(int(n), results[n])
     else:
         for n in sorted(by_n):
             records = []
@@ -511,6 +515,8 @@ def run_search(calc, xyz_path: str, output_xyz: str,
                                         int(charge),
                                         int(multi.get(n, 0) or 0), log,
                                         n_starts=len(by_n[n]))
+            if on_size is not None:
+                on_size(int(n), results[n])
     return results
 
 

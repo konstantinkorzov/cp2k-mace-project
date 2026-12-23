@@ -444,6 +444,15 @@
             <input type="text" id="mace-out" placeholder="mace_pipeline/out" />
           </div>
         </div>
+        <div style="margin-top:10px">
+          <label style="display:flex;align-items:center;gap:6px;margin:0">
+            <input type="checkbox" id="mace-final-dft" checked />
+            <span><%= T("Final DFT of the relaxed structures") %></span>
+          </label>
+          <div class="muted" style="margin-top:4px">
+            <%= T("CP2K single point and gap pass on each BFGS minimum (non-extrapolated sizes only). If it fails, the report shows the DFT frame from before MACE training and marks this structure.") %>
+          </div>
+        </div>
         <div class="actions">
           <button class="btn" id="btn-mace-start"><%= T("Start MACE") %></button>
           <button class="btn danger" id="btn-mace-stop" hidden><%= T("Stop MACE") %></button>
@@ -574,7 +583,7 @@ function applyRunLocks(state) {
 
   // One MACE pipeline at a time: while it runs, the launch form and Start are
   // closed and Stop appears. The server refuses a second start as well.
-  ['mace-element', 'mace-dir', 'mace-model', 'mace-out']
+  ['mace-element', 'mace-dir', 'mace-model', 'mace-out', 'mace-final-dft']
     .forEach((id) => lockEl(document.getElementById(id), mace));
   lockEl(document.getElementById('btn-mace-start'), mace);
   const maceStop = document.getElementById('btn-mace-stop');
@@ -1795,13 +1804,27 @@ if ($('#mace-out')) $('#mace-out').addEventListener('change', refreshMaceReport)
 $('#btn-mace-start').addEventListener('click', async () => {
   const btn = $('#btn-mace-start');
   if (RUN_LOCKS.mace) return;
+  const element = $('#mace-element').value || null;
+  const outDir = $('#mace-out').value.trim() || null;
+  const finalDft = $('#mace-final-dft') ? $('#mace-final-dft').checked : true;
+  let plan = null;
+  try {
+    plan = await api('/api/mace/plan?dir=' + encodeURIComponent(outDir || '')
+      + '&element=' + encodeURIComponent(element || ''));
+  } catch (e) { plan = null; }
+  if (plan && plan.ok && plan.resumable) {
+    if (!confirm(t('An unfinished MACE calculation was found. It will be resumed from the checkpoint. Continue?'))) return;
+  } else if (!confirm(t('Starting MACE from scratch is a long operation (training, search, final CP2K) and erases previous results. Continue?'))) {
+    return;
+  }
   btn.disabled = true;
   $('#mace-msg').textContent = t('starting...');
   const r = await api('/api/mace/run', {
-    element: $('#mace-element').value || null,
+    element,
     resultsDir: $('#mace-dir').value || null,
-    outputDir: $('#mace-out').value.trim() || null,
+    outputDir: outDir,
     model: $('#mace-model').value.trim() || null,
+    finalDft,
   });
   if (r.ok) {
     btn.disabled = true;

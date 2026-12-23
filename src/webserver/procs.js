@@ -554,6 +554,9 @@ function startMace(opts = {}) {
     }
     if (opts.resultsDir) args.push('--results-dir', resolveDir(opts.resultsDir));
     if (opts.outputDir) args.push('--output-dir', resolveDir(opts.outputDir));
+    // Final CP2K on the relaxed structures: the panel checkbox decides explicitly.
+    if (opts.finalDft === true) args.push('--final-dft');
+    else if (opts.finalDft === false) args.push('--no-final-dft');
     // Model: if given, training is skipped (run_mace understands that);
     // otherwise training starts from foundation_model in mace_pipeline/config.json
     // (by default the pretrained MACE-MP-0 from the image).
@@ -563,6 +566,48 @@ function startMace(opts = {}) {
     rec.args = args.slice(1);
     start(rec, 'python3', args, {});
     return publicRecord(rec);
+}
+
+/** Output directory the MACE pipeline will use for this start request. */
+function maceOutputDir(opts = {}) {
+    if (opts.outputDir) {
+        const dir = resolveDir(opts.outputDir);
+        if (dir) return dir;
+    }
+    try {
+        const cfg = JSON.parse(fs.readFileSync(
+            path.join(ROOT, 'mace_pipeline', 'config.json'), 'utf8'));
+        return path.resolve(path.join(ROOT, 'mace_pipeline'),
+            String(cfg.output_dir || '../mace_output'));
+    } catch (e) {
+        return path.join(ROOT, 'mace_output');
+    }
+}
+
+/** Is there an unfinished MACE checkpoint that a Start click will resume? */
+function macePlan(opts = {}) {
+    let element = String(opts.element || '').trim();
+    if (!element) {
+        try {
+            element = String(JSON.parse(fs.readFileSync(
+                path.join(ROOT, 'mace_pipeline', 'config.json'), 'utf8'
+            )).element || 'Cu');
+        } catch (e) { element = 'Cu'; }
+    }
+    const safe = element.replace(/[^A-Za-z0-9_.-]/g, '_') || 'system';
+    const file = path.join(maceOutputDir(opts), `mace_state_${safe}.json`);
+    try {
+        const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return {
+            ok: true,
+            resumable: !st.complete,
+            stage: st.stage || null,
+            updated_at: st.updated_at || null,
+            results: Object.keys(st.results || {}).length,
+        };
+    } catch (e) {
+        return { ok: true, resumable: false, stage: null, results: 0 };
+    }
 }
 
 function find(id) {
@@ -834,6 +879,7 @@ module.exports = {
     startMaster,
     masterRunning,
     maceRunning,
+    macePlan,
     masterBusyText,
     readWorkerStatus,
     startWorker,
