@@ -420,7 +420,7 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
 | `charge` | total system charge, part of the block header |
 | `multiplicity` | legacy field, ignored for template blocks: consensus derives multiplicity `2S+1` from composition, chemistry, charge and `n` (`protocol/spin.py`) |
 | `port` | master HTTP port when `--port` is not given; the panel uses it as the default port |
-| `peers` | other master URLs, e.g. `["http://127.0.0.1:8001"]`; also `--peer` and `MASTER_PEERS` |
+| `peers` | other master URLs, e.g. `["http://127.0.0.1:8001"]`; default: `http://94.249.197.247:8000`, `http://5.175.217.57:8000` (bootstrap peers of the live network); also `--peer` and `MASTER_PEERS` |
 | `verbose_cp2k` | print key CP2K lines of the **master** in real time (the worker has its own `verbose_cp2k`) |
 | `cp2k_timeout_sec` | timeout of one master verification run, seconds (not consensus) |
 | `task_timeout_sec` | hard limit on holding a task/template by a worker, seconds; must exceed `cp2k_timeout_sec`; normally a task returns after 3 minutes without a heartbeat |

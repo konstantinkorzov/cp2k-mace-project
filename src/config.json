@@ -62,8 +62,11 @@
     "help": "Port the master listens on for the HTTP API. Used when --port is not given; the panel takes it as the default port."
   },
   "peers": {
-    "value": [],
-    "help": "URLs of other masters for chain sync, e.g. ['http://127.0.0.1:8001']. Also --peer and MASTER_PEERS."
+    "value": [
+      "http://94.249.197.247:8000",
+      "http://5.175.217.57:8000"
+    ],
+    "help": "URLs of other masters for chain sync, e.g. ['http://127.0.0.1:8001']. By default the public bootstrap masters http://94.249.197.247:8000 and http://5.175.217.57:8000 are listed, so a fresh node joins the live network on its first start. Also --peer and MASTER_PEERS; results/peers.json is merged on top."
   },
   "verbose_cp2k": {
     "value": true,

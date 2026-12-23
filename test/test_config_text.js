@@ -30,6 +30,11 @@ check('round-trip of src/config.json is byte-identical', out === raw,
     'first diff at ' + [...raw].findIndex((c, i) => c !== out[i])
     + ' (len ' + raw.length + ' vs ' + out.length + ')');
 check('round-trip keeps the trailing newline', out.endsWith('\n'));
+const defaultPeers = JSON.parse(raw).peers && JSON.parse(raw).peers.value;
+check('default config lists the public bootstrap peers',
+    Array.isArray(defaultPeers)
+    && defaultPeers.includes('http://94.249.197.247:8000')
+    && defaultPeers.includes('http://5.175.217.57:8000'), defaultPeers);
 const sample = {
     cp2k_profile: {
         value: {
