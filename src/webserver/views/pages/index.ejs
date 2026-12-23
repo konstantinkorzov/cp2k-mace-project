@@ -1623,6 +1623,18 @@ function refreshMasterTrustAll() {
     refreshMasterTrust(box.dataset.masterTrustList));
 }
 
+// A trust card that showed "master did not answer" (the panel opened while the
+// master was restarting) must not wait for a manual reload: retry it on its
+// own as soon as the master is back.
+setInterval(() => {
+  if (activeTab !== 'master') return;
+  $$('[data-master-trust-list]').forEach((box) => {
+    const port = box.dataset.masterTrustList;
+    const st = masterTrust[port];
+    if ((!st || st.error) && !(st && st.loading)) refreshMasterTrust(port);
+  });
+}, 5000);
+
 /* ==================== node keys: one Refresh keys button (master tab) ==================== */
 
 let workerTrust = [];
