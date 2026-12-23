@@ -935,4 +935,36 @@ Fe4 `tf0390c1d452a` n=4) showed that the v32 smearing ladder does not work on
 
 5. **Remaining canary cases on CP2K 2026.2** (6 OMP, v32, deadline 5400 s,
    code `58319b4`; smearing rungs skipped):
-CANARY_EN
+- **Fe3 n=3 dim=3 mult=13** (`t0b685514de32`, cell 13.5 A): **PASS** in
+  4127 s. `baseline` cancelled by the projection (5 steps), `ot_diis_full`
+  diverged at step 68, `ot_cg` cancelled by the projection, `ot_cg_full`
+  (CG + FULL_ALL, 2PNT) converged; the local 3-step check at 1e-5 failed
+  (2.1e-5), the `eps=1e-6` retry from the same WFN converged in 25 steps and
+  the check passed. E = -370.30000996 Ha (-10076.376507 eV), MagMom 12.0 uB.
+- **Al2O3 n=5 dim=3 mult=1** (`tc3a54e45af5b`): **PASS** in 2912 s.
+  `baseline` converged in 110 steps (9.31e-6) but the 3-step check at 1e-5
+  returned 1.77e-5; the `eps=1e-6` retry was cancelled by the projection;
+  `ot_diis_full` converged in 1 step and the check passed.
+  E = -51.95961234 Ha (-1413.893068 eV).
+- **Al2O3 n=10 dim=2 mult=1** (nonce 8, `td18a1e5e208e`, cell 16.5 A):
+  **PASS** in 4966 s. `baseline` plateaued at ~1.53e-4 and diverged at step
+  103; `ot_diis_full` diverged at step 15; `ot_cg` was cancelled by the
+  projection (5639 > 5400 s, 4444 s spent); `ot_cg_full` converged in 8 steps
+  and the 3-step check passed. E = -104.21287373 Ha (-2835.776733 eV).
+- **Fe2O3 n=10 dim=2 mult=21** (nonce 8, `td17c1849d552`): **FAIL** at the
+  5400 s deadline. `baseline` reached 175 steps / 4663 s, residual 3.03e-5,
+  E = -589.8459 Ha; the projection 5405 s > 5400 s cancelled the rung (missed
+  by 5 s); `ot_diis_full` was cancelled by the projection (5805 s, 5033 s
+  spent, residual 1.03e-4); `ot_cg` got 7 steps (residual 5.77e-4,
+  E = -589.8494 Ha) before the deadline. So on 2026.2 without smearing,
+  2D Fe2O3 n=10 does not fit 5400 s on 6 OMP (needs the smearing path or
+  more cores / smaller n).
+- 2D artefacts: `C:/papa/AI/scf_canary_2026_2d/` (state.json,
+  scf_stats.jsonl, .out/.json). The 3D cases were completed before two
+  host/Docker restarts on 2026-12-23 (13:26 and 14:55 UTC); their raw logs
+  were not preserved, the numbers above are from the run logs.
+- The host was shared with the live local node `cp2k-mace-cpu` (lazy
+  verification `peer_*.inp`), so steps sometimes slowed from 25 to 70-110 s;
+  this did not change the SCF trajectory but reduced the number of steps in
+  5400 s.
+

@@ -1059,6 +1059,12 @@ Live nodes run CP2K 2026.2 (test container 312 is 2024.3). Found and fixed in
   1.54e-4, cancelled at 4022 s, smear_prepare diverged (ADDED_MOS 16); Cu7
   n=7 cancelled at 4622 s (deadline).
 - [~] Remaining canary cases on 2026.2 (Fe3 n=3 dim=3, Al2O3 n=5 dim=3,
-  2D Al2O3 n=10, 2D Fe2O3 n=10): CANARY_TODO
+  2D Al2O3 n=10, 2D Fe2O3 n=10): PASS Fe3 n=3 dim=3 (4127 s, ot_cg_full, 25 steps at eps=1e-6, E=-370.30000996 Ha),
+PASS Al2O3 n=5 dim=3 (2912 s, ot_diis_full 1 step after baseline, E=-51.95961234 Ha),
+PASS Al2O3 n=10 dim=2 (4966 s, ot_cg_full 8 steps, E=-104.21287373 Ha),
+FAIL Fe2O3 n=10 dim=2 mult=21 (deadline 5400 s: baseline 175 steps residual
+3.03e-5 / projection 5405 s, ot_diis_full projection 5805 s, ot_cg 7 steps;
+E~-589.8494 Ha). Details: MEASUREMENTS section 24; artefacts
+`C:/papa/AI/scf_canary_2026_2d/`.
 - Fe2O3 n=5 dim=3 mult=11: repeat with policy `071246f` PASSED at 5341 s
   (earlier canary row in section 23 was with the old max_scf=200 policy).
