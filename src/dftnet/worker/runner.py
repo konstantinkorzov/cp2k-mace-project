@@ -575,9 +575,10 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             if callable(set_eps):
                 set_eps(attempt_eps)
             if restart_for_attempt:
-                grace = getattr(logger, "restart_grace", None)
-                if callable(grace):
-                    grace()
+                restart_projection = getattr(logger, "restart_projection",
+                                             None)
+                if callable(restart_projection):
+                    restart_projection()
             attempt_res, spent, problem = _run_once(
                 run_cfg, restart_wfn=restart_for_attempt,
                 force=bool(force or attempt > 0))

@@ -269,7 +269,7 @@ def adaptive_tests(tmp):
 def deadline_policy_tests():
     print("--- max_scf removed, restart grace, eps sync ---")
     from dftnet.worker.template_compute import (
-        _StallWatch, compute_with_runner, RESTART_PROJECTION_GRACE)
+        _StallWatch, compute_with_runner, ESTIMATE_AFTER_STEPS)
 
     class Q:
         def __init__(self):
@@ -310,25 +310,26 @@ def deadline_policy_tests():
     check("worker.json no longer has the obsolete max_scf setting",
           "max_scf" not in wj.get("cp2k", {}), wj.get("cp2k"))
 
-    # After a WFN restart the residual jumps: 5-step projection must not cancel.
+    # After a WFN restart the stats are reset and the projection is logged
+    # and applied already at the first 5-step window (no grace window): the
+    # panel shows its live progress line even on short resumed runs.
+    check("projection starts at the first ESTIMATE_AFTER_STEPS window",
+          ESTIMATE_AFTER_STEPS == 5, ESTIMATE_AFTER_STEPS)
     ev = threading.Event()
     q = Q()
     w = _StallWatch(q, ev, eps_scf=1e-5, deadline_sec=100.0,
                     estimate_steps=5)
     w._run_started = time.monotonic() - 90.0
-    w.restart_grace()
-    check("restart_grace skips at least ESTIMATE_AFTER_STEPS windows",
-          RESTART_PROJECTION_GRACE >= 10, RESTART_PROJECTION_GRACE)
+    w.restart_projection()
     conv = 0.1
     for i in range(1, 6):
         w.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
         conv *= 0.8
-    check("no projection cancel in the first 5 steps after a WFN restart",
-          not ev.is_set() and not q.warns, q.warns)
-    for i in range(6, 26):
-        w.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
-        conv *= 0.8
-    check("projection applies again after the restart grace",
+    check("projection is logged at the 5th step after a WFN restart",
+          any("SCF projection after 5 steps:" in m and "elapsed" in m
+              and "eta" in m for m in q.infos),
+          q.infos[-3:])
+    check("the 5-step projection cancels a run that misses the deadline",
           ev.is_set() and getattr(ev, "reason", "") == "estimate",
           (getattr(ev, "reason", ""), q.warns))
 

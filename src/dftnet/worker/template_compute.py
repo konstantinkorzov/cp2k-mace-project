@@ -38,11 +38,11 @@ SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
 # deadline only bounds the ceiling: the projection below cancels a run
 # that cannot finish early.
 DEADLINE_SEC = 5400       # a template run that outlives this is abandoned
-# After a WFN restart the residual jumps (a converged ~1e-5 run restarts at
-# ~1e-4): the 5-step projection would extrapolate that jump and cancel a rung
-# that only needs a few more steps. Skip projection for this many SCF steps
-# after a restart; the full deadline timer still bounds the run.
-RESTART_PROJECTION_GRACE = 15
+# After a WFN restart the residual jumps, so the projection stats are reset
+# and extrapolated from the post-restart steps only (restart_projection()).
+# No grace window: the projection is logged and applied from the first
+# ESTIMATE_AFTER_STEPS (5-step) window after the restart, so the panel shows
+# its live progress line even on short resumed runs (2026-12-24).
 # The projection is an extrapolation and can be wrong near convergence. When
 # it says at least 90% of the job is behind us, the last part is finished even
 # if it crosses the deadline; a run that is clearly hung is still stopped:
@@ -91,7 +91,6 @@ class _StallWatch:
         self._phase_deadline = self._deadline
         self._patient = False
         self._patient_until: float | None = None
-        self._grace_steps = 0
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -135,7 +134,6 @@ class _StallWatch:
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
-        self._grace_steps = 0
 
     def set_eps(self, eps_scf: float) -> None:
         """Use the eps_scf of the current attempt (retry 1e-6, not 1e-5)."""
@@ -145,18 +143,16 @@ class _StallWatch:
             value = self._eps
         self._eps = max(value, 1e-12)
 
-    def restart_grace(self, steps: int = RESTART_PROJECTION_GRACE) -> None:
-        """Fresh projection stats after a WFN restart + a no-projection grace.
+    def restart_projection(self) -> None:
+        """Fresh projection stats after a WFN restart.
 
         The first SCF steps after SCF_GUESS RESTART show a residual jump, so
-        the projection must not extrapolate them immediately. The deadline
-        itself is not extended (`_run_started` stays at the template start).
+        the extrapolation starts from the post-restart steps only. There is
+        no grace window: the projection is logged and applied from the first
+        ESTIMATE_AFTER_STEPS window. The deadline itself is not extended
+        (`_run_started` stays at the template start).
         """
         self.reset()
-        try:
-            self._grace_steps = max(0, int(steps))
-        except (TypeError, ValueError):
-            self._grace_steps = RESTART_PROJECTION_GRACE
 
     def info(self, message, *args, **kwargs):
         self._logger.info(message, *args, **kwargs)
@@ -192,8 +188,6 @@ class _StallWatch:
             self._last_line_at = now
             self._steps_seen += 1
             self._total_step_time += max(0.0, step_time)
-            if self._grace_steps > 0:
-                self._grace_steps -= 1
             if self._on_step is not None:
                 try:
                     self._on_step()
@@ -256,8 +250,6 @@ class _StallWatch:
         cannot produce a result. A non-falling average is left to the
         stall/plateau guard (OT SD can wobble before DIIS resumes).
         """
-        if self._grace_steps > 0:
-            return
         n = self._steps_seen
         if n < self._estimate_after or n % self._estimate_after != 0:
             return
