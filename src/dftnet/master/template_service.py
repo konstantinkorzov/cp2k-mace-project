@@ -62,10 +62,17 @@ class TemplateService:
     NEW_MAX_OFFERS_PER_ADDRESS = 2
     NEW_MAX_OFFERS_PER_IP = 4
     NEW_MAX_OFFERS_TOTAL = 16
+    # After a local (loopback) block is written the master wakes the chain
+    # verifier and holds the next local offer until one verification attempt
+    # has finished: the worker's CP2K has just exited, so the node has RAM for
+    # the chain check before the worker starts another multi-GB run. The hold
+    # is bounded: a stuck verifier must not starve the local worker for ever.
+    LOCAL_VERIFY_HOLD_SEC = 600
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
-                 multiplicity_fn=None) -> None:
+                 multiplicity_fn=None, wake_verify=None,
+                 verify_done=None) -> None:
         """Wire the service: one queue, one rule view, one verifier, one writer."""
         self.cfg = cfg
         self.queue = queue
@@ -74,6 +81,11 @@ class TemplateService:
         self.assemble = assemble
         self.charge = int(charge)
         self.multiplicity_fn = multiplicity_fn
+        # Chain verification hooks: wake the lazy verifier after a local block
+        # and count its finished attempts (the hold releases on the first one).
+        from . import lazy_verify
+        self._wake_verify = wake_verify or lazy_verify.wake_if_pending
+        self._verify_done = verify_done or lazy_verify.done_count
         # Reservations: a template costs nothing, so the offer must hold its
         # slot until the result arrives or the offer expires.
         self._issued: dict[str, dict] = {}
@@ -88,6 +100,9 @@ class TemplateService:
         # Templates whose cheap checks passed and whose O(n^2) geometry draw is
         # being computed OUTSIDE the service lock (audit 2026-12-18, B-4).
         self._preparing: set[str] = set()
+        # Local-worker verification hold (see LOCAL_VERIFY_HOLD_SEC).
+        self._verify_hold_until = 0.0
+        self._verify_hold_mark = 0
 
     def geometry_version(self) -> int:
         """Template generator this master issues: 8 (default) or 7."""
@@ -417,6 +432,10 @@ class TemplateService:
             return {"result": {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
                                "reason": "worker_address is not a payable address"}}
         self._prune()
+        if local and self._local_verify_hold():
+            return {"result": {"status": "busy",
+                               "reason": "the master is verifying the chain "
+                                         "before the next local task"}}
         snapshot = self.rules() or {}
         if snapshot.get("syncing") and not local:
             return {"result": {"status": "busy",
@@ -488,6 +507,47 @@ class TemplateService:
             "geom_version": self.geometry_version(),
             "local": bool(local),
         }}
+
+    def _local_verify_hold(self) -> bool:
+        """Should a local offer wait for the chain verification? (under lock)
+
+        Active after a local block was written until the verifier has finished
+        at least one attempt since then, or until LOCAL_VERIFY_HOLD_SEC.
+        """
+        if self._verify_hold_until <= 0.0:
+            return False
+        try:
+            done = int((self._verify_done or (lambda: 0))())
+        except Exception:  # noqa: BLE001 - a broken probe must not hold work
+            done = self._verify_hold_mark
+        if done > self._verify_hold_mark:
+            self._verify_hold_until = 0.0
+            return False
+        if time.time() >= self._verify_hold_until:
+            self._verify_hold_until = 0.0
+            return False
+        return True
+
+    def _start_local_verify_hold(self, template_hash: str) -> None:
+        """Wake the chain verifier and hold the next local offer for it."""
+        try:
+            pending = bool(self._wake_verify())
+        except Exception as e:  # noqa: BLE001 - a probe failure never holds work
+            log.event(f"[Templates] ! chain verifier wake failed: "
+                      f"{type(e).__name__}: {e}",
+                      event="template.verify_wake_failed", level="warn")
+            pending = False
+        if not pending:
+            return
+        try:
+            self._verify_hold_mark = int(self._verify_done())
+        except Exception:  # noqa: BLE001
+            self._verify_hold_mark = 0
+        self._verify_hold_until = time.time() + self.LOCAL_VERIFY_HOLD_SEC
+        log.event(f"[Templates] local block {template_hash[:12]}...: "
+                  f"verifying the chain first, the local worker waits",
+                  event="template.local_verify_hold", level="info",
+                  template_hash=template_hash)
 
     def _issue_commit(self, ctx: dict, picked: tuple) -> dict:
         """Finalize an offer under the lock after the outside draw."""
@@ -904,6 +964,11 @@ class TemplateService:
                           f"{type(e).__name__}: {e}",
                           event="template.assembly_failed", level="error")
                 out["assembly_error"] = str(e)
+            if plan.get("local") and any(
+                    isinstance(a, dict) and a.get("template_hash") == key
+                    and a.get("status") == "written"
+                    for a in (out.get("assembly") or ())):
+                self._start_local_verify_hold(key)
             return out
 
     def pump(self) -> list:

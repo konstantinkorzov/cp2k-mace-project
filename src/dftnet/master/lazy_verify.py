@@ -93,6 +93,10 @@ class LazyVerifier:
         self._logged_limit = 0
         self._blocks: list[dict] | None = None
         self._blocks_at = 0.0
+        # Completed verification attempts (any outcome): the template service
+        # uses this to hold its own local worker until the chain verifier has
+        # actually finished one attempt after a local block.
+        self._done = 0
 
     def limit(self) -> int:
         """How many CP2K runs this node allows at once (at least one)."""
@@ -177,6 +181,34 @@ class LazyVerifier:
         finally:
             with self._state_lock:
                 self._inflight.discard(seq)
+                self._done += 1
+
+    def done_count(self) -> int:
+        """How many verification attempts this pool has finished."""
+        return self._done
+
+    def wake_if_pending(self) -> bool:
+        """Wake the pool when the chain has unverified blocks.
+
+        Returns True when there is something to verify. Called after a local
+        worker's block was written: its CP2K has just exited, so the node has
+        RAM for the chain verification before the worker is given a new task.
+        """
+        status = self.status
+        if status is None:
+            return False
+        try:
+            blocks = self._blocks_now()
+        except Exception:  # noqa: BLE001 - a chain read failure means no claim
+            return False
+        pending = any(
+            int(b["seq"]) > 1
+            and not status.is_verified(int(b["seq"]), b.get("block_id"))
+            for b in blocks)
+        if not pending:
+            return False
+        self.wake()
+        return True
 
     def _clear_counters_locked(self) -> None:
         """Forget every failure/retry counter (called with `_state_lock`).
@@ -697,3 +729,15 @@ def app_verifier(cfg: dict, chain, wiring, *, peers=None,
         _APP = LazyVerifier(cfg, chain, wiring, peers=peers,
                             parallel=parallel)
     return _APP
+
+
+def wake_if_pending() -> bool:
+    """Wake the master's lazy verifier if it has unverified blocks."""
+    app = _APP
+    return app.wake_if_pending() if app is not None else False
+
+
+def done_count() -> int:
+    """Completed verification attempts of the master's lazy verifier."""
+    app = _APP
+    return app.done_count() if app is not None else 0

@@ -68,7 +68,7 @@ def body_for(template: dict, sha: str = None) -> dict:
             "energy_ev": -1.0}
 
 
-def service(*, verify, assemble, rules=None, queue=None, cfg=None):
+def service(*, verify, assemble, rules=None, queue=None, cfg=None, **kw):
     holder = {"rules": rules or {"counts": {}, "floor_n": 2,
                                  "formula_size": 1,
                                  "allowed_bases": {BASE}, "known": [],
@@ -91,7 +91,7 @@ def service(*, verify, assemble, rules=None, queue=None, cfg=None):
                           queue=queue or mt.ResultQueue(),
                           rules=rules_fn, verifier=verify_fn,
                           assemble=assemble_fn, charge=0,
-                          multiplicity_fn=lambda n: 1)
+                          multiplicity_fn=lambda n: 1, **kw)
     return svc, holder
 
 
@@ -472,6 +472,7 @@ def main():
         pending_tests()
         admission_tests()
         local_trust_tests()
+        local_verify_hold_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
@@ -856,6 +857,91 @@ def local_trust_tests():
         check("a local result without forces falls back to CP2K",
               out.get("status") == "queued"
               and len(h["verified"]) == 1, out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def local_verify_hold_tests():
+    """After a local block the next local offer waits for a chain check."""
+    print("--- a local block holds the next local offer for verification ---")
+    tmp = tempfile.mkdtemp(prefix="v301_hold_")
+    try:
+        cfg = {"element": "Cu", "composition": {"Cu": 1},
+               "output_dir": tmp,
+               "e_isolated_atom_by_element": {"Cu": -1306.0}}
+        wfn = b"wfn-local-state" * 16
+        sha = hashlib.sha256(wfn).hexdigest()
+        incoming = os.path.join(tmp, "incoming")
+        os.makedirs(incoming, exist_ok=True)
+        with open(os.path.join(incoming, sha + ".wfn"), "wb") as f:
+            f.write(wfn)
+
+        def body(nonce):
+            one = body_for(make(n_atoms=2, nonce=nonce))
+            one.update({
+                "state_sha256": sha, "energy_ev": -2600.0,
+                "energy_hartree": -2600.0 / 27.211386245988,
+                "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                "gap": 1.25, "mag": 2.0,
+                "props": {"homo_lumo_gap_ev": 1.25,
+                          "dipole_total_debye": 0.5},
+                "e_isolated_atom": {"Cu": -1306.0}})
+            return one
+
+        state = {"pending": True, "woke": 0, "done": 7}
+
+        def wake():
+            state["woke"] += 1
+            return state["pending"]
+
+        def done():
+            return state["done"]
+
+        svc, h = service(cfg=cfg, verify=lambda one: {"valid": True},
+                         assemble=lambda item: "block-local",
+                         wake_verify=wake, verify_done=done)
+        out = svc.accept(body(301), "local-w", local=True)
+        check("the local block wakes the chain verifier",
+              out.get("status") == "queued" and state["woke"] == 1,
+              (out, state))
+        refused = svc.issue(WORKER, worker_id="local-2", local=True)
+        check("the next local offer waits for the chain verification",
+              refused.get("status") == "busy" and "verifying" in str(
+                  refused.get("reason") or ""), refused)
+        remote = svc.issue(WORKER, worker_id="remote-1")
+        check("a remote worker is not held by the local verification",
+              remote.get("status") == "ok", remote)
+        state["done"] += 1
+        again = svc.issue(WORKER, worker_id="local-3", local=True)
+        check("the local offer returns after one verification attempt",
+              again.get("status") == "ok", again)
+
+        # No unverified blocks: no hold at all.
+        st2 = {"pending": False, "woke": 0, "done": 1}
+        svc2, _ = service(
+            cfg=cfg, verify=lambda one: {"valid": True},
+            assemble=lambda item: "block-local",
+            wake_verify=lambda: (st2.__setitem__("woke", st2["woke"] + 1)
+                                 or st2["pending"]),
+            verify_done=lambda: st2["done"])
+        svc2.accept(body(302), "local-w", local=True)
+        free = svc2.issue(WORKER, worker_id="local-4", local=True)
+        check("a verified chain does not hold the local worker",
+              free.get("status") == "ok" and st2["woke"] == 1,
+              (free, st2))
+
+        # The hold is bounded even when the verifier never finishes.
+        state["pending"] = True
+        svc.accept(body(303), "local-w", local=True)
+        check("the hold blocks again after another local block",
+              svc.issue(WORKER, worker_id="local-5", local=True)
+              .get("status") == "busy")
+        svc._verify_hold_until = time.time() - 1.0
+        expired = svc.issue(WORKER, worker_id="local-6", local=True)
+        check("the verification hold is bounded by LOCAL_VERIFY_HOLD_SEC",
+              expired.get("status") == "ok"
+              and TemplateService.LOCAL_VERIFY_HOLD_SEC >= 60,
+              (expired, TemplateService.LOCAL_VERIFY_HOLD_SEC))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
