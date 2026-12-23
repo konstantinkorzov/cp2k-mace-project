@@ -297,6 +297,16 @@ def result_shape_problems(result: dict) -> list[str]:
     if energy is not None and not _is_finite_number(energy):
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE, "result: energy_ev is not a finite number"))
+    for key in ("energy_hartree", "gap", "mag"):
+        value = result.get(key)
+        if value is not None and not _is_finite_number(value):
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE,
+                f"result: {key} is not a finite number"))
+    props = result.get("props")
+    if props is not None and not isinstance(props, dict):
+        problems.append(rc.problem(
+            rc.TEMPLATE_SHAPE, "result: props is not an object"))
     forces = result.get("forces_ev_ang")
     if forces is not None:
         if not isinstance(forces, list):
@@ -584,7 +594,12 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
     """
     results: list[dict] = []
     written: list[dict] = []
-    for item in queue.drain():
+    drained = queue.drain()
+    # The master's own worker goes first: a local result is trusted and does
+    # not wait behind remote results in the same queue.
+    drained.sort(key=lambda it: 0 if (isinstance(it, dict)
+                                       and it.get("local")) else 1)
+    for item in drained:
         template = (item or {}).get("template") or {}
         template_hash = str(template.get("template_hash") or "")
         # A queued item must carry the verdict of the CP2K run on ITS state:
@@ -759,7 +774,8 @@ class ResultQueue:
                 "verdict": verdict,
                 "fingerprint": fp,
                 "attempts": int(item.get("attempts") or 0),
-                "failed_at": item.get("failed_at")}
+                "failed_at": item.get("failed_at"),
+                "local": bool(item.get("local"))}
             self._fingerprints.append(fp)
 
     def fingerprints(self, except_hash: str | None = None) -> list[dict]:
@@ -778,11 +794,13 @@ class ResultQueue:
 
     def add(self, template: dict, result: dict, fp: dict,
             verdict: dict | None = None, *, attempts: int = 0,
-            failed_at: float | None = None) -> bool:
+            failed_at: float | None = None, local: bool = False) -> bool:
         """Queue one accepted result with its CP2K verdict; False on a duplicate.
 
         `attempts`/`failed_at` carry the block-writer failure count across a
         retry, so one stuck item is dropped after a bounded number of tries.
+        `local` marks the result of this node's own worker: such items are
+        assembled first (the master prioritizes the worker of its computer).
         """
         key = str(template.get("template_hash") or "")
         if not key or key in self._items:
@@ -792,7 +810,8 @@ class ResultQueue:
         self._items[key] = {"template": template, "result": result,
                             "verdict": verdict, "fingerprint": fp,
                             "attempts": int(attempts or 0),
-                            "failed_at": failed_at}
+                            "failed_at": failed_at,
+                            "local": bool(local)}
         self._fingerprints.append(fp)
         self._save()
         return True

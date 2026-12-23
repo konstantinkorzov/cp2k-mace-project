@@ -765,6 +765,10 @@ def main():
 
     worker_runner.cp2k_runner.run_dft_for_single_structure = fake_smear_run
     worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify2
+    # The smearing ladder is a CP2K <= 2026.1 behaviour (2026.2 aborts an OT
+    # restart with the extra smeared MOs); pin the version for this section.
+    orig_version2 = worker_runner.cp2k_runner.cp2k_version
+    worker_runner.cp2k_runner.cp2k_version = lambda cfg: "2024.3"
     try:
         task2 = {"struct_id": "tsmear", "n_atoms": 2, "dim": 3,
                  "geometry": [[0, 0, 0], [2.5, 0, 0]],
@@ -820,6 +824,7 @@ def main():
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+        worker_runner.cp2k_runner.cp2k_version = orig_version2
 
     print("--- a validated SMEAR template profile: OT guess then exact profile ---")
     smear_calls = []

@@ -105,7 +105,7 @@ def main():
         from dftnet.master.template_service import TemplateService
         svc = object.__new__(TemplateService)
         svc.cfg = {"output_dir": os.path.join(tmp, "svc")}
-        svc._accept_impl = lambda body, worker_id: {
+        svc._accept_impl = lambda body, worker_id, **kw: {
             "status": "rejected", "code": rc.TEMPLATE_SHAPE}
         out_bad = svc.accept(
             {"template": {"template_hash": "a" * 200000,

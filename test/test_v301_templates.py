@@ -329,6 +329,11 @@ def assemble_tests():
           and calls == [t1["template_hash"], t2["template_hash"]], out)
     check("the queue is empty after the batch", len(q) == 0)
 
+    local2 = dict(item2, local=True)
+    out, calls, _ = run([item1, local2])
+    check("a local result is assembled before an older remote one",
+          calls == [t2["template_hash"], t1["template_hash"]], calls)
+
     out, calls, _ = run([item1, item2], known=[f1])
     check("a structure that reached the chain meanwhile is dropped",
           out[0]["status"] == "dropped"

@@ -10,6 +10,7 @@ of a master that already has the state.
 Run: python3 test/test_v301_client.py
 """
 
+import json
 import os
 import shutil
 import sys
@@ -77,7 +78,11 @@ class Harness:
     def compute(self, template, species, points):
         self.computed.append((template, species, points))
         return {"state_path": self.state_path, "energy_ev": -2.0,
-                "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
+                "energy_hartree": -0.0735,
+                "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species),
+                "gap": 1.5, "mag": 1.0,
+                "props": {"homo_lumo_gap_ev": 1.5},
+                "scf": {"converged": True, "steps": 10}}
 
     def upload_state(self, path):
         self.uploaded.append(path)
@@ -130,6 +135,12 @@ def run(tmp):
           h.fetched == 1)
     check("the record keeps the local state path",
           h.submitted[0].get("state_path") == state, h.submitted[0])
+    check("the record keeps the full DFT data for a local master",
+          h.submitted[0].get("gap") == 1.5
+          and h.submitted[0].get("energy_hartree") == -0.0735
+          and h.submitted[0].get("props") == {"homo_lumo_gap_ev": 1.5}
+          and (h.submitted[0].get("scf") or {}).get("steps") == 10,
+          h.submitted[0])
 
     bad = dict(template, worker_address="nope")
     h = Harness(bad, state_path=state)
@@ -462,6 +473,33 @@ def run(tmp):
                   state_path=state).client(box).run_once()
     check("a legacy record is still delivered with its hash",
           out.get("status") == "queued" and len(box) == 0)
+
+    print("--- an old result is enriched from its cached CP2K JSON ---")
+    legacy_dir = os.path.join(tmp, "legacy_cache")
+    os.makedirs(legacy_dir, exist_ok=True)
+    legacy_wfn = os.path.join(legacy_dir, "p-RESTART.wfn")
+    with open(legacy_wfn, "wb") as f:
+        f.write(b"old-state" * 8)
+    with open(os.path.join(legacy_dir, "p.json"), "w",
+              encoding="utf-8") as f:
+        json.dump({"energy_ev": -5.0, "energy_hartree": -0.1838,
+                   "forces_ev_ang": [[0.0, 0.0, 0.1]] * 4,
+                   "gap": 1.1, "mag": 0.0, "scf_steps": 12,
+                   "force_max_ev_ang": 0.1,
+                   "homo_lumo_gap_ev": 1.1}, f)
+    box = Outbox(os.path.join(tmp, "legacy_cache.json"))
+    box.add({"template": template, "geometry": [[0, 0, 0]],
+             "species": ["Cu", "Cu", "Cu", "Cu"],
+             "state_path": legacy_wfn, "energy_ev": -5.0})
+    h = Harness(template, state_path=legacy_wfn)
+    out = h.client(box).run_once()
+    got = h.submitted[0] if h.submitted else {}
+    check("the old outbox record gets its forces and props from the cache",
+          out.get("status") == "queued"
+          and got.get("forces_ev_ang") == [[0.0, 0.0, 0.1]] * 4
+          and got.get("props") == {"force_max_ev_ang": 0.1,
+                                   "homo_lumo_gap_ev": 1.1}
+          and got.get("gap") == 1.1, got)
 
     print("--- an undrawable template from a foreign master is a verdict ---")
     bad = tpl.make_template(system="Fe2O3", composition={"Fe": 2, "O": 3},

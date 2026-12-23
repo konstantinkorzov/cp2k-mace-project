@@ -7,6 +7,7 @@ Run: python3 test/test_v301_service.py
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -67,7 +68,7 @@ def body_for(template: dict, sha: str = None) -> dict:
             "energy_ev": -1.0}
 
 
-def service(*, verify, assemble, rules=None, queue=None):
+def service(*, verify, assemble, rules=None, queue=None, cfg=None):
     holder = {"rules": rules or {"counts": {}, "floor_n": 2,
                                  "formula_size": 1,
                                  "allowed_bases": {BASE}, "known": [],
@@ -86,7 +87,8 @@ def service(*, verify, assemble, rules=None, queue=None):
         holder["assembled"].append(item)
         return assemble(item)
 
-    svc = TemplateService(cfg={"element": "Cu"}, queue=queue or mt.ResultQueue(),
+    svc = TemplateService(cfg=cfg or {"element": "Cu"},
+                          queue=queue or mt.ResultQueue(),
                           rules=rules_fn, verifier=verify_fn,
                           assemble=assemble_fn, charge=0,
                           multiplicity_fn=lambda n: 1)
@@ -469,6 +471,7 @@ def main():
         lock_tests()
         pending_tests()
         admission_tests()
+        local_trust_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
@@ -780,6 +783,81 @@ def template_history_wire_tests():
     path = svc.assemble(item)
     check("a refused template result does not record history",
           path is None and seen == ["worker_1"], (path, seen))
+
+
+def local_trust_tests():
+    """The own (loopback) worker of this computer is trusted."""
+    print("--- a local worker is trusted without a second CP2K run ---")
+    tmp = tempfile.mkdtemp(prefix="v301_local_")
+    try:
+        cfg = {"element": "Cu", "composition": {"Cu": 1},
+               "output_dir": tmp,
+               "e_isolated_atom_by_element": {"Cu": -1306.0}}
+        wfn = b"wfn-local-state" * 16
+        sha = hashlib.sha256(wfn).hexdigest()
+        incoming = os.path.join(tmp, "incoming")
+        os.makedirs(incoming, exist_ok=True)
+        with open(os.path.join(incoming, sha + ".wfn"), "wb") as f:
+            f.write(wfn)
+
+        def body(nonce):
+            one = body_for(make(n_atoms=2, nonce=nonce))
+            one.update({
+                "state_sha256": sha,
+                "energy_ev": -2600.0,
+                "energy_hartree": -2600.0 / 27.211386245988,
+                "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                "gap": 1.25, "mag": 2.0,
+                "props": {"homo_lumo_gap_ev": 1.25,
+                          "dipole_total_debye": 0.5},
+                "e_isolated_atom": {"Cu": -1306.0}})
+            return one
+
+        calls = []
+
+        def verify(one):
+            calls.append(one)
+            return {"valid": False, "reason": "CP2K must not run"}
+
+        svc, h = service(cfg=cfg, verify=verify,
+                         assemble=lambda item: "block-local")
+        out = svc.accept(body(201), "local-w", local=True)
+        check("a local result is queued without a CP2K run",
+              out.get("status") == "queued" and not calls, out)
+        item = h["assembled"][0] if h["assembled"] else {}
+        verdict = item.get("verdict") or {}
+        check("the verdict is marked as trusted local",
+              verdict.get("trusted_local") is True
+              and verdict.get("valid") is True, verdict.get("reason"))
+        check("the worker's forces and gap reach the verdict",
+              verdict.get("forces_ev_ang") == [[0.0, 0.0, 0.0],
+                                               [0.0, 0.0, 0.0]]
+              and verdict.get("gap") == 1.25
+              and verdict.get("mag") == 2.0
+              and abs(float(verdict.get("energy_ev")) + 2600.0) < 1e-9,
+              verdict)
+        check("the verdict carries the verified state hash",
+              verdict.get("state_sha256") == sha)
+        check("the queue item is marked local", item.get("local") is True)
+
+        svc, h = service(cfg=cfg,
+                         verify=lambda one: {"valid": True},
+                         assemble=lambda item: "block-remote")
+        out = svc.accept(body_for(make(n_atoms=2, nonce=202)), "remote-w")
+        check("a non-local result still goes to the CP2K verifier",
+              out.get("status") == "queued" and len(h["verified"]) == 1)
+
+        svc, h = service(cfg=cfg,
+                         verify=lambda one: {"valid": True},
+                         assemble=lambda item: "block-old")
+        partial = body_for(make(n_atoms=2, nonce=203))
+        partial["state_sha256"] = sha
+        out = svc.accept(partial, "local-w", local=True)
+        check("a local result without forces falls back to CP2K",
+              out.get("status") == "queued"
+              and len(h["verified"]) == 1, out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def verifier_mode_tests():

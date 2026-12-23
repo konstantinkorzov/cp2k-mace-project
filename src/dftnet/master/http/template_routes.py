@@ -35,7 +35,7 @@ class TemplateContext:
 
     def __init__(self, *, service, enabled: bool, auth_worker, rate_limit,
                  rate_sec: float, http_error, tr, absorb_masters=None,
-                 is_trusted=None, client_ip=None) -> None:
+                 is_trusted=None, client_ip=None, is_loopback=None) -> None:
         """Bind the route to this master (service, auth and translations)."""
         self.service = service
         self.enabled = bool(enabled)
@@ -47,6 +47,7 @@ class TemplateContext:
         self.absorb_masters = absorb_masters
         self.is_trusted = is_trusted
         self.client_ip = client_ip
+        self.is_loopback = is_loopback
 
 
 _CTX: TemplateContext | None = None
@@ -82,6 +83,24 @@ def _disabled() -> HTTPException:
     """404 when the node does not run the v30.1 acceptance path."""
     return HTTPException(status_code=404,
                          detail="template results are not enabled on this master")
+
+
+def _is_local(request) -> bool:
+    """Is this request from this computer's own worker (loopback)?
+
+    Such a worker is trusted: its result is prioritized and accepted without
+    a second CP2K run. A reverse proxy on the same machine is not loopback
+    (`is_loopback` refuses forwarded headers), and a disabled hook means no.
+    """
+    if _CTX is None or _CTX.is_loopback is None or request is None:
+        return False
+    try:
+        return bool(_CTX.is_loopback(request))
+    except Exception as e:  # noqa: BLE001 - a broken probe is not a local request
+        log.event(f"[Master] ! loopback probe failed: "
+                  f"{type(e).__name__}: {e}",
+                  event="template.loopback_probe_failed", level="warn")
+        return False
 
 
 def _auth_or_401(worker_id: str | None, session: str | None) -> None:
@@ -135,7 +154,8 @@ async def submit_template_result(request: Request,
                       f"{type(e).__name__}: {e}",
                       event="worker.candidates_failed", level="warn")
     try:
-        out = await _in_thread(_CTX.service.accept, body, str(worker_id))
+        out = await _in_thread(_CTX.service.accept, body, str(worker_id),
+                               local=_is_local(request))
     except Exception as e:  # noqa: BLE001 - a verdict must not become HTTP 500
         log.event(f"[Master] ! result acceptance crashed: "
                   f"{type(e).__name__}: {e}",
@@ -188,6 +208,7 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _CTX.http_error(400, "the body is not an object")
     address = str(body.get("worker_address") or "")
     trusted = bool(_CTX.is_trusted and _CTX.is_trusted(str(worker_id or "")))
+    local = _is_local(request)
     ip = None
     if _CTX.client_ip is not None and request is not None:
         try:
@@ -198,10 +219,11 @@ async def get_template(request: Request, worker_id: str | None = None,
     try:
         if issue_for_request is not None:
             out = await _in_thread(issue_for_request, address,
-                                   str(worker_id or ""), trusted=trusted, ip=ip)
+                                   str(worker_id or ""), trusted=trusted, ip=ip,
+                                   local=local)
         else:
             out = await _in_thread(_CTX.service.issue, address, None,
-                                   str(worker_id or ""))
+                                   str(worker_id or ""), local=local)
     except Exception as e:  # noqa: BLE001 - an issue crash is not HTTP 500
         log.event(f"[Master] ! template issue crashed: "
                   f"{type(e).__name__}: {e}",
@@ -265,7 +287,8 @@ async def template_status(request: Request, worker_id: str | None = None,
     if check is None:
         raise _disabled()
     try:
-        out = await _in_thread(check, template_hash, base_id, n_atoms)
+        out = await _in_thread(check, template_hash, base_id, n_atoms,
+                               local=_is_local(request))
     except Exception as e:  # noqa: BLE001 - a probe must not become HTTP 500
         log.event(f"[Master] ! template status crashed: "
                   f"{type(e).__name__}: {e}",

@@ -98,6 +98,7 @@ from .observables import (  # noqa: F401  re-exported for workers and tests
     parse_eigenvalues,
     parse_energy_decomposition,
     parse_mulliken,
+    props_from_result,
     parse_spin_diagnostics,
 )
 from .wfn import (
@@ -234,6 +235,9 @@ def cached_result(result_json: str, save_wfn: bool = True):
         return None, "cache lacks the state path"
     if cached.get("props_version") != PROPS_VERSION:
         return None, "cache has an old properties version"
+    # Old caches kept the observables at the top level only: restore the map so
+    # the template result can carry them to a trusted local master.
+    cached["props"] = props_from_result(cached)
     return cached, ""
 
 
@@ -353,8 +357,8 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             if wfn_usable(bak_path):
                 try:
                     shutil.copyfile(bak_path, state_path)
-                except OSError:
-                    pass
+                except OSError as e:
+                    print(f"  WARN could not restore the backup state: {e}")
                 usable = state_path if wfn_usable(state_path) else bak_path
             else:
                 usable = None
@@ -431,7 +435,10 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     }
     # Physical observables from the same run: dipole, charges/spins,
     # energy decomposition, occupied spectrum, Koopmans IP/EA.
-    result.update(collect_physical_props(out_path, forces_ev_ang, cfg["hartree_to_ev"]))
+    props = collect_physical_props(out_path, forces_ev_ang,
+                                   cfg["hartree_to_ev"])
+    result.update(props)
+    result["props"] = props
     result["props_version"] = PROPS_VERSION
 
     # --- 3a) the state file CP2K writes itself (restart-state mode) ---

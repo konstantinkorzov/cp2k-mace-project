@@ -52,18 +52,19 @@ class FakeService:
                        "assembly": []}
         self.calls = []
 
-    def accept(self, body, worker_id):
+    def accept(self, body, worker_id, *, local=False):
         self.calls.append((body, worker_id))
+        self.local = local
         return self.answer
 
-    def issue(self, worker_address, roll=None, worker_id=None):
+    def issue(self, worker_address, roll=None, worker_id=None, *, local=False):
         self.calls.append(({"worker_address": worker_address,
                             "worker_id": worker_id}, None))
         return self.answer
 
 
 def wire(enabled: bool, service: FakeService, seen: dict, auth=None,
-         absorb=None):
+         absorb=None, is_loopback=None):
     template_routes.use(template_routes.TemplateContext(
         service=service, enabled=enabled,
         auth_worker=auth or (lambda w, s: seen.update({"worker": w,
@@ -72,7 +73,7 @@ def wire(enabled: bool, service: FakeService, seen: dict, auth=None,
         rate_sec=1.0,
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                       detail=detail),
-        tr=lambda s: s, absorb_masters=absorb))
+        tr=lambda s: s, absorb_masters=absorb, is_loopback=is_loopback))
 
 
 def call(raw: bytes, **kw):
@@ -106,6 +107,18 @@ def main():
           and seen.get("worker") == "w1" and seen.get("session") == "s1")
     check("the rate limiter is keyed by the worker",
           seen.get("rate") == ("template", "w1", 1.0))
+    check("a non-loopback result is not local", service.local is False)
+
+    print("--- a loopback request is passed to the service as local ---")
+    local_req = FakeRequest(body)
+    local_req.local = True
+    wire(True, service, seen, is_loopback=lambda req: bool(
+        getattr(req, "local", False)))
+    asyncio.run(template_routes.submit_template_result(
+        local_req, worker_id="w1", session="s1"))
+    check("a loopback result is accepted as local",
+          service.local is True, service.local)
+    wire(True, service, seen)
 
     absorbed = []
     wire(True, service, seen,
@@ -179,7 +192,7 @@ def main():
     print("--- the acceptance runs off the event loop ---")
     threads = []
 
-    def accept_thread(body_bytes, worker_id):
+    def accept_thread(body_bytes, worker_id, **kw):
         threads.append(threading.current_thread())
         return {"status": "queued"}
 
@@ -250,7 +263,7 @@ def main():
     service2 = FakeService()
     seen2: dict = {}
 
-    def crashing_issue(worker_address, roll=None, worker_id=None):
+    def crashing_issue(worker_address, roll=None, worker_id=None, **kw):
         raise RuntimeError("could not draw compact cluster n=5, dim=2")
 
     service2.issue = crashing_issue

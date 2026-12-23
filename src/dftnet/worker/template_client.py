@@ -25,6 +25,48 @@ from ..core import reasons as rc
 from ..protocol import geometry
 from ..protocol import template as job
 from .job_store import PendingJob
+from .observables import props_from_result
+
+
+def _enrich_result(record: dict) -> dict:
+    """Fill missing DFT fields from the worker's cached CP2K result.
+
+    A result kept in the outbox by an older worker carries only the energy and
+    the state path. The full CP2K result (forces, gap, observables) is next to
+    the state file as `<project>.json`; the local master needs it to trust the
+    result without a second CP2K run.
+    """
+    if not isinstance(record, dict):
+        return record
+    if (isinstance(record.get("forces_ev_ang"), list)
+            and isinstance(record.get("props"), dict) and record.get("props")):
+        return record
+    path = str(record.get("state_path") or "")
+    if not path.endswith("-RESTART.wfn"):
+        return record
+    cache = path[:-len("-RESTART.wfn")] + ".json"
+    try:
+        with open(cache, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return record
+    if not isinstance(data, dict) or data.get("error"):
+        return record
+    out = dict(record)
+    if not isinstance(out.get("forces_ev_ang"), list) \
+            and isinstance(data.get("forces_ev_ang"), list):
+        out["forces_ev_ang"] = data["forces_ev_ang"]
+    for key in ("energy_hartree", "gap", "mag", "scf_steps"):
+        if out.get(key) is None and data.get(key) is not None:
+            out[key] = data[key]
+    props = out.get("props")
+    if not isinstance(props, dict) or not props:
+        out["props"] = props_from_result(data)
+    if out.get("scf") is None:
+        out["scf"] = {"converged": True,
+                      "steps": out.get("scf_steps")}
+    return out
+
 
 SETTLED = ("queued", "duplicate")
 # Answers that keep the result: another cycle (and another master) may take it.
@@ -371,7 +413,13 @@ class TemplateClient:
         record = {"template": template, "geometry": points.tolist(),
                   "species": species, "state_path": str(state_path),
                   "energy_ev": made.get("energy_ev"),
+                  "energy_hartree": made.get("energy_hartree"),
                   "forces_ev_ang": made.get("forces_ev_ang"),
+                  "gap": made.get("gap"),
+                  "mag": made.get("mag"),
+                  "props": made.get("props") or {},
+                  "scf": made.get("scf"),
+                  "scf_steps": made.get("scf_steps"),
                   "e_isolated_atom": made.get("e_isolated_atom")}
         self.outbox.add(record)
         self._clear_pending()
@@ -464,6 +512,7 @@ class TemplateClient:
         """
         template_hash = str((record.get("template") or {}).get("template_hash")
                             or "")
+        record = _enrich_result(record)
         path = record.get("state_path")
         if path and not os.path.exists(str(path)):
             self.outbox.pop(template_hash)

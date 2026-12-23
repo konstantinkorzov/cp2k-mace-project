@@ -314,6 +314,30 @@ def force_stats(forces_ev_ang) -> dict:
             "force_rms_ev_ang": float(np.sqrt(np.mean(np.square(norms))))}
 
 
+# Every key collect_physical_props can return. A cached result written by an
+# older worker kept them at the top level only: props_from_result() rebuilds
+# the nested map without recomputing CP2K.
+PHYSICAL_PROP_KEYS = (
+    "energy_components_hartree", "energy_components_residual_hartree",
+    "charges_mulliken", "spins_mulliken", "mulliken_total_charge",
+    "mulliken_total_spin", "dipole_debye", "dipole_total_debye",
+    "orbital_energies_ev", "homo_ev", "ip_koopmans_ev", "lumo_ev",
+    "ea_koopmans_ev", "homo_lumo_gap_ev", "gap_alpha_ev", "gap_beta_ev",
+    "fermi_ev", "s2", "s2_ideal", "abs_spin_density",
+    "force_max_ev_ang", "force_rms_ev_ang",
+)
+
+
+def props_from_result(result: dict) -> dict:
+    """The observables map of a CP2K result (nested `props` or top-level)."""
+    if not isinstance(result, dict):
+        return {}
+    props = result.get("props")
+    if isinstance(props, dict):
+        return dict(props)
+    return {k: result[k] for k in PHYSICAL_PROP_KEYS if k in result}
+
+
 def collect_physical_props(outfile: str, forces_ev_ang=None,
                            hartree_to_ev: float = 27.211386245988) -> dict:
     """

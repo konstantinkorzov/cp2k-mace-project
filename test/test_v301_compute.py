@@ -98,6 +98,11 @@ def main():
     def run_task(task, cfg, logger, **kw):
         seen.update(task=task, cfg=cfg)
         return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5,
+                      "energy_hartree": -0.0918,
+                      "forces_ev_ang": [[0.1, 0.0, 0.0]] * 3,
+                      "gap": 1.5, "mag": 2.0,
+                      "props": {"homo_lumo_gap_ev": 1.5},
+                      "scf": {"converged": True, "steps": 31},
                       "e_isolated_atom": None, "scf_steps": 31}
 
     compute = compute_with_runner(run_task, {"element": "Cu"}, "log")
@@ -105,6 +110,12 @@ def main():
     check("a converged run gives the state and the energy",
           out.get("state_path") == "/tmp/t.wfn"
           and out.get("energy_ev") == -2.5, out)
+    check("the full DFT result travels with the record",
+          out.get("forces_ev_ang") == [[0.1, 0.0, 0.0]] * 3
+          and out.get("gap") == 1.5 and out.get("mag") == 2.0
+          and out.get("props") == {"homo_lumo_gap_ev": 1.5}
+          and out.get("energy_hartree") == -0.0918
+          and (out.get("scf") or {}).get("steps") == 31, out)
     check("the task shapes the draw, not a local guess",
           seen["task"]["n_atoms"] == 3 and seen["task"]["dim"] == 3
           and seen["task"]["species"] == ["Cu", "Cu", "Cu"]

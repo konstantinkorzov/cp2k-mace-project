@@ -6,9 +6,10 @@ the local 3-step check runs, and the result carries `wfn_path` and the energy.
 A template draw is exactly such a task, so this module only shapes it and maps
 the answer; the live v30 worker path is untouched.
 
-Forces are not claimed by the worker (the master computes them in its own
-verification run), so the record sends only E and, on the first computed block,
-the isolated-atom map.
+The result carries the full CP2K output of the run (energy, forces, gap,
+magnetic moment and physical observables). A remote master still re-runs CP2K
+and treats these numbers as telemetry only; the master of the same computer
+trusts its own worker and writes the block from them without a second run.
 """
 
 import math
@@ -403,7 +404,13 @@ def compute_with_runner(run_task, cfg, logger,
             e_iso = run_cfg.get("e_isolated_atom_by_element")
         return {"state_path": path,
                 "energy_ev": data.get("energy_ev"),
+                "energy_hartree": data.get("energy_hartree"),
+                "forces_ev_ang": data.get("forces_ev_ang"),
+                "gap": data.get("gap"),
+                "mag": data.get("mag"),
+                "props": data.get("props") or {},
                 "e_isolated_atom": e_iso,
+                "scf": data.get("scf"),
                 "scf_steps": data.get("scf_steps")}
 
     return compute

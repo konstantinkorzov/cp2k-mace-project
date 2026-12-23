@@ -744,10 +744,15 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         "wfn_path": wfn_path,          # local path: goes as a stream, not in JSON
         "wfn_sha256": wfn_sha256,
         "wfn_size": wfn_size,
-        # below is telemetry only, the master rechecks it itself
+        # below is telemetry only for remote masters, the local master of
+        # this computer trusts its own worker and builds the block from it
         "energy_ev": res["energy_ev"],
+        "energy_hartree": res.get("energy_hartree"),
+        "forces_ev_ang": res.get("forces_ev_ang"),
         "gap": res.get("gap"),
         "mag": res.get("mag"),
+        "props": res.get("props") or {},
+        "scf": {"converged": True, "steps": res.get("scf_steps")},
         "e_isolated_atom_ev": e_iso,
         "e_isolated_atom": iso_map,
         "e_binding_per_atom": (

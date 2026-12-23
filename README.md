@@ -164,7 +164,9 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
    fresh Cu chain the first size is a two-atom cluster), computes the draw of
    the template to convergence, checks the state locally and uploads the
    density file (`-RESTART.wfn`) to the master. The master verifies it with its
-   own CP2K in 3 SCF steps (6 for a SMEAR profile) and writes the block. The
+   own CP2K in 3 SCF steps (6 for a SMEAR profile) and writes the block; a
+   worker of the SAME computer (loopback request) is trusted and its block is
+   written from its complete DFT result without a second CP2K run. The
    coins appear on the Wallet tab and become available after `confirmations`
    blocks from `src/wallet.json` (5 by default; a coinbase reward matures in 30
    blocks by consensus).
@@ -302,7 +304,20 @@ state with `max_scf` doubled; a flat SCF tail is not treated as divergence (only
 a growing residual is). The local SCF ladder (baseline OT DIIS → OT DIIS
 FULL_ALL → SMEAR preparation → OT CG → consensus polish, each with a share of
 the template deadline) never changes the block physics: the final state is
-always verified with the exact template profile. Results with the CP2K WAVELET
+always verified with the exact template profile.
+
+**The own worker on the same computer.** A worker talking to a master over
+loopback (127.0.0.1 / ::1 — the same computer or container) is the master's own
+worker: its requests have priority (it does not wait for a verification slot,
+is not refused as busy, and its queued results are assembled into blocks
+first), and its result is accepted at once WITHOUT a second CP2K run — the
+block is built from the worker's complete DFT result (energy, forces, gap,
+magnetic moment, physical observables and the uploaded state). The block still
+passes `verify_block` before it is published. Workers on other machines are
+not trusted: the master re-runs CP2K from their state. An old worker that
+sends no complete DFT result also goes through the regular CP2K verification.
+
+Results with the CP2K WAVELET
 boundary warning (`Density non-zero on the edges of the unit cell`) are
 rejected even though CP2K exits with code 0 — with a too-small cell the numbers
 are meaningless.

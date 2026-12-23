@@ -95,7 +95,8 @@ class FakeService:
         self.calls = []
         self.raises = None
 
-    def template_relevance(self, template_hash, base_id, n_atoms):
+    def template_relevance(self, template_hash, base_id, n_atoms,
+                           *, local=False):
         self.calls.append((template_hash, base_id, n_atoms))
         if self.raises is not None:
             raise self.raises

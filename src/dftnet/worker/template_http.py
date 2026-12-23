@@ -12,7 +12,9 @@ A transport failure is an ANSWER, not an exception: the client treats
 import json
 
 RESULT_FIELDS = ("template", "geometry", "species", "state_sha256",
-                 "energy_ev", "forces_ev_ang", "e_isolated_atom")
+                 "energy_ev", "energy_hartree", "forces_ev_ang",
+                 "gap", "mag", "props", "scf", "scf_steps",
+                 "e_isolated_atom")
 
 
 def _retry_after_seconds(value) -> float | None:
