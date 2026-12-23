@@ -229,16 +229,19 @@ MACE-MP-0 [4], обученной на больших DFT-корпусах. Их
 
 ### 3.2 Поток протокола
 
-```
- worker ── /get-template ─────────────▶ master (template service)
-        ◀── template + physics cfg ────
-        ── CP2K draw ──▶ state.wfn
-        ── /submit-state ─────────────▶ incoming/<sha>.wfn
-        ── /submit-template-result ───▶ template checks ──▶ CP2K rerun
-                                                   │
-                                                   ▼
-                                           accepted queue ──▶ block
- peer master ◀──── /chain/*, /chain/push ─── chain + UTXO
+```mermaid
+flowchart LR
+    W["Worker"] -->|"/get-template"| M["Master<br/>template service"]
+    M -->|"template + physics cfg"| W
+    W -->|"CP2K draw"| S["state.wfn"]
+    S -->|"/submit-state"| I["incoming/&lt;sha&gt;.wfn"]
+    W -->|"/submit-template-result"| C["Template checks"]
+    I --> C
+    C --> R["CP2K rerun"]
+    R --> Q["Accepted queue"]
+    Q --> B["Chain block"]
+    B --> T["Chain + UTXO"]
+    P["Peer master"] <-->|"/chain/*, /chain/push"| T
 ```
 
 **Шаблон** — неподписанное предложение, содержащее все данные, необходимые
