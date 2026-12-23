@@ -237,8 +237,10 @@ def _fetch_from(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None, *,
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
     try:
+        element = str(cfg.get("element") or "")
+        params = {"element": element} if element else None
         with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True,
-                          allow_redirects=False) as r:
+                          allow_redirects=False, params=params) as r:
             if r.status_code != 200:
                 return None
             declared = r.headers.get("Content-Length")

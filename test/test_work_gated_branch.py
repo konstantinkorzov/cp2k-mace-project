@@ -151,7 +151,7 @@ class Env:
         def precheck(cfg, chain, peer, ancestor, branch, **kw):
             p.precheck_calls.append((ancestor, [seq for seq, _ in branch]))
 
-        def fetch(peer, seq, limit_bytes=None):
+        def fetch(peer, seq, limit_bytes=None, **kw):
             return data_for(seq)
 
         sync.chain_handle = p.chain

@@ -106,7 +106,7 @@ class Patches:
             def schedule_delete(self, rel):
                 pass
 
-        def fetch(peer, seq, limit_bytes=None):
+        def fetch(peer, seq, limit_bytes=None, **kw):
             if p.block is None:
                 return None
             return f"B{seq}".encode()

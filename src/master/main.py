@@ -799,7 +799,7 @@ def sync_from_peer(peer: str) -> dict:
     return sync.sync_from_peer(
         peer, cfg=CONFIG, client=_peer_client,
         fetch_block=lambda p, s: peer_http.fetch_block(
-            p, s, limit_bytes=_block_max_bytes()),
+            p, s, limit_bytes=_block_max_bytes(), element=str(CONFIG.get("element") or "")),
         accept_block=lambda p, s, h, b: _peer_wiring().accept(
             p, s, h, b, verify_dft=False),
         verify_budget_error=_PeerVerifyBudget,
@@ -811,7 +811,7 @@ def sync_from_peer(peer: str) -> dict:
         observe_fork=lambda p, h, head, **kw: forks.observe_peer_tip(
             cfg=CONFIG, chain=chain_mod, peer=p, remote=h, peer_head=head,
             fetch_header=lambda pp, s: peer_http.fetch_header(
-                pp, s, client=_peer_client()), **kw),
+                pp, s, client=_peer_client(), element=str(CONFIG.get("element") or "")), **kw),
         tr=tr, bad_cooldown=BAD_PEER_COOLDOWN)
 
 

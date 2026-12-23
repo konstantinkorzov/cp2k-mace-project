@@ -155,7 +155,7 @@ class Env:
         def precheck(cfg, chain, peer, ancestor, branch, **kw):
             p.precheck_calls.append((ancestor, [seq for seq, _ in branch]))
 
-        def fetch(peer, seq, limit_bytes=None):
+        def fetch(peer, seq, limit_bytes=None, **kw):
             p.fetch_calls.append(seq)
             return data_for(seq)
 
@@ -548,7 +548,7 @@ def main():
 
         try:
             sync.peer_http.fetch_block = (
-                lambda peer, seq, limit_bytes=None: branch_data.get(seq))
+                lambda peer, seq, limit_bytes=None, **kw: branch_data.get(seq))
             tail_res = sync._verify_tail_before_reset(
                 "http://peer:8000", 1, 3, cfg=cfg_v, busy=threading.Event(),
                 block_max_bytes=1 << 20, branch_check=fake_branch_check,
@@ -605,7 +605,7 @@ def main():
         saved_fetch = sync.peer_http.fetch_block
         cp2k_swap: list[int] = []
 
-        def swap_fetch(peer, seq, limit_bytes=None):
+        def swap_fetch(peer, seq, limit_bytes=None, **kw):
             seen_s[seq] = seen_s.get(seq, 0) + 1
             return swap_A[seq] if seen_s[seq] == 1 else swap_B[seq]
 

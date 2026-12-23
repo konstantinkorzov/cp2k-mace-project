@@ -60,8 +60,15 @@ def short_error(exc: BaseException | str, *, limit: int = 120) -> str:
 
 
 def get(url: str, params: dict | None = None, timeout: float = 10,
-        *, client: Any = None) -> Any:
-    """GET a peer URL; the signed client is used when the master has a wallet."""
+        *, client: Any = None, element: str | None = None) -> Any:
+    """GET a peer URL; the signed client is used when the master has a wallet.
+
+    `element` asks a peer that has several chains on disk for that one
+    (`/chain/height?element=Fe`, ...); the configured chain is the default.
+    """
+    if element:
+        params = dict(params or {})
+        params.setdefault("element", str(element))
     if not netpolicy.peer_url_ok(url):
         raise ValueError("admin path is forbidden for a peer")
     if not netpolicy.fetch_allowed(url):
@@ -150,7 +157,7 @@ def is_master(url: str, *, client: Any, secure: Any, timeout: float = 5) -> bool
 
 
 def fetch_header(peer: str, seq: int, *, timeout: float = 10,
-                 client: Any = None) -> dict | None:
+                 client: Any = None, element: str | None = None) -> dict | None:
     """Fetch one header (JSON) from a peer; None if missing or too large.
 
     Header-only ranking must never download a full block: a peer that does not
@@ -161,13 +168,16 @@ def fetch_header(peer: str, seq: int, *, timeout: float = 10,
         return None
     if not netpolicy.fetch_allowed(url):
         return None
+    params = {"element": str(element)} if element else None
     try:
         if client is None:
+            kw = {"params": params} if params else {}
             r = requests.get(url, timeout=timeout,
                              headers=selfinfo.port_headers() or None,
-                             allow_redirects=False)
+                             allow_redirects=False, **kw)
         else:
-            r = client.get(url, timeout=timeout)
+            r = (client.get(url, params=params, timeout=timeout)
+                 if params else client.get(url, timeout=timeout))
         if r.status_code != 200:
             return None
         raw = r.content
@@ -233,7 +243,7 @@ def _snapshot_json(raw: bytes) -> dict | None:
 
 
 def fetch_block(peer: str, seq: int, *, limit_bytes: int,
-                timeout: float = 120) -> bytes | None:
+                timeout: float = 120, element: str | None = None) -> bytes | None:
     """Download a block with a hard size cap; None if it is missing or too big.
 
     allow_redirects=False and no admin path: a peer must not turn the master into
@@ -242,9 +252,10 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
     try:
         if not netpolicy.fetch_allowed(peer):
             return None
+        kw = {"params": {"element": str(element)}} if element else {}
         with requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
                           headers=selfinfo.port_headers() or None,
-                          stream=True, allow_redirects=False) as r:
+                          stream=True, allow_redirects=False, **kw) as r:
             if r.status_code != 200:
                 return None
             declared = r.headers.get("Content-Length")

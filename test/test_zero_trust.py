@@ -1922,7 +1922,7 @@ def sync_smoke_tests():
     try:
         peer_http.get = lambda url, **kw: _Resp(
             {"element": app_cfg["element"], "height": 2})
-        peer_http.fetch_block = lambda peer, seq, limit_bytes=None: blocks.get(seq)
+        peer_http.fetch_block = lambda peer, seq, limit_bytes=None, **kw: blocks.get(seq)
 
         def fake_accept(peer, seq, head_id, data):
             accepted.append(seq)
@@ -2289,7 +2289,7 @@ def forks_tests():
         saved_fetch = peer_http9.fetch_block
         saved_chain = sync9.chain_handle
         sync9.reorg.precheck_branch = lambda *a, **k: None
-        peer_http9.fetch_block = lambda p, s, limit_bytes=None: dict(branch9)[s]
+        peer_http9.fetch_block = lambda p, s, limit_bytes=None, **kw: dict(branch9)[s]
         sync9.chain_handle = _BranchChain(heads)
         try:
             res10 = sync9.reorg_from_peer(
@@ -3286,7 +3286,7 @@ def join_tests():
                 return None
 
         old_get = peer_http.get
-        peer_http.get = lambda url, client=None: _Resp()
+        peer_http.get = lambda url, client=None, **kw: _Resp()
         calls: dict = {}
         try:
             def run(cfg, local=(0, None), observe=None, reorg=None):

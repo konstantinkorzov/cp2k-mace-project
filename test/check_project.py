@@ -327,6 +327,7 @@ def step_offline_tests():
                           ("test_durable.py", 60),
                           ("test_backup.py", 60),
                           ("test_blob_ops.py", 60),
+                          ("test_multi_element_serving.py", 60),
                           ("test_audit_2026_12_21.py", 60),
                           ("test_template_relevance.py", 120),
                           ("test_worker_resume.py", 120),

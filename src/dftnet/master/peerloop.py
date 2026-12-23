@@ -219,7 +219,9 @@ class PeerLoop:
             try:
                 # Send our height too: it costs nothing and the other side can
                 # use it just as we use the height in the response.
-                params = {"height": local} if local is not None else None
+                params = {"element": self.cfg["element"]}
+                if local is not None:
+                    params["height"] = local
                 r = peer_http.get(f"{peer}/chain/height", timeout=5,
                                   params=params, client=self.client())
                 if r.status_code == 200:
@@ -360,6 +362,7 @@ class PeerLoop:
             # not our chain).
             try:
                 r = peer_http.get(f"{url}/chain/height", timeout=3,
+                                  params={"element": self.cfg["element"]},
                                   client=self.client())
                 info = (r.json() or {}) if r.status_code == 200 else {}
             except Exception as e:  # noqa: BLE001 - a probe, not a verdict
@@ -575,6 +578,7 @@ class PeerLoop:
             try:
                 r = peer_http.get(f"{peer}/chain/height",
                                   timeout=PEER_HEIGHTS_TIMEOUT,
+                                  params={"element": self.cfg["element"]},
                                   client=self.client())
                 r.raise_for_status()
                 info = r.json()

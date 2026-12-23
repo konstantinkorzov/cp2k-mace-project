@@ -392,7 +392,7 @@ def receiver_tests(tmp):
             branch_check=lambda *a, **k: (True, []),
             store_block=lambda *a, **k: [],
             charge_branch=deny_charge,
-            fetch_block=lambda _p, seq, limit_bytes=None:
+            fetch_block=lambda _p, seq, limit_bytes=None, **kw:
             branch_blocks[int(seq) - 2][1])
     finally:
         sync_mod.reorg.precheck_branch = orig_precheck

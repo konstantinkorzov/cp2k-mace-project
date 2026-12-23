@@ -24,6 +24,93 @@ from .body_limit import BodyTimeout, BodyTooLarge, read_body_limited
 
 TXID_RE = re.compile(r"[0-9a-f]{64}")
 
+# element_dir -> (count, last block name, set of state_paths). The chain of
+# another element may be served read-only to a peer that syncs it; this cache
+# keeps the blob-reference check from opening every block on every download.
+_ELEMENT_BLOBS_CACHE: dict[str, tuple[int, str, set]] = {}
+
+
+def _has_chain(element_dir: str) -> bool:
+    """Does this directory hold at least one chain block file?"""
+    try:
+        bdir = chain_mod.blocks_dir(element_dir)
+        return any(n.endswith(".zip") for n in os.listdir(bdir))
+    except OSError:
+        return False
+
+
+def _resolve_chain(request, element: str | None = None):
+    """(element, element_dir) a read request asks for.
+
+    No element or the configured one keeps the current chain (fast path).
+    Another element is served from results/<element> when that chain exists on
+    disk: a master may have built several chains (Cu, Fe, ...) and can hand
+    an old one to a peer syncing it without switching its own work.
+    """
+    cfg = _CTX.cfg
+    cfg_element = str(cfg.get("element") or "")
+    cfg_dir = str(cfg.get("output_dir") or "")
+    want = str(element or "").strip()
+    if not want and request is not None:
+        try:
+            want = str(request.headers.get("x-chain-element") or "").strip()
+        except Exception as e:  # noqa: BLE001 - a broken probe is no element
+            log.event(f"[Chain] ! element header probe failed: "
+                      f"{type(e).__name__}: {e}",
+                      event="chain.element_header_failed", level="warn")
+            want = ""
+    if not want or want == cfg_element:
+        return cfg_element, cfg_dir
+    if not chain_mod.SYSTEM_RE.match(want):
+        raise HTTPException(status_code=400, detail="bad element")
+    root = os.path.dirname(cfg_dir.rstrip("/" + os.sep)) or "."
+    candidate = os.path.join(root, want)
+    try:
+        inside = (os.path.commonpath([os.path.abspath(candidate),
+                                      os.path.abspath(root)])
+                  == os.path.abspath(root))
+    except ValueError:
+        inside = False
+    if not inside or not _has_chain(candidate):
+        raise HTTPException(status_code=404,
+                            detail=f"no chain for element {want}")
+    return want, candidate
+
+
+def _used_blobs_for(element_dir: str) -> set:
+    """State paths referenced by the blocks of an arbitrary element chain."""
+    try:
+        blocks = chain_mod.list_blocks(element_dir)
+    except Exception:  # noqa: BLE001 - an unreadable chain serves no blob
+        return set()
+    if not blocks:
+        return set()
+    count = len(blocks)
+    last = str(blocks[-1].get("name") or "")
+    cached = _ELEMENT_BLOBS_CACHE.get(element_dir)
+    if cached and cached[0] == count and cached[1] == last:
+        return cached[2]
+    if (cached and count > cached[0]
+            and str(blocks[cached[0] - 1].get("name") or "") == cached[1]):
+        used = set(cached[2])
+        start = cached[0]
+    else:
+        used = set()
+        start = 0
+    for b in blocks[start:]:
+        try:
+            header = chain_mod.read_header(b["path"])
+        except Exception as e:  # noqa: BLE001 - skip an unreadable header
+            log.event(f"[Chain] ! header of {b.get('name')} is unreadable: "
+                      f"{type(e).__name__}: {e}",
+                      event="chain.header_unreadable", level="warn")
+            continue
+        rel = header.get("state_path")
+        if isinstance(rel, str) and rel:
+            used.add(rel)
+    _ELEMENT_BLOBS_CACHE[element_dir] = (count, last, used)
+    return used
+
 
 def _reject_json_constant(value):
     """Refuse NaN/Infinity: they are not JSON and must not reach consensus."""
@@ -147,26 +234,31 @@ def tx_by_id(txid: str, request: Request = None):  # type: ignore[assignment]
 
 
 @app.get("/chain/height")
-def chain_height(request: Request = None):  # type: ignore[assignment]
+def chain_height(request: Request = None, element: str | None = None):  # type: ignore[assignment]
     # Without a limit 300 requests held the index (audit-19, H-02).
     if request is not None and not _CTX.ip_rate_ok(
             "height", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
                                        "per minute", n=_CTX.read_per_min()))
-    h, sha = _CTX.local_head()
+    wanted, element_dir = _resolve_chain(request, element)
+    if element_dir == str(_CTX.cfg.get("output_dir") or ""):
+        h, sha = _CTX.local_head()
+    else:
+        h, sha = chain_mod.local_head(element_dir)
     # forkid: two chains of one element are different chains (v18). A wallet
     # merges the mempools of masters of ITS chain, so it needs the identity, not
     # only the element (audit 6e0b05f, M-01).
-    return {"element": _CTX.cfg["element"], "height": h, "head_sha256": sha,
+    return {"element": wanted, "height": h, "head_sha256": sha,
             "protocol": consensus.PROTOCOL_VERSION,
             # From the chain, not from the config: a master that bootstrapped
             # from a peer serves the identity of THAT chain.
-            "forkid": _CTX.chain.forkid(_CTX.cfg["output_dir"])}
+            "forkid": _CTX.chain.forkid(element_dir)}
 
 
 @app.get("/chain/header/{seq}")
-def chain_header(seq: int, request: Request = None):  # type: ignore[assignment]
+def chain_header(seq: int, request: Request = None,  # type: ignore[assignment]
+                 element: str | None = None):
     """Header only: a peer ranks a branch without downloading the block."""
     if request is not None and not _CTX.ip_rate_ok(
             "header", _CTX.client_ip(request), _CTX.read_per_min()):
@@ -175,7 +267,8 @@ def chain_header(seq: int, request: Request = None):  # type: ignore[assignment]
                                        "per minute", n=_CTX.read_per_min()))
     if seq < 1:
         raise HTTPException(status_code=400, detail="bad height")
-    found = _CTX.chain.index.block_by_seq(_CTX.cfg["output_dir"], int(seq))
+    _want, element_dir = _resolve_chain(request, element)
+    found = _CTX.chain.index.block_by_seq(element_dir, int(seq))
     if found is None:
         raise HTTPException(status_code=404, detail="block not found")
     try:
@@ -244,7 +337,8 @@ def utxo_proof(key: str, seq: int = 0, request: Request = None):  # type: ignore
 
 
 @app.get("/chain/forks")
-def chain_forks(request: Request = None):  # type: ignore[assignment]
+def chain_forks(request: Request = None,  # type: ignore[assignment]
+                element: str | None = None):
     """Diagnostics: competing branches (headers only), heaviest first.
 
     A candidate is not chain data: it has not been recomputed and is never
@@ -255,21 +349,24 @@ def chain_forks(request: Request = None):  # type: ignore[assignment]
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
                                        "per minute", n=_CTX.read_per_min()))
-    height, head = _CTX.local_head()
+    _want, element_dir = _resolve_chain(request, element)
+    height, head = chain_mod.local_head(element_dir)
     if _CTX.forks is None:
         return {"ok": True, "height": height, "head": head, "branches": []}
-    return _CTX.forks.summary(_CTX.cfg["output_dir"], height, head)
+    return _CTX.forks.summary(element_dir, height, head)
 
 
 @app.get("/chain/block/{seq}")
-def chain_block(seq: int, request: Request = None):  # type: ignore[assignment]
+def chain_block(seq: int, request: Request = None,  # type: ignore[assignment]
+                element: str | None = None):
     if request is not None and not _CTX.ip_rate_ok(
             "chain", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
                                        "per minute", n=_CTX.read_per_min()))
     from fastapi.responses import FileResponse
-    for b in _CTX.chain.list_blocks(_CTX.cfg["output_dir"]):
+    _want, element_dir = _resolve_chain(request, element)
+    for b in _CTX.chain.list_blocks(element_dir):
         if b["seq"] == seq:
             try:
                 size = os.path.getsize(b["path"])
@@ -284,7 +381,8 @@ def chain_block(seq: int, request: Request = None):  # type: ignore[assignment]
 
 
 @app.get("/chain/blob/{sha}")
-def chain_blob(sha: str, request: Request = None):  # type: ignore[assignment]
+def chain_blob(sha: str, request: Request = None,  # type: ignore[assignment]
+               element: str | None = None):
     if request is not None and not _CTX.ip_rate_ok(
             "blob", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
@@ -293,13 +391,18 @@ def chain_blob(sha: str, request: Request = None):  # type: ignore[assignment]
     from fastapi.responses import FileResponse
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise HTTPException(status_code=400, detail="bad sha256")
+    _want, element_dir = _resolve_chain(request, element)
+    rel = f"blobs/{sha}.wfn"
     # Serve only what an accepted block references: otherwise the node turns
     # into a file sharing service for whatever was fetched via a redirect (H-01).
-    with _CTX.blobs.lock:
-        used = f"blobs/{sha}.wfn" in _CTX.blobs.used
+    if element_dir == str(_CTX.cfg.get("output_dir") or ""):
+        with _CTX.blobs.lock:
+            used = rel in _CTX.blobs.used
+    else:
+        used = rel in _used_blobs_for(element_dir)
     if not used:
         raise HTTPException(status_code=404, detail="blob not found")
-    path = os.path.join(_CTX.chain.blobs_dir(_CTX.cfg["output_dir"]), f"{sha}.wfn")
+    path = os.path.join(_CTX.chain.blobs_dir(element_dir), f"{sha}.wfn")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="blob not found")
     if request is not None:

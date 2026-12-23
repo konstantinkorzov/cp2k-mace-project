@@ -7,6 +7,7 @@ handle, the blob bookkeeping, the acceptance callback, the frame cleanup - so th
 module owns the procedure and the master keeps the policy (deadlines, budgets).
 """
 
+import functools
 import hashlib
 import os
 import threading
@@ -364,7 +365,14 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     """
     bad_peers = bad_peers if bad_peers is not None else peer_budget.app_bad_peers()
     try:
-        r = peer_http.get(f"{peer}/chain/height", client=client())
+        r = peer_http.get(f"{peer}/chain/height", client=client(),
+                          element=str(cfg.get("element") or ""))
+        if getattr(r, "status_code", None) == 404:
+            # The peer has no chain for our element on disk (it is configured
+            # for another one). Not a fault: just not a peer of this chain.
+            return {"ok": True, "accepted": 0, "ignored": True,
+                    "errors": [f"{peer}: no chain for element "
+                               f"{cfg.get('element')}"]}
         r.raise_for_status()
         info = r.json()
     except Exception as e:  # noqa: BLE001
@@ -580,7 +588,8 @@ def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
         return {"accepted": 0, "errors": [], "reset": True,
                 "ancestor": int(ancestor)}
     element_dir = cfg["output_dir"]
-    fetch = fetch_block or peer_http.fetch_block
+    fetch = fetch_block or functools.partial(
+        peer_http.fetch_block, element=str(cfg.get("element") or ""))
     prefix: list[tuple[int, bytes]] = []
     for seq in range(int(ancestor) + 1,
                      int(ancestor) + 1 + max(1, int(proof_blocks))):
@@ -763,7 +772,8 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
     deadline keeps our chain untouched.
     """
     element_dir = cfg["output_dir"]
-    fetch = fetch_block or peer_http.fetch_block
+    fetch = fetch_block or functools.partial(
+        peer_http.fetch_block, element=str(cfg.get("element") or ""))
     first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
     deep_deadline = (float(deep_deadline_sec)
                      if deep_deadline_sec is not None else None)
@@ -1066,7 +1076,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
     move, only the lock window did.
     """
     element_dir = cfg["output_dir"]
-    fetch = fetch_block or peer_http.fetch_block
+    fetch = fetch_block or functools.partial(
+        peer_http.fetch_block, element=str(cfg.get("element") or ""))
     log.event(f"[Reorg] branch of {peer} is heavier: common ancestor {ancestor}, "
               f"catching up to {remote}",
               event="sync.branch_heavier", peer=peer, ancestor=ancestor, height=remote)
