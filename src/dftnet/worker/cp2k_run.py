@@ -189,12 +189,19 @@ def cleanup_stale_mpich_shm(shm_dir: str = SHM_DIR) -> int:
     return removed
 
 
+_CP2K_VERSION_CACHE: dict[str, str] = {}
+
+
 def cp2k_version(cfg: dict) -> str:
     """CP2K version (for the block header). Started once at startup."""
-    cleanup_stale_mpich_shm()
     base = str(cfg.get("cp2k_cmd") or "cp2k").split()
     if not base:
         return "unknown"
+    key = " ".join(base)
+    cache = globals().setdefault("_CP2K_VERSION_CACHE", {})
+    if key in cache:
+        return cache[key]
+    cleanup_stale_mpich_shm()
     for flag in ("--version", "-v"):
         try:
             out = subprocess.run(base + [flag], capture_output=True, text=True,
@@ -203,6 +210,7 @@ def cp2k_version(cfg: dict) -> str:
             continue
         m = re.search(r"CP2K version\s+(\S+)", out)
         if m:
+            cache[key] = m.group(1)
             return m.group(1)
     return "unknown"
 

@@ -22,6 +22,7 @@ an honest calculation would be rejected.
 import json
 import os
 import re
+import shutil
 import time
 
 from ..core.elements import (  # element catalogue and chemistry, re-exported
@@ -236,6 +237,37 @@ def cached_result(result_json: str, save_wfn: bool = True):
     return cached, ""
 
 
+def wfn_usable(path) -> bool:
+    """Is this a non-empty restart state file? A killed CP2K can leave a
+    0-byte -RESTART.wfn while .bak-1 holds the last good state
+    (live 2026-12-23, Fe4 on 5.175.217.57)."""
+    try:
+        return (bool(path) and os.path.isfile(str(path))
+                and os.path.getsize(str(path)) > 0)
+    except OSError:
+        return False
+
+
+_RESTART_READ_ERRORS = (
+    "Wrong ncol value",          # CP2K 2026.2: restart WFN has extra MOs
+    "qs_mo_io.F (",              # CP2K error opening/reading the WFN
+    "read_mo_set_from_restart",
+    "read_mos_restart",
+)
+
+
+def _restart_read_failed(out_path: str) -> bool:
+    """Did CP2K die while opening/reading the restart WFN?"""
+    try:
+        size = os.path.getsize(out_path)
+        with open(out_path, "rb") as f:
+            f.seek(max(0, size - 16384))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    return any(marker in text for marker in _RESTART_READ_ERRORS)
+
+
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                                  force_recompute=False, save_wfn=True,
                                  restart_wfn: str | None = None,
@@ -303,10 +335,40 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
 
     if rc != 0:
         timed_out = bool(kill.get("timeout"))
-        if is_cp2k_error and not timed_out:
+        restart_bad = (not timed_out) and _restart_read_failed(out_path)
+        if is_cp2k_error and not timed_out and not restart_bad:
             # Divergence/internal error are deterministic for this geometry.
+            # A restart-read abort is not a property of the geometry: the
+            # same geometry started from atoms or another state may work.
             _write_fail_cache(fail_json, rc)
         state_path = os.path.join(cfg["output_dir"], f"{project}-RESTART.wfn")
+        bak_path = state_path + ".bak-1"
+        if restart_bad:
+            # The state this attempt read is not usable by this CP2K: 2026.2
+            # aborts an OT restart with extra MOs left by a smearing
+            # preparation ("Wrong ncol value"), and a killed run may leave a
+            # 0-byte main file. Never hand the bad state back: restore the
+            # previous good backup (or quarantine the bad file and start from
+            # atoms).
+            if wfn_usable(bak_path):
+                try:
+                    shutil.copyfile(bak_path, state_path)
+                except OSError:
+                    pass
+                usable = state_path if wfn_usable(state_path) else bak_path
+            else:
+                usable = None
+                if os.path.exists(state_path):
+                    try:
+                        if wfn_usable(state_path):
+                            os.replace(state_path, state_path + ".bad")
+                        else:
+                            os.remove(state_path)
+                    except OSError:
+                        usable = None
+        else:
+            usable = state_path if wfn_usable(state_path) else (
+                bak_path if wfn_usable(bak_path) else None)
         return {
             "error": True,
             "rc": rc,
@@ -315,9 +377,10 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             "cancelled": bool(kill.get("cancelled")),
             "cancel_reason": str(kill.get("cancel_reason") or ""),
             "diverged": bool(kill.get("diverged")),
+            "restart_read_failed": restart_bad,
             # A killed run may still have written a restart state; the SCF
             # ladder may continue from it instead of starting from atoms.
-            "wfn_path": state_path if os.path.exists(state_path) else None,
+            "wfn_path": usable,
             "elapsed": elapsed,
         }
 

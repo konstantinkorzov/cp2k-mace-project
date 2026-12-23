@@ -708,6 +708,53 @@ def fast_timeout_tests(tmp):
     check("the upload still returns the 200 answer", res.status_code == 200)
 
 
+def restart_guard_tests(tmp):
+    """A restart WFN that CP2K cannot read must not poison the ladder."""
+    print("--- restart state guards ---")
+    from dftnet.worker import cp2k as cp2k_mod
+    from dftnet.worker import cp2k_input
+    empty = os.path.join(tmp, "empty.wfn")
+    with open(empty, "wb"):
+        pass
+    good = os.path.join(tmp, "good.wfn")
+    with open(good, "wb") as f:
+        f.write(b"wfn")
+    check("a 0-byte WFN is not usable",
+          cp2k_mod.wfn_usable(empty) is False)
+    check("a missing WFN is not usable",
+          cp2k_mod.wfn_usable(os.path.join(tmp, "no.wfn")) is False)
+    check("a non-empty WFN is usable", cp2k_mod.wfn_usable(good) is True)
+    bad_out = os.path.join(tmp, "bad.out")
+    with open(bad_out, "w", encoding="utf-8") as f:
+        f.write(" * [ABORT] * Wrong ncol value qs_mo_methods.F:105\n")
+    ok_out = os.path.join(tmp, "ok.out")
+    with open(ok_out, "w", encoding="utf-8") as f:
+        f.write("SCF run converged in 26 steps\n")
+    check("a restart-read abort is recognised",
+          cp2k_mod._restart_read_failed(bad_out) is True)
+    check("a normal failure is not a restart-read abort",
+          cp2k_mod._restart_read_failed(ok_out) is False)
+    cfg = {"scf_solver": "SMEAR", "smear_temperature": 3000.0,
+           "mix_method": "DIRECT_P_MIXING", "mix_alpha": 0.05,
+           "multiplicity": 17}
+    block = cp2k_input._scf_solver_block(cfg, 4)
+    check("auto ADDED_MOS uses all MOs for smearing (-1)",
+          "ADDED_MOS -1" in block, block[:300])
+    saved = worker_runner.cp2k_runner.cp2k_version
+    try:
+        worker_runner.cp2k_runner.cp2k_version = lambda cfg: "2026.2"
+        check("the smearing ladder is off on CP2K 2026.2",
+              worker_runner._smear_prep_supported({}) is False)
+        worker_runner.cp2k_runner.cp2k_version = lambda cfg: "2024.3"
+        check("the smearing ladder stays on for CP2K 2024.3",
+              worker_runner._smear_prep_supported({}) is True)
+        worker_runner.cp2k_runner.cp2k_version = lambda cfg: "unknown"
+        check("an unknown version keeps the old ladder",
+              worker_runner._smear_prep_supported({}) is True)
+    finally:
+        worker_runner.cp2k_runner.cp2k_version = saved
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="worker_resume_")
     try:
@@ -720,6 +767,7 @@ def main():
         background_refresh_tests()
         quarantine_tests()
         fast_timeout_tests(tmp)
+        restart_guard_tests(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

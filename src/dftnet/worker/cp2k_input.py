@@ -414,7 +414,13 @@ def _scf_solver_block(cfg: dict, n_atoms: int = 1) -> str:
         nbroyden = int(float(_num(cfg, "mix_nbroyden")))
         added = int(float(_num(cfg, "added_mos") or 0))
         if added <= 0:
-            added = max(16, 4 * max(1, int(n_atoms)))
+            # CP2K -1 = every basis function is an MO. The old
+            # max(16, 4*n_atoms) left a 3d metal cluster without enough empty
+            # states for a 3000 K smear: Fe4 (104 basis functions, 40/24
+            # occupied) printed "the last MO => Add more MOs for proper
+            # smearing" on every step and the density oscillated
+            # (live 2026-12-23).
+            added = -1
         # Keep the consensus spin state while smearing: without a fixed
         # magnetic moment Fermi-Dirac filling lets n(alpha)-n(beta) drift on
         # an open-shell cluster (CuO n=2 printed |spin| = 3.0 muB instead of

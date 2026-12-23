@@ -34,6 +34,25 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = project_root(_HERE)
 
 
+def _smear_prep_supported(cfg: dict) -> bool:
+    """Can this CP2K read a WFN written by a SMEAR preparation into OT?
+
+    CP2K 2026.2 aborts at the initial guess (`Wrong ncol value`,
+    qs_mo_methods.F:105) when the restart WFN has more MO columns than OT
+    allocated; 2024.3 truncates the extra columns and recalculates the
+    occupations (live 2026-12-23: Fe4 mult 17 died in smear_finalize on both
+    servers, CP2K 2026.2). An unknown version keeps the old behaviour.
+    """
+    try:
+        ver = cp2k_runner.cp2k_version(cfg)
+    except Exception:  # noqa: BLE001
+        return True
+    m = re.match(r"(\d+)\.(\d+)", str(ver or ""))
+    if not m:
+        return True
+    return (int(m.group(1)), int(m.group(2))) < (2026, 2)
+
+
 def worker_config_path(explicit: str | None = None) -> str | None:
     """Path of worker.json: --config, then <project>/src/, <project>/, here."""
     if explicit:
@@ -359,10 +378,15 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         if out_dir:
             result_json = os.path.join(out_dir, f"{project}.json")
             state_file = os.path.join(out_dir, f"{project}-RESTART.wfn")
+            if not cp2k_runner.wfn_usable(state_file):
+                # A killed run can leave a 0-byte main file; the backup is
+                # the last good state (live 2026-12-23, Fe4).
+                backup = state_file + ".bak-1"
+                if cp2k_runner.wfn_usable(backup):
+                    state_file = backup
             cached, _why = (cp2k_runner.cached_result(result_json)
                             if os.path.exists(result_json) else (None, ""))
-            if (cached is None and os.path.isfile(state_file)
-                    and os.path.getsize(state_file) > 0):
+            if cached is None and cp2k_runner.wfn_usable(state_file):
                 resume_wfn = state_file
                 logger.info(f"Run {struct_id}: resuming from the saved state "
                             f"{os.path.basename(state_file)}")
@@ -397,6 +421,18 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 steps, base_cfg, ctx)
             if adaptive_note:
                 logger.info(adaptive_note)
+    if (ladder_on and profile_solver != "SMEAR"
+            and not _smear_prep_supported(base_cfg)):
+        skipped = [str(s.get("name")) for s in steps
+                   if s.get("preparation")
+                   or str(s.get("name") or "").startswith("smear")]
+        steps = tuple(s for s in steps if not s.get("preparation")
+                      and not str(s.get("name") or "").startswith("smear"))
+        if skipped and steps:
+            logger.info(
+                "SCF ladder: smearing rungs skipped on this CP2K (an OT "
+                "restart with the extra smeared MOs aborts): "
+                + ", ".join(skipped))
 
     def _run_once(run_cfg: dict, restart_wfn: str | None = None,
                   force: bool = False):
@@ -415,7 +451,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "message": f"{type(ex).__name__}: {ex}"}
         spent = time.time() - started
         state_path = (out or {}).get("wfn_path")
-        if state_path and not os.path.exists(str(state_path)):
+        if not cp2k_runner.wfn_usable(state_path):
             state_path = None
         if out.get("cancelled"):
             why = str(out.get("cancel_reason") or "")
@@ -450,6 +486,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "error": True, "reason_kind": kind, "rc": out.get("rc"),
                 "timeout": bool(out.get("timeout")),
                 "diverged": bool(out.get("diverged")),
+                "restart_read_failed": bool(out.get("restart_read_failed")),
                 "message": f"CP2K error (rc={out.get('rc')})",
                 "wfn_path": state_path}
         if not out.get("scf_converged", False):
@@ -461,7 +498,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "scf_steps": out.get("scf_steps"), "message": msg,
                 "wfn_path": state_path}
         path = out.get("wfn_path")
-        if not path or not os.path.exists(path):
+        if not cp2k_runner.wfn_usable(path):
             logger.error("CP2K did not create a state file (-RESTART.wfn)")
             return None, spent, {
                 "error": True, "reason_kind": "system",
@@ -544,9 +581,18 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             elapsed += spent
             step_res = attempt_res
             candidate = (attempt_res or {}).get("wfn_path")
-            if candidate and os.path.exists(str(candidate)):
+            if candidate and cp2k_runner.wfn_usable(candidate):
                 best_wfn = candidate
             if problem:
+                if problem.get("restart_read_failed"):
+                    # The state this rung read is unusable (empty / extra
+                    # MOs from a smearing preparation). Continue the ladder
+                    # from the restored backup or atoms, never from it.
+                    best_wfn = (candidate
+                                if cp2k_runner.wfn_usable(candidate)
+                                else None)
+                    if wfn_path == restart_for_attempt:
+                        wfn_path = None
                 step_problem = problem
                 if preparation:
                     # A preparation rung does not need SCF convergence: any
@@ -572,7 +618,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 # the consensus solver; the next rung (smear_finalize) converts
                 # it to integer occupations in the consensus OT profile.
                 cand = (attempt_res or {}).get("wfn_path")
-                if cand and os.path.exists(str(cand)):
+                if cp2k_runner.wfn_usable(cand):
                     wfn_path = cand
                     best_wfn = cand
                     step_prepared = True
