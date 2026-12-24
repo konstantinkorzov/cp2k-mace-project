@@ -981,6 +981,26 @@ def local_token_tests():
         check("a malformed token file is an error, not regenerated", raised)
         check("read_token of a missing file is empty",
               lt.read_token(os.path.join(tmp, "nope")) == "")
+        # A symlink at the token path is not followed or replaced.
+        tmp2 = tempfile.mkdtemp(prefix="v301_tok_link_")
+        try:
+            real = os.path.join(tmp2, "real.txt")
+            with open(real, "w", encoding="utf-8") as f:
+                f.write("ab" * 32 + "\n")
+            os.makedirs(os.path.join(tmp2, "node"), exist_ok=True)
+            link = lt.token_path(tmp2)
+            os.symlink(real, link)
+            check("a symlinked token file is not read",
+                  lt.read_token(link) == "")
+            raised = False
+            try:
+                lt.ensure_token(tmp2)
+            except lt.LocalTokenError:
+                raised = True
+            check("a symlinked token file is an error, not followed or replaced",
+                  raised and os.path.islink(link))
+        finally:
+            shutil.rmtree(tmp2, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

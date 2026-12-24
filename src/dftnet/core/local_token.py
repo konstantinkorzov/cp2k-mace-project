@@ -15,6 +15,7 @@ import hmac
 import os
 import re
 import secrets
+import stat
 from pathlib import Path
 
 HEADER = "x-local-token"
@@ -38,11 +39,23 @@ def _valid(token: str) -> bool:
 
 
 def read_token(path: str) -> str:
-    """The token already on disk; "" when missing or malformed (fail closed)."""
+    """The token already on disk; "" when missing or malformed (fail closed).
+
+    Refuses symlinks and non-regular files (O_NOFOLLOW): a token planted as a
+    link to another readable file must never become the shared secret.
+    """
     try:
-        with open(path, encoding="utf-8") as f:
-            token = f.read().strip()
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return ""
+        with os.fdopen(fd, encoding="utf-8") as f:
+            token = f.read().strip()
+    except (OSError, UnicodeError):
         return ""
     return token if _valid(token) else ""
 
@@ -55,7 +68,9 @@ def ensure_token(results_root: str) -> str:
     a trace (same rule as the node identity).
     """
     path = token_path(results_root)
-    if os.path.exists(path):
+    if os.path.lexists(path):
+        # A symlink or a non-regular file is an error here, not something to
+        # follow or replace.
         token = read_token(path)
         if not token:
             raise LocalTokenError(f"local worker token {path} is malformed")

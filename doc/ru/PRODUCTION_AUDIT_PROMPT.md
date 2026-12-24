@@ -60,10 +60,12 @@ JavaScript панели, инструменты метрик/отчётов, п�
 
 - Репозиторий: `/home/papa/cp2k-mace-project-zerotrust` (git); проверьте ветку,
   HEAD и чистоту дерева. Если дерево грязное — укажите, что именно аудировали.
-  Снимок (2026-12-24): ветка `v30.1`, HEAD = последний подписанный тег
+  Снимок (2026-12-24): ветка `v30.1`, `origin/main` = подписанный тег
   `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
-  steps in a row`), дерево чистое; неподписанных коммитов впереди нет
-  (проверьте сами: `git log -1`, `git tag --points-at HEAD`, подпись).
+  steps in a row`). Локальный HEAD может опережать его на неподписанные
+  docs/audit-коммиты — проверьте сами: `git log -1`,
+  `git tag --points-at HEAD`, `git status -sb`, подпись; неподписанный HEAD
+  фиксируйте как открытый релизный пункт.
   Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол профиля cutoff 600..800 Ry и
@@ -232,8 +234,9 @@ JavaScript панели, инструменты метрик/отчётов, п�
   `test_metrics` 27; `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 19; `test_genesis` 22;
-  `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
-  `test/test_types.py` (снимок: 53 ошибки <= 55 baseline, 25 файлов).
+  `test_docs` 100%; `ruff check src test` и ratchet mypy/типов в
+  `test/test_types.py` проверяются только в окружении, где они установлены: в
+  runtime-образе их может не быть (`test_types` → `SKIP`, это не PASS).
 - Команда для запусков:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Используйте систему по умолчанию **Cu** в `src/config.json`: офлайн-набор

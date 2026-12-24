@@ -812,18 +812,40 @@ function knownResultsDirs() {
 }
 
 /** One JSON GET request (no dependencies, LAN only). */
+const GET_JSON_MAX_BYTES = 2 * 1024 * 1024;
+
 function getJson(url, timeoutMs = 1200) {
     return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
         const req = http.get(url, { timeout: timeoutMs }, (res) => {
+            if (res.statusCode !== 200) {
+                res.resume();
+                finish(null);
+                return;
+            }
             let body = '';
-            res.on('data', (c) => { body += c; });
-            res.on('end', () => {
-                if (res.statusCode !== 200) return resolve(null);
-                try { resolve(JSON.parse(body)); } catch (e) { resolve(null); }
+            let bytes = 0;
+            res.on('data', (c) => {
+                bytes += c.length;
+                if (bytes > GET_JSON_MAX_BYTES) {
+                    res.destroy();
+                    finish(null);
+                    return;
+                }
+                if (!settled) body += c;
             });
+            res.on('end', () => {
+                try { finish(JSON.parse(body)); } catch (e) { finish(null); }
+            });
+            res.on('error', () => finish(null));
         });
-        req.on('timeout', () => { req.destroy(); resolve(null); });
-        req.on('error', () => resolve(null));
+        req.on('timeout', () => { req.destroy(); finish(null); });
+        req.on('error', () => finish(null));
     });
 }
 
@@ -925,6 +947,7 @@ module.exports = {
     knownResultsDirs,
     latestCp2kLog,
     discoverMasters,
+    getJson,
     configuredMasterPort,
     pickPort,
     portFree,

@@ -59,10 +59,11 @@ verdict.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot (2026-12-24): branch `v30.1`, HEAD = latest signed tag `v32.0.31`
+  Snapshot (2026-12-24): branch `v30.1`, `origin/main` = signed tag `v32.0.31`
   (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5 steps in a
-  row`), tree clean; no untagged commits ahead (verify yourself: `git log -1`,
-  `git tag --points-at HEAD`, signature).
+  row`). The local HEAD may be ahead by untagged docs/audit commits — verify
+  yourself: `git log -1`, `git tag --points-at HEAD`, `git status -sb`,
+  signature; record an untagged HEAD as an open release item.
   Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600..800 Ry
@@ -230,8 +231,9 @@ verdict.
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 19; `test_genesis` 22;
-  `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
-  `test/test_types.py` (snapshot: 53 errors <= 55 baseline, 25 files).
+  `test_docs` 100%; `ruff check src test` and the mypy/type ratchet in
+  `test/test_types.py` are checked only where the tools are installed: the
+  runtime image may lack them (`test_types` -> `SKIP`, not a PASS).
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Use the default **Cu** system in `src/config.json`: the offline suite builds

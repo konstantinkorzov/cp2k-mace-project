@@ -205,7 +205,8 @@ def _summary_block(summary, note=""):
         if s.get("converged") is False:
             flags.append("<span class='flag-x'>BFGS not converged</span>")
         for issue in (s.get("geometry_issues") or []):
-            flags.append(f"<span class='flag-x'>{issue}</span>")
+            flags.append("<span class='flag-x'>"
+                         + html_lib.escape(str(issue)) + "</span>")
         if s.get("final_error"):
             err = html_lib.escape(str(s.get("final_error") or ""))
             flags.append("<span class='flag-x' title='" + err
@@ -251,7 +252,8 @@ def _summary_block(summary, note=""):
     charts = _svg_energy_curve(summary) + _svg_delta2(summary)
     return (
         "<h3>Minima by size</h3>"
-        + (f"<div class='note'>{note}</div>" if note else "")
+        + (f"<div class='note'>{html_lib.escape(str(note))}</div>"
+           if note else "")
         + "<div class='note'>DFT E/n is the best chain frame of that size "
           "(the same energy scale as E). Gap and magnetic moment: final CP2K "
           "single point + gap pass on the BFGS minimum for every non-extrapolated "
@@ -395,7 +397,7 @@ def generate_html(structures, output_path, summary=None, note=""):
         dists = compute_distances(s["atoms"])
         
         info_lines = [
-            f"<b>Cluster:</b> {formula}",
+            f"<b>Cluster:</b> {html_lib.escape(formula)}",
             f"<b>Atoms:</b> {s['n_atoms']}",
         ]
         # Show dim only when it is >= 0 (optimized structures may have -1)
@@ -406,7 +408,8 @@ def generate_html(structures, output_path, summary=None, note=""):
             pair_els = [el for el, _, _, _ in s["atoms"]]
             pair = (f"{pair_els[0]}-{pair_els[1]}"
                     if len(pair_els) == 2 else "Atom-atom")
-            info_lines.append(f"<b>{pair} distance:</b> {dists['single']:.4f} Å")
+            info_lines.append(f"<b>{html_lib.escape(pair)} distance:</b> "
+                              f"{dists['single']:.4f} Å")
         elif "min" in dists:
             info_lines.append(f"<b>Min distance:</b> {dists['min']:.4f} Å")
             info_lines.append(f"<b>Max distance:</b> {dists['max']:.4f} Å")
@@ -493,7 +496,8 @@ def generate_html(structures, output_path, summary=None, note=""):
 
         for issue in (row.get("geometry_issues") or []):
             info_lines.append(
-                f"<b style='color:#ff9966;'>Geometry warning:</b> {issue}")
+                "<b style='color:#ff9966;'>Geometry warning:</b> "
+                + html_lib.escape(str(issue)))
         a = row.get("analysis") or {}
         if a.get("n_atoms"):
             env = a.get("environments") or {}
@@ -547,7 +551,15 @@ def generate_html(structures, output_path, summary=None, note=""):
             "info_html": "<br>".join(info_lines)
         })
 
+    # Safe inside <script>: escape only the script-closing and comment
+    # delimiters (not every "</" in info_html), so "</script>" in a model
+    # note or an atom label cannot end the script element.
     structures_json = json.dumps(js_structures)
+    structures_json = re.sub(
+        r"</script",
+        lambda m: m.group(0)[:1] + "\\/" + m.group(0)[2:],
+        structures_json, flags=re.IGNORECASE)
+    structures_json = structures_json.replace("<!--", "\\u003c!--")
     summary_html = (_summary_block(summary or [], note)
                     + _analysis_block(summary or []))
 

@@ -141,6 +141,25 @@ def main():
               loaded.get("cp2k", {}).get("template_deadline_sec") == 3600
               and loaded.get("cp2k", {}).get("omp_threads") == 0
               and loaded.get("verbose_cp2k") is False, loaded)
+
+        print("--- invalid overlay values fail with SystemExit, not a traceback ---")
+        bad_path = os.path.join(tmp, "bad_config.json")
+        bad_over = os.path.join(tmp, "bad_overlay.json")
+        with open(bad_path, "w", encoding="utf-8") as f:
+            json.dump(base, f)
+        with open(bad_over, "w", encoding="utf-8") as f:
+            json.dump({"system": {"name": "Cu",
+                                  "composition": {"Cu": "x"}}}, f)
+        bad_cfg = Config.load(bad_path, bad_over)
+        clean_exit = ""
+        try:
+            config_load.load(bad_cfg, tmp, tr=lambda s: s)
+        except SystemExit as e:
+            clean_exit = str(e)
+        except Exception as e:  # noqa: BLE001
+            clean_exit = "WRONG " + type(e).__name__ + ": " + str(e)
+        check("a non-integer composition count raises SystemExit",
+              clean_exit.startswith("system.composition:"), clean_exit)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

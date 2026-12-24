@@ -111,6 +111,33 @@ def _row(n, **kw):
     return row
 
 
+def test_report_escaping():
+    """Operator/CLI strings never become markup or close the script tag."""
+    print("--- report escapes note, atom labels and script JSON ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        xyz = os.path.join(tmp, "m.xyz")
+        label = "</script><script>alert('label')</script>"
+        with open(xyz, "w", encoding="utf-8") as f:
+            f.write("2\nenergy=-10 n_atoms=2 dim=3\n")
+            f.write(f"{label} 0 0 0\n")
+            f.write("Cu 2.3 0 0\n")
+        note = "<img src=x onerror=alert(1)>"
+        summary = [_row(2, geometry_issues=["<b>issue</b>"])]
+        html = xyz_to_html.structure_to_html(
+            xyz, os.path.join(tmp, "p.html"), summary=summary, note=note)
+        text = open(html, encoding="utf-8").read()
+        check("the model note is HTML-escaped",
+              "<img src=x" not in text and "&lt;img src=x" in text)
+        check("geometry issues are HTML-escaped",
+              "<b>issue</b>" not in text and "&lt;b&gt;issue&lt;/b&gt;" in text)
+        check("atom labels/formula are HTML-escaped in the info block",
+              "&lt;/script&gt;" in text
+              and "</script><script>alert" not in text)
+        check("script JSON cannot contain a raw closing script tag",
+              "<\\/script" in text
+              and "</script><script>alert" not in text)
+
+
 def test_report_fallbacks():
     print("--- final DFT failure falls back to pre-MACE DFT and is marked ---")
     with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +225,7 @@ def main():
     test_checkpoint()
     test_final_dft_max()
     test_report_fallbacks()
+    test_report_escaping()
     test_pipeline_helpers()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

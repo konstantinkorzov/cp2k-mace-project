@@ -5,9 +5,12 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot (2026-12-24):** branch `v30.1`, HEAD = latest signed tag
+> **Snapshot (2026-12-24):** branch `v30.1`, `origin/main` = signed tag
 > `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
-> steps in a row`), tree clean, no untagged commits ahead. Fork `v32`
+> steps in a row`). The local HEAD may be several untagged docs/audit commits
+> ahead of `origin/main` — check `git log -1`, `git tag --points-at HEAD`,
+> `git status -sb`; record an untagged HEAD as an open release item, not as a
+> code finding. Fork `v32`
 > (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `TX_VERSION = 8`, `PROPS_VERSION = 2`; profile floor
@@ -726,9 +729,11 @@ round-5 regressions).
   `test/test_mace_analysis.py`, `test/test_health_metrics.py`,
   `test/test_multiplicity_policy.py`, `test/test_template_relevance.py`,
   `test/check_project.py --no-cp2k` (snapshot PASS=111; re-run the full CP2K
-  suite), `test/test_docs.py` (100%), `ruff check src test` clean, mypy ratchet
-  in `test/test_types.py` (snapshot: 53 errors <= 55 baseline, 25 files; verify
-  yourself).
+  suite), `test/test_docs.py` (100%). `ruff check src test` and the mypy
+  ratchet in `test/test_types.py` need mypy/ruff installed: the runtime image
+  may lack them (`test_types` prints `SKIP`; that is not a PASS but an
+  unverified item). Run them in a dev/CI environment that has the tools and
+  record the result; do not quote a mypy counter without re-checking.
 
 ## 4. Invariants that must hold (not findings; violations are)
 

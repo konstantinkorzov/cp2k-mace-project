@@ -69,6 +69,8 @@ def load(cfg, results_root: str, *, tr):
     _require(cfg, ["system"])
 
     system = cfg.get("system") or {}
+    if not isinstance(system, dict):
+        raise SystemExit("system: expected an object with name/composition/atom_diameter")
     # 3 digits, truncation - see consensus.DIAMETER_DECIMALS. The value is already
     # canonical: it goes to the generator, the header and the worker config.
     try:
@@ -83,7 +85,20 @@ def load(cfg, results_root: str, *, tr):
             + tr("slug: latin letters, digits, . _ - (e.g. cu3, al2o3).") + " "
             + tr("The formula is set in system.composition, not in the name"))
     comp = system.get("composition") or cfg.get("composition") or {}
-    comp = {str(k): int(v) for k, v in comp.items()}
+    try:
+        if not isinstance(comp, dict):
+            raise TypeError("expected an object {element: count}")
+        parsed = {}
+        for sym, count in comp.items():
+            if isinstance(count, bool):
+                raise TypeError(f"count for {sym!r} must be an integer")
+            n = int(count)
+            if n < 1:
+                raise ValueError(f"count for {sym!r} must be positive")
+            parsed[str(sym)] = n
+        comp = parsed
+    except (TypeError, ValueError, AttributeError) as e:
+        raise SystemExit(f"system.composition: {e}") from None
     if not comp:
         if not chain.SYMBOL_RE.match(name):
             raise SystemExit(

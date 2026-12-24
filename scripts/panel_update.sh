@@ -185,6 +185,12 @@ fi
 if ! merge_saved_settings; then
     exit 1
 fi
+# The overlay is written; the temporary copy of the old settings is no longer
+# needed (a failed merge above keeps it for manual recovery and says where).
+if [ -n "$SAVE_DIR" ]; then
+    rm -rf "$SAVE_DIR"
+    SAVE_DIR=""
+fi
 
 # Signal the whole group of every role; the fallback covers a role that is not a
 # group leader (started by hand from a shell).

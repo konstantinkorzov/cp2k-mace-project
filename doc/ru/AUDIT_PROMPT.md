@@ -5,9 +5,12 @@
 
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
-> **Снимок (2026-12-24):** ветка `v30.1`, HEAD = последний подписанный тег
+> **Снимок (2026-12-24):** ветка `v30.1`, `origin/main` = подписанный тег
 > `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
-> steps in a row`), дерево чистое, неподписанных коммитов впереди нет.
+> steps in a row`). Локальный HEAD может быть на несколько неподписанных
+> docs/audit-коммитов впереди `origin/main` — проверьте `git log -1`,
+> `git tag --points-at HEAD`, `git status -sb`; неподписанный HEAD фиксируйте
+> как открытый релизный пункт, а не как находку в коде.
 > Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `TX_VERSION = 8`, `PROPS_VERSION = 2`; пол профиля
@@ -727,9 +730,11 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_mace_analysis.py`, `test/test_health_metrics.py`,
   `test/test_multiplicity_policy.py`, `test/test_template_relevance.py`,
   `test/check_project.py --no-cp2k` (снимок PASS=111; полный с CP2K
-  перезапустите), `test/test_docs.py` (100%), `ruff check src test` чисто,
-  ratchet mypy в `test/test_types.py` (снимок: 53 ошибки <= 55 baseline, 25
-  файлов; проверьте сами).
+  перезапустите), `test/test_docs.py` (100%). `ruff check src test` и ratchet
+  mypy в `test/test_types.py` требуют установленных mypy/ruff: в runtime-образе
+  их может не быть (`test_types` печатает `SKIP`, это не PASS, а непроверенный
+  пункт). Запускайте в dev/CI с установленными инструментами и фиксируйте
+  результат; не приводите счётчик mypy без перепроверки.
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -1058,19 +1063,22 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Снимок на момент написания (v32 fork, 2026-12-20): `test_zero_trust` 551
-проверка, `attack_suite` 89, `test_secure` 24, `test_reorg_window` 96,
-`test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 59,
-`test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
-`test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
-`test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
-`test_v301_client` 42, `test_v301_runner` 19, `test_v301_compute` 21,
-`test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
-`test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
-`test_profile_v3` 49, `test_update_settings` 19, `test_genesis` 22,
-`test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=101, полный с CP2K PASS=108 (профиль v32; перезапустите), `ruff`
-чисто; ratchet mypy в `test/test_types.py` (53 ошибки <= 55 baseline, 25 файлов).
+Числа — снимок 2026-12-24 (проверьте сами; полный `check_project` с CP2K
+запустите отдельно): `test_zero_trust` 551, `attack_suite` 89, `test_secure`
+24, `test_reorg_window` 96, `test_scf_ladder` 124, `test_v301_templates` 71,
+`test_v301_service` 93, `test_v301_protocol` 53, `test_v301_block` 31,
+`test_v301_audit` 12, `test_audit_fixes` 12, `test_branch_rollback` 43,
+`test_newborn_sync` 38, `test_push_sync` 20, `test_lazy_parallel` 36,
+`test_snapshot_sync` 25, `test_v301_client` 42, `test_v301_runner` 19,
+`test_v301_compute` 21, `test_worker_status` 16, `test_worker_resume` 60,
+`test_v31_gap` 30, `test_geometry_v8` 48, `test_geometry_v8_chemistry` 61,
+`test_geometry_v8_dispatch` 38, `test_profile_v3` 49,
+`test_update_settings` 19, `test_local_config_overlay` 13,
+`test_multi_element_serving` 13, `test_audit_2026_12_21` 13,
+`test_genesis` 22, `test_work_gated_branch` 37, `test_local_finality` 17,
+`test_docs` 100%, `check_project --no-cp2k` PASS=111. `ruff`/`mypy`
+(`test/test_types.py`) проверяются только там, где они установлены; в
+runtime-образе их может не быть (`test_types` → `SKIP`, это не PASS).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый
