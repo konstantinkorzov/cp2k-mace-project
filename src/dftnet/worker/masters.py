@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..core import log, netpolicy
+from ..core import log, netpolicy, quarantine
 from ..transport import secure, selfinfo
 
 PEER_REFRESH_SEC = 60    # how often to ping masters and refresh the list
@@ -65,21 +65,35 @@ MAX_MASTERS = 32         # how many master addresses the worker keeps
 # (get_masters): the worker is a client without a port, it cannot learn
 MIN_ALIVE_MASTERS = int(os.environ.get("WORKER_MIN_ALIVE_MASTERS") or 3)
 MASTER_ALIVE_SEC = int(os.environ.get("WORKER_MASTER_ALIVE_SEC") or 180)
-# After this many failed pings a master is quarantined for five minutes: the
-# worker stops asking it for work, registering on it and uploading states
-# instead of paying a connect timeout on every cycle (mirrors the master's
-# peer quarantine). One success clears the counter.
+# After this many failed pings a master is quarantined. The quarantine grows
+# exponentially (300, 600, 1200, 3600, 5200, 10400 s) and after the last
+# round the address is removed from the master list completely. A success at
+# any trial clears the counter (mirrors the master's peer quarantine).
 MASTER_QUARANTINE_FAILS = int(
     os.environ.get("WORKER_MASTER_QUARANTINE_FAILS") or 3)
-MASTER_QUARANTINE_SEC = int(
-    os.environ.get("WORKER_MASTER_QUARANTINE_SEC") or 300)
+MASTER_QUARANTINE_SCHEDULE = quarantine.NO_RESPONSE_BACKOFF
+# Kept for callers/tests that only need the first delay.
+MASTER_QUARANTINE_SEC = MASTER_QUARANTINE_SCHEDULE[0]
 GOSSIP_PER_MASTER = 8    # how many addresses to ask one master for
 
 
 _MASTER_STATE: dict[str, dict] = {}
+# Addresses removed after the last quarantine round: gossip must not bring
+# them straight back into the list during this run.
+_REMOVED: set[str] = set()
 # The first refresh drops our own address from the list once; gossip additions
 # are checked one by one.
 _SELF_CHECKED = False
+
+
+def _state(url: str) -> dict:
+    """Per-master liveness/quarantine record (created on demand)."""
+    st = _MASTER_STATE.setdefault(
+        str(url), {"last_ok": 0.0, "fails": 0, "level": 0, "down_until": 0.0})
+    st.setdefault("fails", 0)
+    st.setdefault("level", 0)
+    st.setdefault("down_until", 0.0)
+    return st
 
 
 def is_quarantined(url: str, now: float | None = None) -> bool:
@@ -245,12 +259,13 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     # leave them alone. When it expires the next refresh gives a fresh trial.
     to_ping = []
     for url in masters:
-        st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
+        st = _state(url)
         if float(st.get("down_until") or 0.0) > now:
             continue
         if st.get("down_until"):
+            # The cooldown is over: one trial ping. The level is kept, so a
+            # failure escalates to the next (longer) quarantine round.
             st["down_until"] = 0.0
-            st["fails"] = 0
         to_ping.append(url)
 
     def ping(url):
@@ -265,22 +280,51 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         return url, ok
 
     alive = []
+    to_remove: list[str] = []
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(to_ping)))) as ex:
         for url, ok in ex.map(ping, to_ping):
-            st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
+            st = _state(url)
             if ok:
+                was_level = int(st.get("level") or 0)
                 st["last_ok"] = now
                 st["fails"] = 0
+                st["level"] = 0
                 st["down_until"] = 0.0
+                _REMOVED.discard(url)
                 alive.append(url)
+                if was_level:
+                    logger.info(
+                        f"Master {url} answers again after quarantine "
+                        f"(level {was_level})")
             else:
                 st["fails"] = int(st.get("fails") or 0) + 1
-                if st["fails"] >= MASTER_QUARANTINE_FAILS:
-                    st["down_until"] = now + MASTER_QUARANTINE_SEC
-                    logger.warning(
-                        f"Master {url} is quarantined for "
-                        f"{MASTER_QUARANTINE_SEC} s after "
-                        f"{st['fails']} failed ping(s)")
+                level = int(st.get("level") or 0)
+                if level > 0:
+                    level += 1          # a failed trial after a quarantine
+                elif st["fails"] >= MASTER_QUARANTINE_FAILS:
+                    level = 1
+                else:
+                    level = 0
+                if not level:
+                    continue
+                wait = quarantine.backoff_for_level(
+                    level, MASTER_QUARANTINE_SCHEDULE)
+                if wait is None:
+                    to_remove.append(url)
+                    continue
+                st["level"] = level
+                st["down_until"] = now + wait
+                logger.warning(
+                    f"Master {url} is quarantined for {wait} s after "
+                    f"{st['fails']} failed ping(s) "
+                    f"(level {level}/{len(MASTER_QUARANTINE_SCHEDULE)})")
+    for url in to_remove:
+        masters[:] = [m for m in masters if m != url]
+        _MASTER_STATE.pop(url, None)
+        _REMOVED.add(url)
+        logger.warning(
+            f"Master {url} is removed from the server list after "
+            f"{len(MASTER_QUARANTINE_SCHEDULE)} quarantine round(s)")
     alive.sort(key=lambda u: -float(
         (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
     dead = [u for u in masters if u not in alive]
@@ -310,6 +354,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
             for raw in urls:
                 u = str(raw).strip().rstrip("/")
                 if (not u or u in masters or u in added or u in candidates
+                        or u in _REMOVED
                         or len(masters) + len(added) + len(candidates)
                         >= MAX_MASTERS):
                     continue
@@ -335,8 +380,8 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
             added = [u for u in added if u not in dropped_dup]
         if added:
             logger.info(f"Learned new masters: {', '.join(added)}")
-    if dead:
-        logger.info(f"Masters did not answer: {', '.join(dead)}")
+    # Per-cycle "Masters did not answer" is not logged: a dead address is
+    # reported once per quarantine level (or removal) above, not every cycle.
     return added
 
 
@@ -363,7 +408,8 @@ def discover_peers(masters: list[str], logger, http=None) -> list[str]:
                 continue
             for peer in (r.json().get("peers") or []):
                 u = str(peer).strip().rstrip("/")
-                if not u or u in masters or len(masters) >= MAX_MASTERS:
+                if (not u or u in masters or u in _REMOVED
+                        or len(masters) >= MAX_MASTERS):
                     continue
                 # The address came from a foreign node and the request is made by us:
                 # non-http(s) schemes and link-local/metadata are rejected (audit 8, M4).

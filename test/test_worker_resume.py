@@ -567,15 +567,16 @@ def background_refresh_tests():
 
 
 def quarantine_tests():
-    print("--- dead masters are quarantined for five minutes ---")
+    print("--- dead masters: exponential quarantine and removal ---")
     from dftnet.worker import masters as wm
 
     old_fails = wm.MASTER_QUARANTINE_FAILS
-    old_sec = wm.MASTER_QUARANTINE_SEC
+    old_sched = wm.MASTER_QUARANTINE_SCHEDULE
     old_allowed = wm.netpolicy.fetch_allowed
     wm._MASTER_STATE.clear()
+    wm._REMOVED.clear()
     wm.MASTER_QUARANTINE_FAILS = 3
-    wm.MASTER_QUARANTINE_SEC = 300
+    wm.MASTER_QUARANTINE_SCHEDULE = (300, 600, 1200, 3600, 5200, 10400)
     wm.netpolicy.fetch_allowed = lambda url: True
 
     class Resp:
@@ -602,12 +603,13 @@ def quarantine_tests():
     class Log:
         def __init__(self):
             self.warnings = []
+            self.infos = []
 
         def warning(self, message, *args, **kwargs):
             self.warnings.append(str(message))
 
         def info(self, message, *args, **kwargs):
-            pass
+            self.infos.append(str(message))
 
     masters = ["http://good:8000", "http://dead:8000"]
     http = Http()
@@ -615,43 +617,73 @@ def quarantine_tests():
     try:
         for _ in range(3):
             wm.refresh_masters(masters, log, http)
-        check("a master failing 3 pings is quarantined for 5 minutes",
+        st = wm._MASTER_STATE["http://dead:8000"]
+        check("3 failed pings quarantine for 300 s (level 1)",
               wm.is_quarantined("http://dead:8000")
               and not wm.is_quarantined("http://good:8000")
               and wm.usable_masters(masters) == ["http://good:8000"]
-              and any("quarantined" in w for w in log.warnings),
-              (wm._MASTER_STATE, log.warnings))
+              and st.get("level") == 1
+              and 0 < st["down_until"] - time.time() <= 300
+              and any("quarantined for 300 s" in w for w in log.warnings),
+              (st, log.warnings))
         http.calls.clear()
         wm.refresh_masters(masters, log, http)
         pings = [u for u, _t in http.calls if u.endswith("/chain/height")]
         check("a quarantined master is not pinged",
               not any("dead" in u for u in pings)
               and any("good" in u for u in pings), pings)
+        check("no per-cycle 'Masters did not answer' line",
+              not any("Masters did not answer" in m for m in log.infos),
+              log.infos)
 
-        # The cooldown is over: one fresh trial, not an immediate re-ban.
-        st = wm._MASTER_STATE["http://dead:8000"]
+        schedule = (300, 600, 1200, 3600, 5200, 10400)
+        for level, wait in enumerate(schedule[1:], start=2):
+            st["down_until"] = time.time() - 1
+            wm.refresh_masters(masters, log, http)
+            st = wm._MASTER_STATE["http://dead:8000"]
+            check(f"failed trial escalates to level {level}: {wait} s",
+                  st.get("level") == level
+                  and 0 < st["down_until"] - time.time() <= wait
+                  and any(f"quarantined for {wait} s" in w
+                          for w in log.warnings),
+                  (level, st, log.warnings[-3:]))
         st["down_until"] = time.time() - 1
-        http.calls.clear()
         wm.refresh_masters(masters, log, http)
-        pings = [u for u, _t in http.calls if u.endswith("/chain/height")]
-        check("after the cooldown the master is tried again once",
-              any("dead" in u for u in pings)
-              and not wm.is_quarantined("http://dead:8000")
-              and wm._MASTER_STATE["http://dead:8000"]["fails"] == 1,
-              (pings, wm._MASTER_STATE.get("http://dead:8000")))
-        http.dead.clear()
-        wm.refresh_masters(masters, log, http)
-        check("a recovered master clears its failure count",
-              not wm.is_quarantined("http://dead:8000")
-              and wm._MASTER_STATE["http://dead:8000"]["fails"] == 0
-              and wm.usable_masters(masters) == masters,
-              wm._MASTER_STATE.get("http://dead:8000"))
+        check("after the last round the master is removed from the list",
+              "http://dead:8000" not in masters
+              and "http://good:8000" in masters
+              and "http://dead:8000" not in wm._MASTER_STATE
+              and any("removed from the server list" in w
+                      for w in log.warnings)
+              and not wm.usable_masters(masters) == [],
+              (masters, log.warnings[-2:]))
+        check("a removed master is not re-added by gossip",
+              "http://dead:8000" in wm._REMOVED)
+
+        # A master that answers at its trial is cleared, not removed.
+        masters2 = ["http://good:8000", "http://flaky:8000"]
+        http.dead = {"http://flaky:8000"}
+        for _ in range(3):
+            wm.refresh_masters(masters2, log, http)
+        st2 = wm._MASTER_STATE["http://flaky:8000"]
+        check("a second dead master starts its own 300 s quarantine",
+              wm.is_quarantined("http://flaky:8000")
+              and st2.get("level") == 1, st2)
+        http.dead.discard("http://flaky:8000")
+        st2["down_until"] = time.time() - 1
+        wm.refresh_masters(masters2, log, http)
+        check("a recovered master clears its counter and level",
+              not wm.is_quarantined("http://flaky:8000")
+              and wm._MASTER_STATE["http://flaky:8000"]["fails"] == 0
+              and wm._MASTER_STATE["http://flaky:8000"]["level"] == 0
+              and wm.usable_masters(masters2) == masters2,
+              wm._MASTER_STATE.get("http://flaky:8000"))
     finally:
         wm.MASTER_QUARANTINE_FAILS = old_fails
-        wm.MASTER_QUARANTINE_SEC = old_sec
+        wm.MASTER_QUARANTINE_SCHEDULE = old_sched
         wm.netpolicy.fetch_allowed = old_allowed
         wm._MASTER_STATE.clear()
-
+        wm._REMOVED.clear()
 
 def fast_timeout_tests(tmp):
     print("--- state upload fails fast on an unreachable master ---")

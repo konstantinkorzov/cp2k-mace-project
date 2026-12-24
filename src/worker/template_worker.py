@@ -154,7 +154,8 @@ def main() -> int:
             return dict(sessions.get(master) or {})
 
     def usable_network_masters() -> list[str]:
-        """Masters not in the 5-minute quarantine (all when none is usable)."""
+        """Masters not in quarantine (exponential 300..10400 s, then removed);
+        all are returned when none is usable so an isolated worker keeps trying."""
         active = worker_masters.usable_masters(masters)
         return active or list(masters)
 

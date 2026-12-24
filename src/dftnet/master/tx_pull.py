@@ -67,10 +67,17 @@ def _client(client: Callable[[], Any] | None) -> Any:
 
 
 def _peers(cfg: dict) -> list[str]:
-    """Configured peers: normalised, deduplicated, capped."""
+    """Configured peers: normalised, deduplicated, capped, not quarantined."""
+    try:
+        from .peer_budget import app_bad_peers
+        bad = app_bad_peers()
+    except Exception:  # noqa: BLE001 - a pull without the book is still safe
+        bad = None
     out: list[str] = []
     for raw in (cfg or {}).get("peers") or []:
         peer = str(raw).strip().rstrip("/")
+        if bad is not None and bad.bad(peer):
+            continue
         if peer and peer not in out:
             out.append(peer)
         if len(out) >= MAX_PEERS:

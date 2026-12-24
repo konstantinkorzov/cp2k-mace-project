@@ -79,10 +79,17 @@ def publish(cfg: dict, tx: Any) -> bool:
     except Exception:  # noqa: BLE001 - a malformed tx is not ours to announce
         return False
     peers = []
+    try:
+        from .peer_budget import app_bad_peers
+        bad = app_bad_peers()
+    except Exception:  # noqa: BLE001
+        bad = None
     for peer in (cfg or {}).get("peers") or []:
         # Normalise for dedup and for the URL: `host:port/` and `host:port` are
         # the same peer, and `//tx/submit` must not appear.
         peer = str(peer).strip().rstrip("/")
+        if bad is not None and bad.bad(peer):
+            continue
         if peer and peer not in peers:
             peers.append(peer)
     peers = peers[:FANOUT]
@@ -172,7 +179,14 @@ def _send(item: dict) -> list[str]:
     """Post one tx to its peers; return the peers worth a retry."""
     txid = str(item.get("txid") or "")
     retry: list[str] = []
+    try:
+        from .peer_budget import app_bad_peers
+        bad = app_bad_peers()
+    except Exception:  # noqa: BLE001
+        bad = None
     for peer in item.get("peers") or []:
+        if bad is not None and bad.bad(peer):
+            continue                 # a quarantined (dead) peer is not poked
         url = f"{peer}/tx/submit"
         try:
             response = peer_http.post(url, json_body={"tx": item.get("tx")},

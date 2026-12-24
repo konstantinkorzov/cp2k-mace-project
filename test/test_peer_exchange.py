@@ -18,7 +18,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master import gossip, peerloop  # noqa: E402
+from dftnet.master import gossip, peer_budget, peerloop  # noqa: E402
 from dftnet.transport import secure, seen, selfinfo  # noqa: E402
 from dftnet.transport.http import SecureASGIMiddleware  # noqa: E402
 
@@ -117,7 +117,7 @@ def make_loop(root, client, *, bad_peers=None, peers=None, secure_mod=secure):
         cfg, client=lambda: client, secure=secure_mod,
         sync_one=lambda p: {"accepted": 0},
         bad_peer=lambda p, w: None, persist_peers=persist,
-        liveness=Live(), bad_peers=bad_peers or Bad(),
+        liveness=Live(), bad_peers=bad_peers if bad_peers is not None else Bad(),
         local_height=lambda: 1)
     return loop, persisted
 
@@ -249,6 +249,65 @@ def main():
     check("a call without the header records nothing",
           (asyncio.run(middleware(dict(scope, headers=[]), receive, send))
            is None) and seen.size() == 0)
+
+    print("--- 6b. dead peers: exponential quarantine and removal ---")
+    with tempfile.TemporaryDirectory() as root:
+        bad = peer_budget.BadPeers()
+        loop, persisted = make_loop(
+            root, FakeClient(), bad_peers=bad,
+            peers=["http://good:8000", "http://dead:8000"])
+        orig_get = peerloop.peer_http.get
+        orig_sched = peerloop.PEER_QUARANTINE_SCHEDULE
+        dead_calls = []
+
+        class _H:
+            status_code = 200
+
+            def json(self):
+                return {"element": "Cu", "height": 1,
+                        "head_sha256": "ab" * 32}
+
+        def fake_get(url, params=None, timeout=None, **kw):
+            if "dead" in url:
+                dead_calls.append(url)
+                raise OSError("connection timed out")
+            return _H()
+
+        peerloop.peer_http.get = fake_get
+        peerloop.PEER_QUARANTINE_SCHEDULE = (300, 600, 1200, 3600, 5200, 10400)
+        try:
+            for _ in range(3):
+                loop.ping_peers()
+            check("3 failed pings quarantine a dead peer for 300 s",
+                  bad.bad("http://dead:8000")
+                  and not bad.bad("http://good:8000")
+                  and loop._levels().get("http://dead:8000") == 1,
+                  (dict(bad), loop._levels()))
+            dead_calls.clear()
+            loop.ping_peers()
+            check("a quarantined peer is not pinged",
+                  dead_calls == [], dead_calls)
+            schedule = (300, 600, 1200, 3600, 5200, 10400)
+            for level, wait in enumerate(schedule[1:], start=2):
+                bad["http://dead:8000"] = time.time() - 1
+                loop.ping_peers()
+                check(f"failed trial escalates to level {level}: {wait} s",
+                      loop._levels().get("http://dead:8000") == level
+                      and 0 < bad["http://dead:8000"] - time.time() <= wait,
+                      (level, loop._levels(), dict(bad)))
+            bad["http://dead:8000"] = time.time() - 1
+            loop.ping_peers()
+            check("after the last round the peer is removed and persisted",
+                  "http://dead:8000" not in loop.cfg["peers"]
+                  and "http://good:8000" in loop.cfg["peers"]
+                  and persisted and "http://dead:8000" not in persisted[-1]
+                  and "http://dead:8000" not in bad,
+                  (loop.cfg["peers"], persisted[-1:] if persisted else []))
+            check("a removed peer is not re-added by gossip",
+                  "http://dead:8000" in loop._removed())
+        finally:
+            peerloop.peer_http.get = orig_get
+            peerloop.PEER_QUARANTINE_SCHEDULE = orig_sched
 
     print("--- 7. url_of ---")
     check("a host:port becomes http://host:port",

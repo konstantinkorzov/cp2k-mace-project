@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from ..core import log, netpolicy
+from ..core import log, netpolicy, quarantine
 from ..transport import seen, selfinfo
 from . import gossip, peer_http
 from . import peers as peer_liveness
@@ -41,6 +41,14 @@ PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
 PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
 PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
 PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
+# A dead peer is quarantined for 300, 600, 1200, 3600, 5200, 10400 s and
+# then removed from the peer list; one answer clears its counter.
+PEER_QUARANTINE_SCHEDULE = quarantine.NO_RESPONSE_BACKOFF
+_NO_RESPONSE_MARKERS = (
+    "timed out", "timeout", "connection refused", "connection failed",
+    "connection reset", "name resolution failed", "unreachable",
+    "no route", "max retries", "failed to establish", "connecttimeout",
+    "readtimeout")
 # How many master addresses are accepted from a worker submission and how often
 # (a cap is needed: otherwise a result submission becomes an SSRF probe channel).
 WORKER_GOSSIP_MAX = 8
@@ -97,11 +105,98 @@ class PeerLoop:
         self._announce_lock = threading.Lock()
         self._announce_last = 0.0
         self.sync_active = threading.Event()
+        # Dead-peer quarantine: normalized peer -> quarantine level, and a
+        # tombstone set so gossip cannot re-add a removed address at once.
+        self._dead_levels: dict[str, int] = {}
+        self._dead_fails: dict[str, int] = {}
+        self._removed_peers: set[str] = set()
 
     # ---------------- liveness ----------------
+    def _levels(self) -> dict[str, int]:
+        levels = getattr(self, "_dead_levels", None)
+        if levels is None:
+            levels = {}
+            self._dead_levels = levels
+        return levels
+
+    def _fails_map(self) -> dict[str, int]:
+        fails = getattr(self, "_dead_fails", None)
+        if fails is None:
+            fails = {}
+            self._dead_fails = fails
+        return fails
+
+    def _removed(self) -> set[str]:
+        removed = getattr(self, "_removed_peers", None)
+        if removed is None:
+            removed = set()
+            self._removed_peers = removed
+        return removed
+
+    @staticmethod
+    def _is_no_response(message) -> bool:
+        text = str(message or "").lower()
+        return any(marker in text for marker in _NO_RESPONSE_MARKERS)
+
+    def quarantine_no_response(self, peer: str, why: str = "",
+                               now: float | None = None) -> bool:
+        """Quarantine a peer that did not answer; True when it is removed.
+
+        The delay grows 300 -> 600 -> 1200 -> 3600 -> 5200 -> 10400 s; after
+        the last round the peer is removed from cfg['peers'] and peers.json.
+        One line per transition keeps the master log quiet.
+        """
+        now = time.time() if now is None else now
+        norm = peer_liveness.normalize(str(peer))
+        levels = self._levels()
+        level = int(levels.get(norm, 0)) + 1
+        wait = quarantine.backoff_for_level(level, PEER_QUARANTINE_SCHEDULE)
+        if wait is None:
+            levels.pop(norm, None)
+            self._fails_map().pop(norm, None)
+            self._removed().add(norm)
+            peers = list(self.cfg.get("peers") or [])
+            kept = [p for p in peers
+                    if peer_liveness.normalize(str(p)) != norm]
+            if kept != peers:
+                self.cfg["peers"] = kept
+                persist = getattr(self, "persist_peers", None)
+                if callable(persist):
+                    try:
+                        persist(kept)
+                    except Exception as e:  # noqa: BLE001
+                        log.event(f"[Peer] ! peers.json after removal: {e}",
+                                  event="peer.persist_failed", level="warn")
+            try:
+                self.bad_peers.pop(norm, None)
+            except (AttributeError, TypeError) as e:
+                log.event(f"[Peer] {norm}: bad-peer cleanup: {e}",
+                          event="peer.quarantine_cleanup", level="debug")
+            log.event(
+                f"[Peer] {norm}: did not answer ({str(why or 'no answer')[:120]}) "
+                f"after {level - 1} quarantine round(s) - removed from the peer list",
+                event="peer.removed", level="warn", peer=norm)
+            return True
+        levels[norm] = level
+        try:
+            self.bad_peers.mark(norm, wait)
+        except TypeError:
+            self.bad_peers.mark(norm, float(wait))
+        log.event(
+            f"[Peer] {norm}: did not answer ({str(why or 'no answer')[:120]}) "
+            f"- quarantine {wait} s (level {level}/{len(PEER_QUARANTINE_SCHEDULE)})",
+            event="peer.quarantined", level="warn", peer=norm)
+        return False
+
     def mark_ok(self, url: str) -> None:
         """A peer answered: remember the time and move it up the list."""
-        self.liveness.mark_ok(peer_liveness.normalize(str(url)))
+        norm = peer_liveness.normalize(str(url))
+        self.liveness.mark_ok(norm)
+        self._fails_map().pop(norm, None)
+        self._removed().discard(norm)
+        if self._levels().pop(norm, None):
+            log.event(f"[Peer] {norm}: answers again - quarantine cleared",
+                      event="peer.recovered", level="info", peer=norm)
 
     def mark_fail(self, url: str) -> None:
         """A peer did not answer (it is not quarantined: pings are cheap)."""
@@ -250,6 +345,12 @@ class PeerLoop:
                             behind += 1
                 else:
                     self.mark_fail(peer)
+                    norm = peer_liveness.normalize(peer)
+                    fails = self._fails_map().get(norm, 0) + 1
+                    self._fails_map()[norm] = fails
+                    level = int(self._levels().get(norm, 0))
+                    if level > 0 or fails >= PEER_DEAD_AFTER:
+                        self.quarantine_no_response(peer, "no answer", now)
         self._peer_heights = heights
         self._last_local_height = local
         self.order_peers()
@@ -315,7 +416,7 @@ class PeerLoop:
             if not isinstance(raw, str):
                 continue
             url = peer_liveness.normalize(raw)
-            if not url or url in known or url in add:
+            if not url or url in known or url in add or url in self._removed():
                 continue
             if not netpolicy.url_allowed(url):
                 continue
@@ -349,6 +450,8 @@ class PeerLoop:
                 continue               # our own loopback address
             url = seen.url_of(host, port)
             if url in known or not netpolicy.url_allowed(url):
+                continue
+            if peer_liveness.normalize(url) in self._removed():
                 continue
             if self.bad_peers.bad(peer_liveness.normalize(url)):
                 continue
@@ -461,11 +564,12 @@ class PeerLoop:
         # is their hint); they are verified exactly like a candidate below.
         added = self.learn_seen()
         known = [p.rstrip("/") for p in (self.cfg.get("peers") or [])
-                 if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
+                 if not self.bad_peers.bad(peer_liveness.normalize(p), now)
+                 and peer_liveness.normalize(p) not in self._removed()]
         if len(added) < MAX_GOSSIP_ADD:
             for url in self.promote_candidates(
                     limit=MAX_GOSSIP_ADD - len(added)):
-                if url not in added:
+                if url not in added and peer_liveness.normalize(url) not in self._removed():
                     added.append(url)
         candidates: list[str] = []
         alive = [p for p in known if self.is_alive(p, now)]
@@ -486,7 +590,9 @@ class PeerLoop:
                     # Not confirmed by signature - keep as a candidate, not
                     # active: it may be a master that is currently unreachable.
                     candidates.append(url)
-        fresh = [u for u in added if u not in (self.cfg.get("peers") or [])]
+        fresh = [u for u in added
+                 if u not in (self.cfg.get("peers") or [])
+                 and peer_liveness.normalize(u) not in self._removed()]
         if fresh:
             self.cfg["peers"] = list(self.cfg.get("peers") or []) + fresh
             self.persist_peers(self.cfg["peers"])
@@ -533,6 +639,8 @@ class PeerLoop:
         for peer in list(self.cfg.get("peers") or []):
             if self.bad_peers.bad(peer, now):
                 continue
+            if peer_liveness.normalize(peer) in self._removed():
+                continue
             try:
                 res = self.sync_one(peer)
             except Exception as e:  # noqa: BLE001 - one peer must not stop the round
@@ -557,9 +665,14 @@ class PeerLoop:
                           f"not quarantined, retry later",
                           event="sync.blob_missing", level="warn", peer=peer)
                 continue
-            # Failure - quarantine, so as not to hammer the address every cycle
-            # and not to flood the log.
-            self.bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")
+            # A peer that does not answer gets the exponential quarantine
+            # (and removal after the last round); any other failure is the
+            # old block-level quarantine.
+            err = "; ".join(str(e) for e in (res.get("errors") or ["no blocks"]))
+            if self._is_no_response(err):
+                self.quarantine_no_response(peer, err, now)
+            else:
+                self.bad_peer(peer, f"sync: {err}")
         return out
 
     def peer_heights(self) -> list[tuple[str, int]]:
@@ -599,9 +712,13 @@ class PeerLoop:
 
     def announce_to_peers(self, height: int) -> None:
         """Tell the peers our height; a lost announcement is not an error."""
+        now = time.time()
         for peer in list(self.cfg.get("peers") or []):
+            norm = peer_liveness.normalize(peer)
+            if self.bad_peers.bad(norm, now) or norm in self._removed():
+                continue
             try:
-                peer_http.post(f"{peer_liveness.normalize(peer)}/chain/announce",
+                peer_http.post(f"{norm}/chain/announce",
                                json_body={"height": height,
                                           "element": self.cfg["element"]},
                                timeout=5, client=self.client())
