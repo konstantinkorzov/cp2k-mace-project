@@ -333,6 +333,45 @@ def deadline_policy_tests():
           ev.is_set() and getattr(ev, "reason", "") == "estimate",
           (getattr(ev, "reason", ""), q.warns))
 
+    # Five step-to-step rises of conv in a row cancel the run even while the
+    # energy still falls (live 2026-12-24: ot_diis_full crept up ~2%/step).
+    ev3 = threading.Event()
+    q3 = Q()
+    w3 = _StallWatch(q3, ev3, eps_scf=1e-5, deadline_sec=100000.0,
+                     estimate_steps=5)
+    conv3 = 2.0e-5
+    for i in range(1, 6):          # steps 1..5: 4 rises, not enough
+        w3.info(f"  | {i:4d}   {conv3:.3e}    -100.00000000    -1.00e-05   10.0")
+        conv3 *= 1.02
+    check("four rising steps in a row do not cancel yet",
+          not ev3.is_set(), (getattr(ev3, "reason", ""), q3.warns))
+    w3.info(f"  |    6   {conv3:.3e}    -100.00000000    -1.00e-05   10.0")
+    check("the fifth rising step in a row cancels the run as scf_rising",
+          ev3.is_set() and getattr(ev3, "reason", "") == "scf_rising"
+          and any("SCF convergence is rising" in m for m in q3.warns),
+          (getattr(ev3, "reason", ""), q3.warns[-2:]))
+
+    # A drop resets the counter; reset() (a new ladder rung) does too.
+    ev4 = threading.Event()
+    q4 = Q()
+    w4 = _StallWatch(q4, ev4, eps_scf=1e-5, deadline_sec=100000.0,
+                     estimate_steps=1000)
+    conv4 = 5.0e-5
+    for i in range(1, 5):
+        w4.info(f"  | {i:4d}   {conv4:.3e}    -100.00000000    -1.00e-06   10.0")
+        conv4 *= 1.02
+    conv4 *= 0.9
+    w4.info(f"  |    5   {conv4:.3e}    -100.00000000    -1.00e-06   10.0")
+    for i in range(6, 10):
+        w4.info(f"  | {i:4d}   {conv4:.3e}    -100.00000000    -1.00e-06   10.0")
+        conv4 *= 1.02
+    check("a single drop resets the rising counter",
+          not ev4.is_set(), (getattr(ev4, "reason", ""), q4.warns))
+    w4.reset()
+    w4.info(f"  |   11   {conv4:.3e}    -100.00000000    -1.00e-06   10.0")
+    check("reset() (a new rung) clears the rising counter too",
+          not ev4.is_set(), getattr(ev4, "reason", ""))
+
     ev2 = threading.Event()
     q2 = Q()
     w2 = _StallWatch(q2, ev2, eps_scf=1e-5, deadline_sec=100000.0,

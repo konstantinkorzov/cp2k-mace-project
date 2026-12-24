@@ -327,7 +327,8 @@ def stats_path_of(cfg: dict | None) -> str:
     """stats_path without the env override (kept as one name for callers)."""
     return stats_path(cfg or {})
 # A non-convergence refusal that another strategy may fix.
-RECOVERABLE_CANCEL = ("scf_stall", "scf_plateau", "estimate", "diverged")
+RECOVERABLE_CANCEL = ("scf_stall", "scf_plateau", "scf_rising", "estimate",
+                      "diverged")
 
 STATS_ENV = "WORKER_SCF_STATS_FILE"
 _STATS_LOCK = threading.Lock()

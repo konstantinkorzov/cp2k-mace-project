@@ -29,6 +29,12 @@ _STEP_RE = re.compile(
     r"(?:\s+-?[0-9.eE+-]+\s+([0-9.]+))?")
 STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
 CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
+# A convergence measure that grows for this many steps IN A ROW is a
+# divergence, whatever the energy does: the residual moves away from the
+# solution and the rung will not finish (live 2026-12-24: ot_diis_full rose
+# ~2% per step for 19 steps while the energy still fell, and the run would
+# have sat until the 5400 s deadline).
+CONV_RISING_STEPS = 5
 ENERGY_PROGRESS_TOL = 1.0e-4  # Ha: steady descent over the window is progress
 ESTIMATE_AFTER_STEPS = 5  # extrapolate the convergence speed from this many steps
 SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
@@ -78,6 +84,7 @@ class _StallWatch:
         self._same = 0
         self._last_conv = None
         self._no_progress = 0
+        self._conv_rising = 0
         self._energies: list[float] = []
         self._eps = max(float(eps_scf), 1e-12)
         self._deadline = float(deadline_sec)
@@ -129,6 +136,7 @@ class _StallWatch:
         self._same = 0
         self._last_conv = None
         self._no_progress = 0
+        self._conv_rising = 0
         self._energies = []
         self._first_conv = None
         self._steps_seen = 0
@@ -195,6 +203,24 @@ class _StallWatch:
                     self._logger.info(f"SCF step hook failed: {e}")
             if self._first_conv is None and conv > 0:
                 self._first_conv = conv
+            # The convergence measure grew from step to step for
+            # CONV_RISING_STEPS in a row: the SCF is moving away from the
+            # solution (not a DIIS wobble, which returns). Cancel the rung and
+            # let the ladder try the next algorithm instead of waiting for the
+            # deadline.
+            if self._last_conv is not None and conv > self._last_conv:
+                self._conv_rising += 1
+            else:
+                self._conv_rising = 0
+            if (self._conv_rising >= CONV_RISING_STEPS
+                    and not self._cancel.is_set()):
+                self._logger.warning(
+                    f"SCF convergence is rising for {self._conv_rising} steps "
+                    f"in a row (conv {self._last_conv:.2e} -> {conv:.2e}) - "
+                    f"cancelling the run")
+                self._cancel.reason = "scf_rising"
+                self._cancel.set()
+                return
             # A converged run is real progress; a conv that stops improving
             # (the live Cu4 sat at 9e-5 for 60+ steps while the energy crawled
             # down by 3e-6 per step) is a stuck run even when nothing worsens.
@@ -453,7 +479,7 @@ def compute_with_runner(run_task, cfg, logger,
         if not ok or data.get("error"):
             kind = data.get("reason_kind")
             reason = str(getattr(cancel, "reason", "") or "")
-            if reason in ("scf_stall", "scf_plateau"):
+            if reason in ("scf_stall", "scf_plateau", "scf_rising"):
                 kind = "scf"
             return {"error": str(data.get("message") or "the run failed"),
                     "reason_kind": kind}

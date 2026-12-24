@@ -460,8 +460,11 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             state_path = None
         if out.get("cancelled"):
             why = str(out.get("cancel_reason") or "")
-            if why in ("scf_stall", "scf_plateau"):
-                msg = ("SCF convergence stalled: the run was cancelled "
+            if why in ("scf_stall", "scf_plateau", "scf_rising"):
+                msg = ("SCF convergence is rising for 5 steps in a row: the "
+                       "run was cancelled by the worker's SCF guard"
+                       if why == "scf_rising" else
+                       "SCF convergence stalled: the run was cancelled "
                        "by the worker's SCF guard")
                 kind = "scf"
             elif why == "estimate":

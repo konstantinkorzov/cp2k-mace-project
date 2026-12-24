@@ -298,9 +298,12 @@ def main():
 
     out = compute_with_runner(slow_descent, {"eps_scf": 1e-6}, Log())(
         template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
-    check("steady energy descent is not cancelled while conv wobbles",
-          out.get("error") == "not converged"
-          and seen.get("descent_stop") == 41, (out, seen))
+    # Owner rule 2026-12-24: a convergence measure that grows for 5 steps IN
+    # A ROW is cancelled even while the energy still descends (the old
+    # 2026-12-14 rule let the residual grow for 40 steps to the deadline).
+    check("a conv rising 5 steps in a row cancels even with energy descent",
+          out.get("error") == "cancelled" and out.get("reason_kind") == "scf"
+          and seen.get("descent_stop", 99) <= 6, (out, seen))
 
     print("--- convergence projection after five steps ---")
     seen = {}
