@@ -99,10 +99,13 @@ class TemplateRunner:
         return fetch
 
     def reconfigure(self, *, masters, posts, upload_state) -> None:
-        """Adopt discovered/reordered masters without losing the outbox."""
+        """Adopt discovered/reordered masters without losing the outbox.
+
+        An empty list is allowed: every known master is quarantined right now,
+        so no transport is tried until the next refresh finds one alive again
+        (the client then answers "unreachable" and the loop backs off).
+        """
         self.posts = list(posts) if not callable(posts) else [posts]
-        if not self.posts:
-            raise ValueError("at least one master transport is required")
         uploads = upload_state
         if callable(uploads):
             uploads = [uploads]

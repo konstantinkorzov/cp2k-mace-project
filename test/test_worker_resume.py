@@ -678,6 +678,44 @@ def quarantine_tests():
               and wm._MASTER_STATE["http://flaky:8000"]["level"] == 0
               and wm.usable_masters(masters2) == masters2,
               wm._MASTER_STATE.get("http://flaky:8000"))
+
+        # A failed registration (refused port, NewConnectionError - a dead
+        # server or a host behind NAT) advances the same ladder as a ping.
+        from dftnet.core import quarantine as q
+        refused = (
+            "_PinnedHTTPConnectionPool(host='213.189.219.243', port=8000): "
+            "Max retries exceeded with url: /secure/hello (Caused by "
+            "NewConnectionError(\"_PinnedHTTPConnection(host="
+            "'213.189.219.243', port=8000): Failed to establish a new "
+            "connection: [Errno 111] Connection refused\"))")
+        check("a refused connection is recognised as no answer",
+              q.is_no_response(refused)
+              and q.short_reason(refused) == "connection refused",
+              q.short_reason(refused))
+        reg = ["http://213.189.219.243:8000", "http://good:8000"]
+        log.warnings.clear()
+        last = {}
+        for _ in range(3):
+            last = wm.note_failure(reg[0], log,
+                                   reason=q.short_reason(refused))
+        check("3 failed registrations quarantine a refused master for 300 s",
+              last.get("quarantined") and last.get("level") == 1
+              and last.get("wait") == 300
+              and wm.is_quarantined(reg[0])
+              and wm.usable_masters(reg) == [reg[1]]
+              and any("connection refused" in w and "300 s" in w
+                      for w in log.warnings),
+              (last, log.warnings[-2:]))
+        http.calls.clear()
+        wm.dedupe_masters(list(reg), log, http)
+        hello_urls = [u for u, _t in http.calls if u.endswith("/secure/hello")]
+        check("a quarantined master is not probed with /secure/hello",
+              not any("213.189" in u for u in hello_urls), hello_urls)
+        check("a registration success clears the quarantine",
+              wm.note_success(reg[0], log)
+              and not wm.is_quarantined(reg[0])
+              and wm.usable_masters(reg) == reg,
+              wm._MASTER_STATE.get(reg[0]))
     finally:
         wm.MASTER_QUARANTINE_FAILS = old_fails
         wm.MASTER_QUARANTINE_SCHEDULE = old_sched

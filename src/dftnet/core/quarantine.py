@@ -13,6 +13,32 @@ A success at any trial clears the counter.
 # PEER_DEAD_AFTER in the master) or after a sync timeout for a dead peer.
 NO_RESPONSE_BACKOFF = (300, 600, 1200, 3600, 5200, 10400)
 
+# Substrings of an error text that mean "the server did not answer": a
+# timeout, a refused port, a reset or a DNS failure. A host behind NAT that
+# refuses or drops the connection is quarantined exactly like a silent one.
+# One list for the master peer loop and the worker master list.
+NO_RESPONSE_MARKERS = (
+    "timed out", "timeout", "connection refused", "connection failed",
+    "connection reset", "name resolution failed", "unreachable",
+    "no route", "max retries", "failed to establish", "connecttimeout",
+    "readtimeout", "newconnectionerror")
+
+
+def is_no_response(text) -> bool:
+    """Does this error text mean the server did not answer at all?"""
+    low = str(text or "").lower()
+    return any(marker in low for marker in NO_RESPONSE_MARKERS)
+
+
+def short_reason(error) -> str:
+    """A short label of a failed contact (a matched marker, else the text)."""
+    text = str(error or "")
+    low = text.lower()
+    for marker in NO_RESPONSE_MARKERS:
+        if marker in low:
+            return marker
+    return text[:160]
+
 
 def backoff_for_level(level: int, schedule=None) -> int | None:
     """Delay for the 1-based quarantine level; None means remove the peer."""

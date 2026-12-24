@@ -256,6 +256,12 @@ def main():
         loop, persisted = make_loop(
             root, FakeClient(), bad_peers=bad,
             peers=["http://good:8000", "http://dead:8000"])
+        check("a refused connection counts as no answer",
+              loop._is_no_response(
+                  "_PinnedHTTPConnectionPool(host='213.189.219.243', port=8000): "
+                  "Max retries exceeded with url: /secure/hello (Caused by "
+                  "NewConnectionError(\"... Failed to establish a new "
+                  "connection: [Errno 111] Connection refused\"))"))
         orig_get = peerloop.peer_http.get
         orig_sched = peerloop.PEER_QUARANTINE_SCHEDULE
         dead_calls = []

@@ -104,9 +104,78 @@ def is_quarantined(url: str, now: float | None = None) -> bool:
 
 
 def usable_masters(masters: list[str], now: float | None = None) -> list[str]:
-    """The masters not currently quarantined (order is kept)."""
+    """The masters not currently quarantined (order is kept).
+
+    An address removed after the last quarantine round is never usable again
+    in this process, even if a stale copy of the list still holds it.
+    """
     now = time.time() if now is None else now
-    return [u for u in (masters or []) if not is_quarantined(u, now)]
+    return [u for u in (masters or [])
+            if not is_quarantined(u, now) and str(u) not in _REMOVED]
+
+
+def note_success(url: str, logger=None, now: float | None = None) -> bool:
+    """A contact with the master succeeded: clear fails, level and cooldown.
+
+    Used by the ping refresh AND by a successful registration on the master,
+    so any working path clears the ladder. Returns True when it was quarantined.
+    """
+    st = _state(url)
+    was_level = int(st.get("level") or 0)
+    st["last_ok"] = time.time() if now is None else now
+    st["fails"] = 0
+    st["level"] = 0
+    st["down_until"] = 0.0
+    _REMOVED.discard(str(url))
+    if was_level and logger is not None:
+        logger.info(
+            f"Master {url} answers again after quarantine (level {was_level})")
+    return bool(was_level)
+
+
+def note_failure(url: str, logger=None, reason: str = "",
+                 now: float | None = None) -> dict:
+    """One failed contact (a ping or a registration): move up the ladder.
+
+    The delay grows 300 -> 600 -> 1200 -> 3600 -> 5200 -> 10400 s and after
+    the last round the address is removed from the list. Returns
+    ``{"fails", "level", "wait", "quarantined", "removed", "changed"}``;
+    ``changed`` is True only on a transition (entered a round, escalated or
+    removed) - the caller stays quiet on the first failures below the
+    threshold instead of printing an exception per cycle.
+    """
+    now = time.time() if now is None else now
+    st = _state(url)
+    st["fails"] = int(st.get("fails") or 0) + 1
+    level = int(st.get("level") or 0)
+    if level > 0:
+        level += 1              # a failed trial after a quarantine
+    elif st["fails"] >= MASTER_QUARANTINE_FAILS:
+        level = 1
+    out = {"fails": st["fails"], "level": level, "wait": None,
+           "quarantined": False, "removed": False, "changed": False}
+    if not level:
+        return out
+    wait = quarantine.backoff_for_level(level, MASTER_QUARANTINE_SCHEDULE)
+    if wait is None:
+        _MASTER_STATE.pop(url, None)
+        _REMOVED.add(str(url))
+        out.update(level=level, removed=True, changed=True)
+        if logger is not None:
+            logger.warning(
+                f"Master {url} is removed from the server list after "
+                f"{len(MASTER_QUARANTINE_SCHEDULE)} quarantine round(s)")
+        return out
+    st["level"] = level
+    st["down_until"] = now + int(wait)
+    out.update(level=level, wait=int(wait), quarantined=True, changed=True)
+    if logger is not None:
+        why = f" ({reason})" if reason else ""
+        logger.warning(
+            f"Master {url} is quarantined for {wait} s after "
+            f"{st['fails']} failed attempt(s){why} "
+            f"(level {level}/{len(MASTER_QUARANTINE_SCHEDULE)})")
+    return out
 
 
 def _master_is_alive(url: str, now: float | None = None) -> bool:
@@ -195,14 +264,21 @@ def dedupe_masters(masters: list[str], logger, http=None) -> list[str]:
     urls = list(masters)
     if len(urls) < 2:
         return []
+    # A quarantined (dead) master is not probed with /secure/hello: the whole
+    # point of the ladder is to stop contacting it until its trial. Only the
+    # non-quarantined addresses are compared by their signed key.
+    now = time.time()
+    probe = [u for u in urls
+             if not is_quarantined(u, now) and str(u) not in _REMOVED]
     # Query the signed hello of every URL concurrently: a dead address costs
     # its 5 s timeout in parallel, not one after another (up to 32 * 5 s in
     # the old sequential loop; audit 2026-12-21, A-5).
-    hello_keys = _hello_keys(urls, http)
+    keys_by_url = dict(zip(probe, _hello_keys(probe, http))) if probe else {}
     kept: list[str] = []
     keys: dict[str, int] = {}
     dropped: list[str] = []
-    for url, key in zip(urls, hello_keys):
+    for url in urls:
+        key = keys_by_url.get(url)
         if key and key in keys:
             idx = keys[key]
             old = kept[idx]
@@ -283,48 +359,15 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     to_remove: list[str] = []
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(to_ping)))) as ex:
         for url, ok in ex.map(ping, to_ping):
-            st = _state(url)
             if ok:
-                was_level = int(st.get("level") or 0)
-                st["last_ok"] = now
-                st["fails"] = 0
-                st["level"] = 0
-                st["down_until"] = 0.0
-                _REMOVED.discard(url)
+                note_success(url, logger, now)
                 alive.append(url)
-                if was_level:
-                    logger.info(
-                        f"Master {url} answers again after quarantine "
-                        f"(level {was_level})")
             else:
-                st["fails"] = int(st.get("fails") or 0) + 1
-                level = int(st.get("level") or 0)
-                if level > 0:
-                    level += 1          # a failed trial after a quarantine
-                elif st["fails"] >= MASTER_QUARANTINE_FAILS:
-                    level = 1
-                else:
-                    level = 0
-                if not level:
-                    continue
-                wait = quarantine.backoff_for_level(
-                    level, MASTER_QUARANTINE_SCHEDULE)
-                if wait is None:
+                res = note_failure(url, logger, reason="no answer", now=now)
+                if res["removed"]:
                     to_remove.append(url)
-                    continue
-                st["level"] = level
-                st["down_until"] = now + wait
-                logger.warning(
-                    f"Master {url} is quarantined for {wait} s after "
-                    f"{st['fails']} failed ping(s) "
-                    f"(level {level}/{len(MASTER_QUARANTINE_SCHEDULE)})")
     for url in to_remove:
         masters[:] = [m for m in masters if m != url]
-        _MASTER_STATE.pop(url, None)
-        _REMOVED.add(url)
-        logger.warning(
-            f"Master {url} is removed from the server list after "
-            f"{len(MASTER_QUARANTINE_SCHEDULE)} quarantine round(s)")
     alive.sort(key=lambda u: -float(
         (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
     dead = [u for u in masters if u not in alive]
@@ -333,7 +376,9 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         masters[:] = ordered
     added: list[str] = []
     if len(alive) < MIN_ALIVE_MASTERS:
-        sources = alive or [u for u in masters if not is_quarantined(u, now)][:2]
+        sources = alive or [u for u in masters
+                            if not is_quarantined(u, now)
+                            and u not in _REMOVED][:2]
         candidates: list[str] = []
         for src in sources:
             urls = []

@@ -22,6 +22,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))          # src/
 
 from dftnet.core import identity  # noqa: E402
+from dftnet.core import quarantine  # noqa: E402
 from dftnet.core import local_token as local_token_mod  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
@@ -138,6 +139,7 @@ def main() -> int:
         masters, worker_name, reward, public_key, wallet=wallet,
         retry_delay=args.retry_delay)
     lock = threading.Lock()
+    refresh_lock = threading.Lock()
     sessions = {primary: {"worker_id": reg["worker_id"],
                           "session": reg["session"]}}
     worker_id = reg["worker_id"]
@@ -154,13 +156,24 @@ def main() -> int:
             return dict(sessions.get(master) or {})
 
     def usable_network_masters() -> list[str]:
-        """Masters not in quarantine (exponential 300..10400 s, then removed);
-        all are returned when none is usable so an isolated worker keeps trying."""
-        active = worker_masters.usable_masters(masters)
-        return active or list(masters)
+        """Masters not in quarantine (exponential 300..10400 s, then removed).
+
+        A quarantined address is not contacted at all: the refresh loop pings
+        it again when its cooldown is over. An empty list means every known
+        master is quarantined - the template loop then waits for the next
+        refresh instead of hammering dead (or NAT-hidden) addresses.
+        """
+        return worker_masters.usable_masters(masters)
 
     def ensure_sessions() -> None:
-        """Register with every master that has no session (fresh or dropped)."""
+        """Register on every usable master that has no session (fresh or dropped).
+
+        A registration that fails because the master does not answer (refused,
+        timed out, reset) feeds the same exponential ladder as a failed ping:
+        after MASTER_QUARANTINE_FAILS contacts the address is not tried again
+        until its cooldown, and after the last round it is removed. The log gets
+        one line per quarantine transition, not an exception string per cycle.
+        """
         with lock:
             missing = [m for m in usable_network_masters() if m not in sessions]
         for master in missing:
@@ -168,10 +181,19 @@ def main() -> int:
                 one = client.register_once(master, worker_name, reward,
                                            public_key, wallet=wallet)
             except Exception as exc:  # noqa: BLE001 - one dead master
+                text = str(exc)
+                if quarantine.is_no_response(text):
+                    res = worker_masters.note_failure(
+                        master, logger, reason=quarantine.short_reason(text))
+                    if res.get("removed"):
+                        with refresh_lock:
+                            masters[:] = [m for m in masters if m != master]
+                    continue
                 logger.warning(f"{master}: registration failed: {exc}")
                 continue
             if not one:
                 continue
+            worker_masters.note_success(master, logger)
             with lock:
                 sessions[master] = {"worker_id": one["worker_id"],
                                     "session": one["session"]}
@@ -207,7 +229,6 @@ def main() -> int:
     client.start_heartbeat(sessions, lock, logger)
 
     box: dict = {}
-    refresh_lock = threading.Lock()
 
     def get_cfg() -> dict:
         """Offer physics + this worker's local execution paths."""

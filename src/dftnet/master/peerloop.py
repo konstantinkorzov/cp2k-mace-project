@@ -44,11 +44,8 @@ PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
 # A dead peer is quarantined for 300, 600, 1200, 3600, 5200, 10400 s and
 # then removed from the peer list; one answer clears its counter.
 PEER_QUARANTINE_SCHEDULE = quarantine.NO_RESPONSE_BACKOFF
-_NO_RESPONSE_MARKERS = (
-    "timed out", "timeout", "connection refused", "connection failed",
-    "connection reset", "name resolution failed", "unreachable",
-    "no route", "max retries", "failed to establish", "connecttimeout",
-    "readtimeout")
+# Shared with the worker master list: the same error texts count as "no answer".
+_NO_RESPONSE_MARKERS = quarantine.NO_RESPONSE_MARKERS
 # How many master addresses are accepted from a worker submission and how often
 # (a cap is needed: otherwise a result submission becomes an SSRF probe channel).
 WORKER_GOSSIP_MAX = 8
@@ -135,8 +132,7 @@ class PeerLoop:
 
     @staticmethod
     def _is_no_response(message) -> bool:
-        text = str(message or "").lower()
-        return any(marker in text for marker in _NO_RESPONSE_MARKERS)
+        return quarantine.is_no_response(message)
 
     def quarantine_no_response(self, peer: str, why: str = "",
                                now: float | None = None) -> bool:

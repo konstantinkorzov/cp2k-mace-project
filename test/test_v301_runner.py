@@ -185,6 +185,11 @@ def main():
     check("reconfigure adopts a discovered master",
           runner.client.masters == names and len(runner.posts) == 2
           and any(p == "/get-template" for p, _ in live2.calls), out)
+    runner.reconfigure(masters=[], posts=[], upload_state=[])
+    out = runner.cycle()
+    check("an empty master list (all quarantined) is quiet",
+          runner.client.masters == [] and out.get("status") == "unreachable",
+          out)
 
     print("--- backoff ---")
     sleeps = []
