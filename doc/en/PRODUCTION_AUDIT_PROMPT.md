@@ -59,11 +59,10 @@ verdict.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot (2026-12-21): branch `v30.1`, latest signed tag `v32.0.11`
-  (`a36ec17 docs(whitepaper): shorten abstracts and keep details in the
-  introduction`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
-  one or more untagged commits ahead of `v32.0.11` (fixes to the 2026-12-21
-  audit); verify the real HEAD and record untagged HEAD as an open release item.
+  Snapshot (2026-12-24): branch `v30.1`, HEAD = latest signed tag `v32.0.31`
+  (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5 steps in a
+  row`), tree clean; no untagged commits ahead (verify yourself: `git log -1`,
+  `git tag --points-at HEAD`, signature).
   Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600..800 Ry
@@ -98,6 +97,23 @@ verdict.
   - `v32.0.5` (`847eba2`): documentation/whitepaper rewrite (docs vs code).
   - `v32.0.4` (`8f67f2b`): worker dedupe of master URL aliases and dropping
     stale-base results after a reorg.
+  - **v32.0.12–v32.0.31 (2026-12-23/24, see section 2.12 of AUDIT_PROMPT):**
+    `eeb3584` - loopback worker trusted only with `X-Local-Token` (0600
+    `<results>/node/local_worker.token`, fail closed), proxy headers rejected;
+    `11e4e3a` - local worker held busy until one lazy verification attempt
+    (<=600 s); `53cf928` - runtime settings in `results/config.local.json`/
+    `worker.local.json` (`core/local_config.py`), tracked files unwritten,
+    update/migrate via overlay; `58319b4` - CP2K 2026.2: `ADDED_MOS=-1`,
+    smearing rungs skipped on 2026.2, 0-byte WFN/`.bak-1` fallback, no
+    fail-cache on restart-read; `37b7224`, `7f5fe36`, `9a8145f` - last 10%
+    past deadline (1.5x cap) with hang guard, Reset task (`<pid>.reset` +
+    `started_at`), rung cancel on 5 conv rises, projection from the first
+    5-step window; `53166b1` - serve chains of other elements from disk
+    (`element`/`X-Chain-Element`); `fd4ecfc` - blob owners chain/backup;
+    `6587142` - memory estimate and quota refund on system failure; `1505bac`,
+    `faf6593` - lazy verify: fully verified chain never reset, fresh tail
+    priority; MACE pipeline and panel (Stop/one-MACE, final DFT, checkpoints)
+    are off-protocol surface.
 - Operational state (containers, live nodes, chain height, head, roles, peers)
   changes between sessions: observe and record it yourself; do not trust the
   examples in this brief. A fresh chain keeps the `chain_stalled` alert on
@@ -357,6 +373,14 @@ CP2K. In production all of this must hold at once:
   re-verified); corrupted queue file is preserved, not silently emptied.
 - Worker outbox: transient refusals keep work and try the next master; per-master
   state upload cached; missing local state reported; final invalid result dropped.
+- Local worker: a loopback result is accepted without a second CP2K run only
+  with `X-Local-Token` (0600 `<results>/node/local_worker.token`; fail closed,
+  proxy headers rejected); the block is built from the worker's full result and
+  `verify_block`; after a local block the local worker is held busy until one
+  verification attempt (<=600 s). CP2K 2026.2: smearing rungs skipped (`Wrong
+  ncol value`), `ADDED_MOS=-1`, 0-byte WFN/`.bak-1` fallback; `max_scf` not a
+  stopping rule, last 10% past deadline up to 1.5x with hang guard, Reset task
+  via `<pid>.reset` + `started_at`, rung cancel on 5 conv rises.
 
 ### 5.3 Network, transport, isolation
 
@@ -394,6 +418,13 @@ CP2K. In production all of this must hold at once:
   restore a wallet and spend.
 - Reorg rollback removes orphan transactions from frames and returns valid txs to
   the mempool; no unverified frame remains in the dataset.
+- Runtime settings: `results/config.local.json`/`worker.local.json`
+  (`core/local_config.py`), tracked `src/config.json`/`worker.json` unwritten;
+  merge/update/migrate (`merge_local_settings.py`, `migrate_local_overlay.py`);
+  permissions/symlinks/secrets/update conflicts; local profile still passes
+  `profile_valid`. `Blobs` track chain/backup owners (`fd4ecfc`); `/chain/*`
+  serve foreign elements from disk by `element`/`X-Chain-Element` (`53166b1`) -
+  path traversal/symlink/DoS.
 
 ### 5.5 Keys, wallet, panel
 
@@ -407,6 +438,10 @@ CP2K. In production all of this must hold at once:
   owner, verifies tag before stopping roles, merges local settings, restarts
   detached; `make update`/`scripts/update_remote.sh` invokes the same
   `panel_update.sh` on the node — check for signature bypasses and key leaks.
+  Runtime settings overlay (`results/*.local.json`) and migration of old dirty
+  nodes; 0600 local worker token and `results/node/` permissions; panel
+  Stop/one-MACE/Reset task (`<pid>.reset` with `started_at`), live SCF
+  projection, update error.
 
 ### 5.6 Operations
 
@@ -426,6 +461,10 @@ CP2K. In production all of this must hold at once:
   block, lines are not interleaved in the thread pool, file growth is bounded or
   rotated, no keys/secrets/sensitive paths appear in metrics; `scripts/paper_metrics.py`
   tolerates malformed rows and paths and does not follow external symlinks.
+- MACE pipeline (`mace_pipeline/`: composition-generic selection/validate/
+  search/final DFT, checkpoints) and panel: command/path/name injection, XSS in
+  the HTML report, arbitrary write, secrets, process boundaries; live SCF
+  projection.
 
 ### 5.7 Process, dependencies, documentation
 

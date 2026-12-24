@@ -5,28 +5,21 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot (2026-12-21):** branch `v30.1`, latest signed tag `v32.0.11`
-> (`a36ec17 docs(whitepaper): shorten abstracts and keep details in the
-> introduction`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
-> one or more untagged commits ahead of `v32.0.11` (fixes to the 2026-12-21
-> audit); verify the real HEAD and record untagged HEAD as an open release
-> item. Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
+> **Snapshot (2026-12-24):** branch `v30.1`, HEAD = latest signed tag
+> `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
+> steps in a row`), tree clean, no untagged commits ahead. Fork `v32`
+> (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
-> `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600 Ry and
-> box_padding 5 A (the v31 CUTOFF 400 grid was not converged for forces,
-> MEASUREMENTS section 20). v32 changes and checklist: section 2.9.
-> Recent code after v32.0.0 that is a **new audit surface** (not only a source
-> of regressions): `v32.0.9` (metrics field/line bounds and rotation, strict
-> JSON report, `run.sh` trap and sg guard, all-role update restore, concurrent
-> hello); `v32.0.8` NDJSON metrics (`src/dftnet/core/metrics.py`,
-> `scripts/paper_metrics.py`, `test/test_metrics.py`); `v32.0.7` revert of
-> `f6f622f` (the 10-step `no_convergence` worker guard is **not** in current
-> code); `v32.0.6` cross-distribution Docker installation in `run.sh`;
-> `v32.0.5` documentation/whitepaper rewrite; `v32.0.4` worker dedupe of master
-> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.11` are
-> published; verify the tag on HEAD and record an open release item if none.
-> Verify the real HEAD (`git log -1`), the tree state and the numbers yourself;
-> this brief is not evidence.
+> `BLOCK_VERSION = 32`, `TX_VERSION = 8`, `PROPS_VERSION = 2`; profile floor
+> cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not converged
+> for forces, MEASUREMENTS section 20). v32 changes and checklist: section 2.9.
+> **Code after the previous snapshot (2026-12-21) is a new audit surface**, see
+> section 2.12: `v32.0.12–v32.0.31` (local worker token and loopback hardening,
+> holding the local worker until verification, runtime settings overlay in
+> `results/`, SCF ladder and CP2K 2026.2 behavior, multi-element chain serving,
+> blob pinning, MACE pipeline and panel). Verify the real HEAD (`git log -1`),
+> the tag signature, the tree state and the numbers yourself; this brief is not
+> evidence.
 
 ## 0. Role
 
@@ -600,6 +593,88 @@ round-5 regressions).
 - **v32.0.5 `847eba2` — documentation/whitepaper rewrite.** Code-vs-docs
   discrepancies are Info unless they mislead an operator into an unsafe action.
 
+### 2.12 Code after the 2026-12-21 snapshot (v32.0.12–v32.0.31) to inspect as a new surface
+
+- **Local worker trust: loopback + token (`aa6de4d`, `eeb3584`, `11e4e3a`).**
+  A loopback worker is "own": its requests do not wait for a verification slot,
+  its queued results are assembled first and accepted **without a second CP2K
+  run**; the block is built from the worker's complete result (E, forces, gap,
+  mag, observables, uploaded state) and validated by `verify_block`. Loopback
+  alone is not proof: `core/local_token.py` creates a 0600 secret
+  `<results>/node/local_worker.token` (atomic; malformed file is an error, never
+  regenerated; constant-time check); `template_routes._is_local` requires
+  **loopback AND `X-Local-Token`**; the worker reads the token beside its
+  results and sends it only to loopback master URLs (including SecureClient);
+  missing/wrong token means ordinary CP2K verification (fail closed).
+  `guards.is_loopback` rejects any proxy header by presence (`Via`,
+  `X-Forwarded-*`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`). Check
+  proxy/forwarder bypass, IPv6/`::ffff:127.0.0.1`, multiple loopback addresses
+  and master URLs; token permissions/symlinks/owner, leaks into logs/URLs/errors;
+  forged local result without CP2K, stale/forged forces or cached JSON for an old
+  result without forces; `11e4e3a`: after a local block the master holds local
+  `/get-template` busy until one lazy verification attempt or
+  `LOCAL_VERIFY_HOLD_SEC=600` — check hold bypass, deadlock/liveness and memory
+  impact; remote workers are not held.
+- **Runtime settings overlay (`53cf928`).** Tracked `src/config.json` /
+  `src/worker.json` are never written at runtime; panel/admin-API/element
+  preset/language/worker.json edits go to `<results>/config.local.json` and
+  `<results>/worker.local.json` (`core/local_config.py`: section dicts
+  deep-merge, release help wins, a value equal to the default is dropped).
+  `panel_update.sh` passes the old HEAD settings as the base to
+  `merge_local_settings.py`, which writes the overlay;
+  `scripts/migrate_local_overlay.py` migrates existing nodes. Check permissions/
+  atomicity/symlinks/owner of the overlay, merge semantics and loss of secrets
+  or settings, conflicts across signed-tag update/rollback, panel/master write
+  races, path traversal via element/language names, that tracked files stay
+  clean and that a local profile is still bounded by `profile_valid` on block
+  acceptance.
+- **SCF, worker, CP2K 2026.2 (`071246f`, `6e57713`, `1505bac`, `16314eb`,
+  `58319b4`, `37b7224`, `9a8145f`, `7f5fe36`, `a98674d`, `6587142`).**
+  `max_scf` is no longer a worker stopping rule (legacy header field; CP2K
+  `SCF_STEP_CEILING`), grace/eps sync after WFN restart, projection from the
+  first 5-step window; `CONV_RISING_STEPS = 5` cancels a rung on 5 consecutive
+  conv rises (`scf_rising`, recoverable); the last 10% may finish past the
+  deadline (1.5x cap) with a hang guard; Reset task uses a `<pid>.reset` marker
+  checked against `started_at`. CP2K 2026.2: auto `ADDED_MOS=-1` for SMEAR;
+  2026.2 aborts an OT/diag restart with extra MOs from SMEAR (`Wrong ncol
+  value`) — smearing rungs are skipped on 2026.2 (`_smear_prep_supported`),
+  0-byte WFN / `.bak-1` fallback (`wfn_usable`), restart-read errors are not
+  written to `.failed.json`, a bad main WFN is moved to `.bad`. Check deadline/
+  1.5x cap bypass, endless CP2K, forged/corrupt WFN (size-only check!),
+  symlinks/paths, fail-cache poisoning, reset-marker injection, cancel/result
+  races, `wfn_usable` vs real format, effect on block reproducibility and master
+  verification. `a98674d` (v32.0.12): hostile wallet mempool body validation and
+  `paper_metrics.py` zip/runtime error robustness. `6587142`:
+  `master/memory.py` estimates RAM (3 GB + 0.35 GB/atom x1.2 x cutoff^1.5)
+  before acceptance/verification, answers busy without charging quota and
+  refunds quota on a system failure — check quota bypass, memory underestimate/
+  OOM and refund races.
+- **Lazy verification and fresh tail (`1505bac`, `faf6593`, `16314eb`).**
+  A fully verified chain is never reset by a lazy failure; a system failure is
+  not counted in `MAX_TRANSIENT_TRIES`; the fresh tail (last 30 blocks) has
+  priority — old blocks are not picked while the window has unverified blocks
+  (even in backoff), fresh system-failure backoff is 20 s. Check starvation/
+  deadlock, endless retry, DoS via a fresh block and `_recover` correctness.
+- **Blobs (`fd4ecfc`), multi-element chains (`53166b1`), templates
+  (`aa6de4d`, `0dfe5e6`).** `Blobs` track owners chain/backup:
+  `mark_unused` releases only its owner (otherwise GC deleted a used state);
+  `53166b1`: `/chain/height|header|block|blob|forks` take `element` or
+  `X-Chain-Element` and serve another element's chain from disk without
+  switching the own chain (unknown -> 404/400); check path traversal/symlinks/
+  reading foreign chains, DoS and own-chain priority; `0dfe5e6`:
+  `template_relevance` answers stale outside the base window before
+  `tail_verified`, the worker refreshes masters in the background during CP2K —
+  races/stale/spoofed masters, result loss.
+- **MACE pipeline and panel (off-protocol but adjacent): `b220df3`, `8c4ea16`,
+  `e0ad433`, `7b63b3a`, `a834616`, `7bc349d`, `37b7224`, `ce45fc1`,
+  `b13bc07`, `027a147`, `d2331f2`.** Composition-generic MACE pipeline
+  (`mace_pipeline/`: selection/validate/search/final DFT on relaxed minima,
+  atomic checkpoints), panel Stop/one-MACE, Reset task, live SCF projection,
+  update error reporting. Audit as shell/JS/Python surface: command/path/system
+  name injection, arbitrary write/XSS in the HTML report, secret leaks, process
+  start/stop and one-MACE-per-node guard, log/cache paths, signed-tag-only
+  update.
+
 ## 3. Where to look
 
 - Repository in WSL: `~/cp2k-mace-project-zerotrust`; run everything in the
@@ -610,7 +685,10 @@ round-5 regressions).
   points: `src/master/main.py`, `src/master/startup.py`,
   `src/master/master-cli.py`, `src/worker/template_worker.py`,
   `src/worker/worker-cli.py`, `src/wallet/{wallet,webwallet}.py`. The panel is
-  `src/webserver/`.
+  `src/webserver/`. New key modules of the 2026-12-24 snapshot:
+  `core/local_config.py` (runtime overlay), `core/local_token.py` (local worker
+  token), `master/memory.py` (RAM estimate), `scripts/migrate_local_overlay.py`,
+  `mace_pipeline/` (off-protocol pipeline).
 - Master modules: `master/templates.py`, `template_service.py`,
   `template_wiring.py`, `verification.py`, `acceptance.py`, `blocks.py`,
   `workers.py`, `states.py`, `state_quota.py`, `quotas.py`, `rate.py`,
@@ -624,27 +702,33 @@ round-5 regressions).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (89),
-  `test/test_secure.py` (24), `test/test_push_fork.py` (42),
-  `test/test_reorg_window.py` (96),
-  `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
-  `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
-  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
-  `test/test_blob_recovery.py` (11),
-  `test/test_newborn_sync.py` (38), `test/test_push_sync.py` (20),
-  `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
-  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
-  `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (27), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
-  `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
-  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
-  `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=101) and full with CP2K (PASS=108, v32 profile; re-run),
-  `test/test_docs.py` (100%),
-  `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 53 errors <= 55 baseline, 25 files).
+- Tests (counts are a 2026-12-24 snapshot; re-check by running them):
+  `test/test_zero_trust.py` (551), `test/attack_suite.py` (89),
+  `test/test_secure.py`, `test/test_push_fork.py`, `test/test_reorg_window.py`
+  (96), `test/test_scf_ladder.py` (120), `test/test_v301_templates.py`,
+  `test/test_v301_service.py`, `test/test_v301_protocol.py`,
+  `test/test_v301_block.py`, `test/test_v301_audit.py`,
+  `test/test_audit_fixes.py`, `test/test_branch_rollback.py` (43),
+  `test/test_blob_recovery.py`, `test/test_blob_ops.py`,
+  `test/test_multi_element_serving.py` (13), `test/test_newborn_sync.py` (38),
+  `test/test_push_sync.py`, `test/test_work_gated_branch.py` (37),
+  `test/test_local_finality.py` (17), `test/test_lazy_parallel.py` (36),
+  `test/test_v301_client.py`, `test/test_v301_runner.py`,
+  `test/test_v301_compute.py`, `test/test_worker_status.py`,
+  `test/test_worker_resume.py` (60), `test/test_v31_gap.py`,
+  `test/test_metrics.py` (27), `test/test_geometry_v8.py`,
+  `test/test_geometry_v8_chemistry.py`, `test/test_geometry_v8_dispatch.py`,
+  `test/test_geometry_v9.py`, `test/test_profile_v3.py` (49),
+  `test/test_update_settings.py`, `test/test_local_config_overlay.py`,
+  `test/test_genesis.py`, `test/test_audit_2026_12_21.py`,
+  `test/test_mace_checkpoint.py`, `test/test_mace_selection.py`,
+  `test/test_mace_validation.py`, `test/test_mace_search.py`,
+  `test/test_mace_analysis.py`, `test/test_health_metrics.py`,
+  `test/test_multiplicity_policy.py`, `test/test_template_relevance.py`,
+  `test/check_project.py --no-cp2k` (snapshot PASS=111; re-run the full CP2K
+  suite), `test/test_docs.py` (100%), `ruff check src test` clean, mypy ratchet
+  in `test/test_types.py` (snapshot: 53 errors <= 55 baseline, 25 files; verify
+  yourself).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -675,7 +759,12 @@ round-5 regressions).
    local policy `dft_finality` over `dft_status.json`.
 8. Admin API is loopback or token-authenticated; proxy headers are not trusted;
    transport off loopback is encrypted; `/submit-state` is ticket/loopback only;
-   node transport keys are not derived from wallet seeds.
+   node transport keys are not derived from wallet seeds. Loopback alone does
+   not prove an "own" worker: trust without a second CP2K run requires loopback
+   AND `X-Local-Token` matching the 0600 secret
+   `<results>/node/local_worker.token` (fail closed; proxy headers rejected by
+   presence); the local worker is held busy until one verification attempt
+   (<=600 s).
 9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4, Teredo,
    NAT64 and IPv4-compatible embedded IPv4 addresses), blob, oversized body or
    unbounded recomputation; redirects are not followed and the connection
@@ -839,9 +928,22 @@ round-5 regressions).
   roles, roles restored from the saved `/proc/<pid>/cmdline` only after a
   successful `panel_update.sh`, non-zero exit code on any server failure,
   secrets/key never printed to logs.
+- Local worker: the own loopback worker is accepted without a second CP2K run
+  only with `X-Local-Token` (0600 `<results>/node/local_worker.token`); proxy
+  headers (`Via`, `X-Forwarded-*`, `CF-Connecting-IP`, `True-Client-IP`,
+  `X-Client-IP`) are rejected; after a local block the local worker is held
+  busy until one lazy verification attempt (<=600 s).
+- Runtime settings: `results/config.local.json`/`worker.local.json`
+  (`core/local_config.py`) instead of writing tracked `src/config.json`/
+  `worker.json`; update/merge (`panel_update.sh`, `merge_local_settings.py`),
+  migration (`scripts/migrate_local_overlay.py`); check permissions/symlinks/
+  merge/secrets and that a local profile still passes `profile_valid`.
 - Panel: session/CSRF/password policy (8 chars; wallet password 12 chars),
   XSS escaping, static file
-  scope, `PANEL_BIND` default and TLS; no secrets in logs or git.
+  scope, `PANEL_BIND` default and TLS; no secrets in logs or git. Stop/one-MACE
+  and Reset task buttons (`<pid>.reset` marker checked against `started_at`),
+  live SCF projection, update failure is reported; signed-tag-only update via
+  the overlay, tracked settings stay clean.
 
 ### 5.5 Availability and limits
 
@@ -883,8 +985,13 @@ round-5 regressions).
 
 ### 5.8 Protocol-adjacent off-chain parts
 
-- MACE pipeline and light client read the chain; a structural "hash trust"
-  client must not claim physics verification without CP2K (`physics_verified`).
+- MACE pipeline (`mace_pipeline/`) is now composition-generic: selection/
+  validate/search/final DFT on relaxed minima, atomic checkpoints (see section
+  2.12); the light client reads the chain; a structural "hash trust" client must
+  not claim physics verification without CP2K (`physics_verified`). Audit the
+  shell/JS/Python surface of the pipeline and panel: command/path/name
+  injection, arbitrary write and XSS in the HTML report, secret leaks, process
+  boundaries.
 - Dumps/backups contain no secrets.
 
 ### 5.9 Practical finality, double spend and lazy verification

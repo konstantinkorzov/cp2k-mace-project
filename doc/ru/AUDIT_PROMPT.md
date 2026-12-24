@@ -5,30 +5,21 @@
 
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
-> **Снимок (2026-12-21):** ветка `v30.1`, последний подписанный тег `v32.0.11`
-> (`a36ec17 docs(whitepaper): shorten abstracts and keep details in the
-> introduction`); `v32.0.8` — коммит фичи метрик (`7daab2f`). HEAD может быть на один
-> или несколько неподписанных коммитов впереди `v32.0.11` (фиксы аудита
-> 2026-12-21); проверьте реальный HEAD и фиксируйте неподписанный HEAD как
-> открытый релизный пункт. Форк `v32` (2026-12-20): генезис
-> (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
-> `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол
-> профиля cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была
-> сошедшейся для сил, MEASUREMENTS section 20). Изменения v32 и чек-лист —
-> §2.9.
-> Новый код после v32.0.0 — это **новая поверхность аудита** (не только
-> источник регрессий): `v32.0.9` (границы полей/строк метрик и ротация, строгий
-> JSON отчёта, `trap` и защита от цикла `sg` в `run.sh`, восстановление всех
-> ролей при обновлении, конкурентный hello); `v32.0.8` NDJSON-метрики
-> (`src/dftnet/core/metrics.py`, `scripts/paper_metrics.py`,
-> `test/test_metrics.py`); `v32.0.7` revert `f6f622f` (10-шагового правила
-> `no_convergence` в текущем коде **нет**); `v32.0.6` установка Docker в
-> `run.sh` для разных дистрибутивов; `v32.0.5` переписанная
-> документация/whitepaper; `v32.0.4` дедупликация мастер-URL воркера и сброс
-> устаревшей базы после реорга. Подписанные теги до `v32.0.11` опубликованы;
-> проверьте тег на HEAD и фиксируйте открытый релизный пункт, если его нет.
-> Проверьте реальный HEAD (`git log -1`), состояние дерева и числа сами; этот
-> бриф не является доказательством.
+> **Снимок (2026-12-24):** ветка `v30.1`, HEAD = последний подписанный тег
+> `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
+> steps in a row`), дерево чистое, неподписанных коммитов впереди нет.
+> Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
+> `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
+> `BLOCK_VERSION = 32`, `TX_VERSION = 8`, `PROPS_VERSION = 2`; пол профиля
+> cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была сошедшейся для
+> сил, MEASUREMENTS section 20). Изменения v32 и чек-лист — §2.9.
+> **Новый код после прошлого снимка (2026-12-21) — новая поверхность аудита**,
+> см. §2.12: `v32.0.12–v32.0.31` (токен локального воркера и ужесточение
+> loopback, удержание локального воркера до верификации, runtime-overlay
+> настроек в `results/`, SCF-лестница и поведение CP2K 2026.2, мультиэлементная
+> раздача цепей, pinning блобов, MACE-пайплайн и панель). Проверьте реальный
+> HEAD (`git log -1`), подпись тега, состояние дерева и числа сами; этот бриф
+> не является доказательством.
 
 ## 0. Роль
 
@@ -604,6 +595,87 @@ repro (файл:строка плюс команда или скрипт).
 - **v32.0.5 `847eba2` — переписанная документация/whitepaper.** Расхождения
   кода и доков — Info, если они не ведут оператора к небезопасному действию.
 
+### 2.12 Новый код после снимка 2026-12-21 (v32.0.12–v32.0.31) — проверять как новую поверхность
+
+- **Локальный воркер: доверие по loopback + токен (`aa6de4d`, `eeb3584`,
+  `11e4e3a`).** Воркер с loopback считается своим: его запросы не ждут слота
+  верификации, его результаты собираются первыми и принимаются **без второго
+  CP2K**; блок строится из полного результата воркера (E, силы, gap, mag,
+  наблюдаемые, загруженное состояние) и валидируется `verify_block`. Loopback
+  сам по себе не доказательство: `core/local_token.py` создаёт секрет 0600
+  `<results>/node/local_worker.token` (атомарно; битый файл — ошибка, не
+  перегенерация; constant-time сравнение); `template_routes._is_local` требует
+  **loopback И `X-Local-Token`**; воркер читает токен рядом с results и шлёт его
+  только loopback-мастерам (включая SecureClient); нет/неверный токен — обычная
+  CP2K-проверка (fail closed). `guards.is_loopback` отклоняет любой
+  proxy-заголовок по наличию (`Via`, `X-Forwarded-*`, `CF-Connecting-IP`,
+  `True-Client-IP`, `X-Client-IP`). Проверьте: обход через proxy/форвардер,
+  IPv6/`::ffff:127.0.0.1`, несколько loopback-адресов и мастер-URL; права,
+  симлинки, владелец токена, утечку токена в логи/URL/ошибки; подделку
+  локального результата без CP2K, подмену/устаревшие силы/JSON-кэш для старого
+  результата без сил; `11e4e3a`: после локального блока мастер удерживает
+  локальный `/get-template` в busy до одной попытки lazy-верификации или
+  `LOCAL_VERIFY_HOLD_SEC=600` — проверьте обход удержания, дедлок/живучесть и
+  влияние на память/удалённых воркеров.
+- **Runtime-настройки в overlay (`53cf928`).** Отслеживаемые git
+  `src/config.json`/`src/worker.json` в runtime больше не пишутся; изменения
+  панели/админ-API/пресета элемента/языка/worker.json идут в
+  `<results>/config.local.json` и `<results>/worker.local.json`
+  (`core/local_config.py`: словари секций deep-merge, help из релиза,
+  значение-дефолт удаляется из overlay). `panel_update.sh` передаёт старые
+  настройки как базу в `merge_local_settings.py`, который пишет overlay;
+  `scripts/migrate_local_overlay.py` мигрирует существующие узлы. Проверьте:
+  права/атомарность/симлинки/владелец overlay, семантику merge и потерю
+  секретов/настроек, конфликты при обновлении/откате подписанного тега,
+  гонки панель/мастер, path traversal через имя элемента/язык, что tracked-файлы
+  действительно не меняются и что локальный профиль всё равно ограничен
+  `profile_valid` при приёме блока.
+- **SCF, воркер, CP2K 2026.2 (`071246f`, `6e57713`, `1505bac`, `16314eb`,
+  `58319b4`, `37b7224`, `9a8145f`, `7f5fe36`, `a98674d`, `6587142`).**
+  `max_scf` больше не ограничитель воркера (legacy-поле заголовка; CP2K
+  `SCF_STEP_CEILING`), после WFN-рестарта grace/синхронизация eps, проекция с
+  первого 5-шагового окна; `CONV_RISING_STEPS = 5` отменяет ранг при 5 подряд
+  ростах conv (`scf_rising`, recoverable); «последние 10%» можно дойти за
+  дедлайном (кап 1.5×) с hang-guard; Reset task — маркер `<pid>.reset` со
+  сверкой `started_at`. CP2K 2026.2: авто `ADDED_MOS=-1` для SMEAR;
+  2026.2 абортит OT/diag рестарт с лишними MO от SMEAR (`Wrong ncol value`) —
+  smearing-ступени пропускаются на 2026.2 (`_smear_prep_supported`), 0-байтовый
+  WFN и `.bak-1` fallback (`wfn_usable`), ошибка чтения рестарта не попадает в
+  `.failed.json`, битый main уходит в `.bad`. Проверьте: обходы дедлайна/капа
+  1.5×, вечный CP2K, подмену/порчу WFN (проверка только по размеру!),
+  симлинки/пути, отравление fail-cache, инъекцию в reset-маркер, гонки
+  cancel/результат, различие `wfn_usable` и реального формата, влияние на
+  воспроизводимость блока и master verification. `a98674d` (v32.0.12):
+  валидация враждебных тел mempool в кошельке и устойчивость `paper_metrics.py`
+  к zip/runtime ошибкам. `6587142`: `master/memory.py` оценивает RAM
+  (3 GB + 0.35 GB/atom ×1.2 × cutoff^1.5) до приёма/верификации, отвечает busy
+  без списания квоты и возвращает квоту при system failure — проверьте обход
+  квот, недооценку памяти/OOM, гонки возврата.
+- **Lazy verification и свежий хвост (`1505bac`, `faf6593`, `16314eb`).**
+  Полностью проверенная цепь никогда не сбрасывается lazy-сбоем; system-failure
+  не считается в `MAX_TRANSIENT_TRIES`; свежий хвост последних 30 блоков имеет
+  приоритет — старые блоки не берутся, пока в окне есть непроверенные (даже в
+  backoff), у свежих system-failure backoff 20 с. Проверьте голодание/дедлок,
+  бесконечный retry, DoS через свежий блок и корректность `_recover`.
+- **Блобы (`fd4ecfc`), мультиэлементные цепи (`53166b1`), шаблоны
+  (`aa6de4d`, `0dfe5e6`).** `Blobs` ведут владельцев chain/backup: `mark_unused`
+  освобождает только своего владельца (иначе GC удалял используемый state);
+  `53166b1`: `/chain/height|header|block|blob|forks` принимают `element`/`X-Chain-Element`
+  и отдают цепь другого элемента с диска без переключения своей (404/400 для
+  неизвестного); проверьте path traversal/symlink/чтение чужих цепей, DoS и
+  приоритет своей цепи; `0dfe5e6`: `template_relevance` отвечает stale за
+  пределами base-окна до `tail_verified`, воркер фоново обновляет мастеров во
+  время CP2K — гонки/stale/подмена мастера, утечка/потеря результата.
+- **MACE-пайплайн и панель (вне протокола, но рядом): `b220df3`, `8c4ea16`,
+  `e0ad433`, `7b63b3a`, `a834616`, `7bc349d`, `37b7224`, `ce45fc1`,
+  `b13bc07`, `027a147`, `d2331f2`.** Мультисистемный MACE-пайплайн
+  (`mace_pipeline/`: composition-generic selection/validate/search/final DFT
+  на релаксированных минимумах, atomic checkpoints), панель Stop/one-MACE,
+  Reset task, live SCF projection, ошибки update. Аудируйте как shell/JS/Python
+  поверхность: инъекции команд/путей/имён систем, arbitrary write/XSS в
+  HTML-отчёт, утечку секретов, запуск/остановку процессов и один MACE на узел,
+  пути логов и кэшей, обновление только по подписанному тегу.
+
 ## 3. Где смотреть
 
 - Репозиторий в WSL: `~/cp2k-mace-project-zerotrust`; запускайте всё в
@@ -614,7 +686,10 @@ repro (файл:строка плюс команда или скрипт).
   входа: `src/master/main.py`, `src/master/startup.py`,
   `src/master/master-cli.py`, `src/worker/template_worker.py`,
   `src/worker/worker-cli.py`, `src/wallet/{wallet,webwallet}.py`. Панель —
-  `src/webserver/`.
+  `src/webserver/`. Новые ключевые модули снимка 2026-12-24:
+  `core/local_config.py` (runtime-overlay), `core/local_token.py` (токен
+  локального воркера), `master/memory.py` (оценка RAM), `scripts/migrate_local_overlay.py`,
+  `mace_pipeline/` (внепротокольный пайплайн).
 - Модули мастера: `master/templates.py`, `template_service.py`,
   `template_wiring.py`, `verification.py`, `acceptance.py`, `blocks.py`,
   `workers.py`, `states.py`, `state_quota.py`, `quotas.py`, `rate.py`,
@@ -628,27 +703,33 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (89),
-  `test/test_secure.py` (24), `test/test_push_fork.py` (42),
-  `test/test_reorg_window.py` (96),
-  `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
-  `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
-  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
-  `test/test_blob_recovery.py` (11),
-  `test/test_newborn_sync.py` (38), `test/test_push_sync.py` (20),
-  `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
-  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
-  `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (27), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
-  `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
-  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
-  `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=101) и полный с CP2K (PASS=108, профиль v32; перезапустите),
-  `test/test_docs.py` (100%),
-  `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
-  (снимок: 53 ошибки <= 55 baseline, 25 файлов).
+- Тесты (числа — снимок 2026-12-24; актуальные перепроверьте запуском):
+  `test/test_zero_trust.py` (551), `test/attack_suite.py` (89),
+  `test/test_secure.py`, `test/test_push_fork.py`, `test/test_reorg_window.py`
+  (96), `test/test_scf_ladder.py` (120), `test/test_v301_templates.py`,
+  `test/test_v301_service.py`, `test/test_v301_protocol.py`,
+  `test/test_v301_block.py`, `test/test_v301_audit.py`,
+  `test/test_audit_fixes.py`, `test/test_branch_rollback.py` (43),
+  `test/test_blob_recovery.py`, `test/test_blob_ops.py`,
+  `test/test_multi_element_serving.py` (13), `test/test_newborn_sync.py` (38),
+  `test/test_push_sync.py`, `test/test_work_gated_branch.py` (37),
+  `test/test_local_finality.py` (17), `test/test_lazy_parallel.py` (36),
+  `test/test_v301_client.py`, `test/test_v301_runner.py`,
+  `test/test_v301_compute.py`, `test/test_worker_status.py`,
+  `test/test_worker_resume.py` (60), `test/test_v31_gap.py`,
+  `test/test_metrics.py` (27), `test/test_geometry_v8.py`,
+  `test/test_geometry_v8_chemistry.py`, `test/test_geometry_v8_dispatch.py`,
+  `test/test_geometry_v9.py`, `test/test_profile_v3.py` (49),
+  `test/test_update_settings.py`, `test/test_local_config_overlay.py`,
+  `test/test_genesis.py`, `test/test_audit_2026_12_21.py`,
+  `test/test_mace_checkpoint.py`, `test/test_mace_selection.py`,
+  `test/test_mace_validation.py`, `test/test_mace_search.py`,
+  `test/test_mace_analysis.py`, `test/test_health_metrics.py`,
+  `test/test_multiplicity_policy.py`, `test/test_template_relevance.py`,
+  `test/check_project.py --no-cp2k` (снимок PASS=111; полный с CP2K
+  перезапустите), `test/test_docs.py` (100%), `ruff check src test` чисто,
+  ratchet mypy в `test/test_types.py` (снимок: 53 ошибки <= 55 baseline, 25
+  файлов; проверьте сами).
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -677,7 +758,11 @@ repro (файл:строка плюс команда или скрипт).
    политика `dft_finality` по `dft_status.json`.
 8. Admin API только loopback или по токену; proxy-заголовкам не верим; транспорт
    вне loopback шифрован; `/submit-state` только по тикету/loopback; транспортный
-   ключ узла не выводится из seed кошелька.
+   ключ узла не выводится из seed кошелька. Loopback сам по себе не доказывает
+   «свой» воркер: доверие без второго CP2K требует loopback И совпадения
+   `X-Local-Token` с секретом 0600 `<results>/node/local_worker.token`
+   (fail closed; proxy-заголовки отклоняются по наличию); локальный воркер
+   удерживается busy до одной попытки верификации (≤600 с).
 9. Пир не может заставить произвольный URL (включая IPv4-mapped, 6to4,
    Teredo, NAT64 и IPv4-compatible встроенные IPv4-адреса), блоб, огромное тело
    или неограниченный пересчёт; редиректы не исполняются, а соединение один раз
@@ -849,9 +934,22 @@ repro (файл:строка плюс команда или скрипт).
   ролей, роли восстанавливаются по сохранённому `/proc/<pid>/cmdline` только
   после успеха `panel_update.sh`, ненулевой exit code при сбое любого сервера,
   секреты/ключ не печатаются в лог.
+- Локальный воркер: собственный воркер по loopback принимается без второго
+  CP2K только с `X-Local-Token` (0600 `<results>/node/local_worker.token`);
+  proxy-заголовки (`Via`, `X-Forwarded-*`, `CF-Connecting-IP`,
+  `True-Client-IP`, `X-Client-IP`) отклоняются; после записи локального блока
+  локальный воркер удерживается busy до одной попытки lazy-верификации (≤600 с).
+- Runtime-настройки: `results/config.local.json`/`worker.local.json`
+  (`core/local_config.py`) вместо записи tracked `src/config.json`/`worker.json`;
+  update/merge (`panel_update.sh`, `merge_local_settings.py`), миграция
+  (`scripts/migrate_local_overlay.py`); проверьте права/симлинки/merge/секреты и
+  что локальный профиль всё равно проходит `profile_valid`.
 - Панель: сессия/CSRF/политика паролей (8 символов; пароль кошелька — 12),
   экранирование XSS, область
   статики, `PANEL_BIND` по умолчанию и TLS; никаких секретов в логах и git.
+  Кнопки Stop/one-MACE и Reset task (маркер `<pid>.reset` со сверкой
+  `started_at`), live SCF projection, ошибка обновления не теряется; обновление
+  только по подписанному тегу и через overlay, tracked-настройки не меняются.
 
 ### 5.5 Доступность и лимиты
 
@@ -896,8 +994,12 @@ repro (файл:строка плюс команда или скрипт).
 
 ### 5.8 Внепротокольные части рядом с протоколом
 
-- MACE pipeline и light client читают цепь; клиент со структурным «доверием к
-  хешу» не должен заявлять физическую проверку без CP2K (`physics_verified`).
+- MACE pipeline (`mace_pipeline/`) стал composition-generic: selection/validate/
+  search/final DFT на релаксированных минимумах, atomic checkpoints (см. §2.12);
+  light client читает цепь; клиент со структурным «доверием к хешу» не должен
+  заявлять физическую проверку без CP2K (`physics_verified`). Аудируйте
+  shell/JS/Python поверхность пайплайна и панели: инъекции команд/путей/имён,
+  arbitrary write и XSS в HTML-отчёте, утечку секретов, границы процессов.
 - Дампы/бэкапы не содержат секретов.
 
 ### 5.9 Практическая окончательность, двойная трата и ленивая проверка
