@@ -5,6 +5,7 @@ results2
 results-*
 .webui
 mace_output
+paper
 
 # --- secrets and certificates ---
 src/webserver/privkey.pem
