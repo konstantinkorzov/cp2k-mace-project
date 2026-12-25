@@ -221,6 +221,17 @@ def verify_tests():
         check("without compute_gap the OT run has no virtual gap",
               no_gap.get("ok") and no_gap.get("gap") is None and no_gap.get("gap_elapsed") is None,
               no_gap.get("gap"))
+        # The Master tab console: verify_state_from_wfn keeps its CP2K .out
+        # files in live_dir (results/<element>/master_cp2k) for the panel.
+        live = os.path.join(tmp, "master_cp2k")
+        res_live = cp2k_verify.verify_state_from_wfn(
+            coords, wfn, cfg, project="livecheck", compute_gap=True,
+            live_dir=live)
+        check("the master live CP2K log is kept in live_dir for the panel",
+              res_live.get("ok")
+              and os.path.getsize(os.path.join(live, "livecheck.out")) > 0
+              and os.path.getsize(os.path.join(live, "livecheck_gap.out")) > 0,
+              os.listdir(live) if os.path.isdir(live) else None)
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)

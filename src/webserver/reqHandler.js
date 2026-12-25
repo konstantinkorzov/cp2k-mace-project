@@ -116,6 +116,7 @@ exports.handle = function (app) {
     app.post('/api/process/stop', onProcessStop);
     app.get('/api/process/log', onProcessLog);
     app.get('/api/cp2k/log', onCp2kLog);
+    app.get('/api/master/cp2k/log', onMasterCp2kLog);
 
     // master network
     app.get('/api/network', onNetwork);
@@ -289,6 +290,19 @@ function onCp2kLog(req, res) {
         const dir = req.query.dir || (global.paths && global.paths.RESULTS_DIR);
         const tail = Math.min(parseInt(req.query.tail, 10) || 64 * 1024, 512 * 1024);
         res.json(Object.assign({ ok: true }, procs.latestCp2kLog(dir, tail)));
+    } catch (e) {
+        bad(res, 404, e.message || String(e));
+    }
+}
+
+function onMasterCp2kLog(req, res) {
+    // The Master tab console: only the master's own verification output
+    // (results/<element>/master_cp2k/*.out), never a worker run mixed in.
+    try {
+        const dir = req.query.dir || (global.paths && global.paths.RESULTS_DIR);
+        const tail = Math.min(parseInt(req.query.tail, 10) || 64 * 1024, 512 * 1024);
+        res.json(Object.assign({ ok: true },
+            procs.latestCp2kLog(dir, tail, { subdir: 'master_cp2k' })));
     } catch (e) {
         bad(res, 404, e.message || String(e));
     }

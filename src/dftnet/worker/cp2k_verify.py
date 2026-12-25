@@ -10,6 +10,7 @@ The isolated-atom reference is the same kind of run: the neutral atom in its
 ground state, with its own SCF floor (ISOLATED_ATOM_EPS_SCF).
 """
 
+import contextlib
 import os
 import re
 import shutil
@@ -55,6 +56,43 @@ RESTART_VERIFY_SCF_SMEAR = 6
 REQUIRE_RESTART_READ_CONFIRMATION = True
 TOL_GRAD = 1e-4                        # frame metadata only, does not decide acceptance
 CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
+# The master's verification runs keep their CP2K output in
+# results/<element>/master_cp2k/<project>.out so the panel's Master tab can show
+# the live SCF steps (the scratch workdir itself is removed after the run).
+MASTER_LIVE_DIR = "master_cp2k"
+MASTER_LIVE_KEEP = 24
+
+
+def _prune_live_logs(live_dir: str, keep: int = MASTER_LIVE_KEEP,
+                     young_sec: float = 300.0) -> None:
+    """Drop the oldest kept .out files; never touch a file changed just now."""
+    with contextlib.suppress(OSError):
+        now = time.time()
+        rows = []
+        for name in os.listdir(live_dir):
+            if not name.endswith(".out"):
+                continue
+            path = os.path.join(live_dir, name)
+            with contextlib.suppress(OSError):
+                rows.append((os.path.getmtime(path), path))
+        rows.sort(reverse=True)
+        for mtime, path in rows[keep:]:
+            if now - mtime < young_sec:
+                continue
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _live_out_path(live_dir: str | None, project: str) -> str | None:
+    """The stable .out path under results when live_dir is given (None - temp)."""
+    if not live_dir:
+        return None
+    with contextlib.suppress(OSError):
+        os.makedirs(live_dir, exist_ok=True)
+    if not os.path.isdir(live_dir):
+        return None
+    _prune_live_logs(live_dir)
+    return os.path.join(str(live_dir), f"{project}.out")
 
 
 def restart_verify_steps(cfg: dict | None) -> int:
@@ -83,7 +121,8 @@ def restart_verify_steps(cfg: dict | None) -> int:
 
 
 def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
-                  project: str, timeout: int, run_cfg: dict) -> dict:
+                  project: str, timeout: int, run_cfg: dict,
+                  out_path: str | None = None) -> dict:
     """Deterministic diagonalization pass from the converged state.
 
     CP2K OT does not diagonalize virtual orbitals: `&MO_CUBES NLUMO` calls
@@ -97,7 +136,7 @@ def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
     gap_wfn = os.path.join(workdir, f"{gap_project}-RESTART.wfn")
     shutil.copyfile(source_wfn, gap_wfn)
     inp = os.path.join(workdir, f"{gap_project}.inp")
-    out = os.path.join(workdir, f"{gap_project}.out")
+    out = out_path or os.path.join(workdir, f"{gap_project}.out")
     text = render_cp2k_input(
         gap_project, coords, cfg,
         run_type="ENERGY",
@@ -138,7 +177,8 @@ def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
 
 def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "master_state",
                           max_scf: int | None = None, timeout: int | None = None,
-                          verbose: bool = False, compute_gap: bool = False) -> dict:
+                          verbose: bool = False, compute_gap: bool = False,
+                          live_dir: str | None = None) -> dict:
     """
     ONE CP2K run FROM the submitted state (SCF_GUESS RESTART +
     WFN_RESTART_FILE_NAME): checks that the state is stationary for MY task
@@ -150,6 +190,8 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
     :param max_scf: how many SCF steps are allowed (default
         restart_verify_steps(cfg): 3 for OT, 6 for SMEAR)
     :param compute_gap: run the deterministic gap diagonalization pass too
+    :param live_dir: keep the CP2K .out files there (results/<element>/
+        master_cp2k) instead of the removed scratch workdir, for the panel
     :return: dict with keys ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
     """
     workdir = tempfile.mkdtemp(prefix="master_state_")
@@ -163,7 +205,8 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         submitted = parse_wfn_header(local_wfn)
 
         inp = os.path.join(workdir, f"{project}.inp")
-        out = os.path.join(workdir, f"{project}.out")
+        out = (_live_out_path(live_dir, project)
+               or os.path.join(workdir, f"{project}.out"))
 
         text = render_cp2k_input(
             project, coords, cfg,
@@ -302,8 +345,10 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                 # Keep the gap absent rather than invent a random number.
                 res["props"].pop("homo_lumo_gap_ev", None)
             else:
+                gap_out = _live_out_path(live_dir, f"{project}_gap")
                 gap = _gap_spectrum(workdir, coords, cfg, local_wfn,
-                                    project, timeout, run_cfg)
+                                    project, timeout, run_cfg,
+                                    out_path=gap_out)
                 if not gap.get("ok"):
                     res["reason"] = str(gap.get("reason") or "gap pass failed")
                     if gap.get("system"):

@@ -186,6 +186,7 @@
   "Masters": "Мастера",
   "nobody is watching the queue yet...": "пока никто не следит за очередью…",
   "Master log": "Лог мастера",
+  "Master CP2K log": "Лог CP2K мастера",
   "Refresh": "Обновить",
   "Start the worker": "Запустить воркера",
   "Master addresses on the network": "Адреса мастеров в сети",

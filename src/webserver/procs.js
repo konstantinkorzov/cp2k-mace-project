@@ -883,10 +883,15 @@ async function discoverMasters(from = 8000, to = 8010) {
     return found.filter(Boolean);
 }
 
-/** The freshest CP2K .out in the results directory (for the "Worker" tab). */
-function latestCp2kLog(dir, tailBytes = 64 * 1024) {
+/** The freshest CP2K .out in the results directory (for the "Worker" tab).
+ *  With opts.subdir only files under a path segment `<subdir>` are considered
+ *  (the Master tab shows results/<element>/master_cp2k/*.out, not a worker run). */
+function latestCp2kLog(dir, tailBytes = 64 * 1024, opts = {}) {
     const base = resolveDir(dir);
     if (!base) throw new Error('results directory not specified');
+    const subdir = opts && opts.subdir
+        ? '/' + String(opts.subdir).replace(/[^A-Za-z0-9_.-]/g, '') + '/'
+        : '';
     const files = [];
     const walk = (d, depth) => {
         if (depth > 3) return;
@@ -896,6 +901,10 @@ function latestCp2kLog(dir, tailBytes = 64 * 1024) {
             const p = path.join(d, e.name);
             if (e.isDirectory()) walk(p, depth + 1);
             else if (e.name.endsWith('.out')) {
+                if (subdir) {
+                    const rel = '/' + path.relative(base, p).split(path.sep).join('/');
+                    if (!rel.includes(subdir)) continue;
+                }
                 try {
                     const st = fs.statSync(p);
                     files.push({ path: p, size: st.size, mtime: st.mtimeMs });

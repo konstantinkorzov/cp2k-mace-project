@@ -82,6 +82,7 @@ from .cp2k_run import (  # noqa: F401 - re-exported for workers and tests
 )
 from .cp2k_verify import (  # noqa: F401 - re-exported for workers and tests
     CP2K_TIMEOUT,
+    MASTER_LIVE_DIR,
     RESTART_VERIFY_SCF,
     RESTART_VERIFY_SCF_SMEAR,
     calculate_isolated_atom_energy,

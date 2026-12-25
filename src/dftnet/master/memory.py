@@ -112,13 +112,19 @@ def cgroup_swap_left_bytes() -> int | None:
         try:
             with open(max_path, "r", encoding="utf-8") as f:
                 raw = f.read().strip()
-        except OSError:
+        except OSError as e:
+            log.event(f"[Master] cgroup swap limit is not readable: {e}",
+                      event="memory.cgroup_swap_failed", level="debug",
+                      path=max_path)
             continue
         if raw in ("", "max"):
             continue
         try:
             limit = int(raw)
-        except ValueError:
+        except ValueError as e:
+            log.event(f"[Master] cgroup swap limit is not a number: {e}",
+                      event="memory.cgroup_swap_bad", level="debug",
+                      path=max_path, value=raw)
             continue
         if not 0 < limit < (1 << 60):
             continue

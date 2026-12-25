@@ -754,7 +754,7 @@ def _peer_wiring(*, charge: bool = True, fetch_blob=None) -> peer_blocks.PeerBlo
         cfg=CONFIG, chain_lock=_STATE.chain_lock, bad_peer=_bad_peer,
         fetch_blob=fetch_blob or FETCH_BLOB, blobs=_BLOBS, verify_busy=verification.Busy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
-        slot=VERIFY_SLOTS.take, cp2k_run=cp2k_runner.verify_state_from_wfn,
+        slot=VERIFY_SLOTS.take, cp2k_run=verification.master_verify_cp2k,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
         budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT,
         dft_status=CONFIG.get("dft_status"))

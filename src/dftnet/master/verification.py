@@ -21,6 +21,7 @@ stub CP2K and in the node.
 """
 
 import contextlib
+import os
 import shutil
 import tempfile
 import threading
@@ -39,6 +40,21 @@ from ..worker import cp2k as cp2k_runner
 from . import acceptance
 from . import memory as memory_mod
 from . import states as state_files
+
+
+def master_verify_cp2k(coords, raw_wfn, run_cfg, *, project="master_state", **kw):
+    """The master's CP2K verification with its log kept for the panel.
+
+    results/<element>/master_cp2k/<project>.out is rewritten by every run, so
+    the Master tab's CP2K log shows the SCF steps of the verifier live (the
+    scratch workdir is still removed after the run).
+    """
+    out_dir = str((run_cfg or {}).get("output_dir") or "")
+    live_dir = (os.path.join(out_dir, cp2k_runner.MASTER_LIVE_DIR)
+                if out_dir else None)
+    return cp2k_runner.verify_state_from_wfn(
+        coords, raw_wfn, run_cfg, project=project, live_dir=live_dir, **kw)
+
 
 # Expected nao per (element, n_atoms), learned from accepted states. A mismatch
 # means another element or size before CP2K is started.
@@ -223,7 +239,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
             charged = (charge_from, time.time())
 
         t_cp2k = time.perf_counter()
-        res = cp2k_runner.verify_state_from_wfn(
+        res = master_verify_cp2k(
             coords, wfn_path, run_cfg,
             project=f"verify_{struct_id}",
             compute_gap=True,

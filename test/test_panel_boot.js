@@ -184,7 +184,9 @@ function main() {
         for (const id of ['cp2k-refresh', 'btn-forks', 'btn-update', 'update-modal',
                           'master-list', 'worker-list', 'w-master-checks',
                           'cfg-master', 'cfg-worker', 'btn-mace-start',
-                          'btn-mace-stop', 'mace-final-dft']) {
+                          'btn-mace-stop', 'mace-final-dft',
+                          'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
+                          'm-cp2k-log']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -195,6 +197,8 @@ function main() {
             path.join(ROOT, 'src', 'webserver', 'reqHandler.js'), 'utf8');
         check('the panel exposes /api/worker/reset',
             reqSrc.includes("'/api/worker/reset'"));
+        check('the panel exposes the master CP2K log endpoint',
+            reqSrc.includes("'/api/master/cp2k/log'"));
         check('the worker card has the Reset task button',
             html.includes('data-reset=') && html.includes("t('Reset task')"));
 

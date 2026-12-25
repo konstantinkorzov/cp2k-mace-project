@@ -323,6 +323,16 @@
         </div>
         <pre class="log" id="master-log"></pre>
       </div>
+
+      <div class="card">
+        <h2><%= T("Master CP2K log") %></h2>
+        <div class="row" style="margin-bottom:8px">
+          <div><select id="m-cp2k-dir"></select></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="m-cp2k-refresh"><%= T("Refresh") %></button></div>
+        </div>
+        <div class="muted" id="m-cp2k-file" style="margin-bottom:6px"><%= T("no file selected") %></div>
+        <pre class="log short" id="m-cp2k-log"></pre>
+      </div>
     </div>
   </div>
 </section>
@@ -743,7 +753,7 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
-    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshWorkerTrust(); }
+    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshWorkerTrust(); refreshMasterCp2k(); }
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
@@ -942,9 +952,11 @@ function fillDirSelects(dirs) {
     if (cur) el.value = cur;
   };
   mk('#cp2k-dir', false);
+  mk('#m-cp2k-dir', false);
   mk('#mace-dir', true);
   if (!dirs.length) {
     $('#cp2k-dir').innerHTML = '<option value="">results</option>';
+    if ($('#m-cp2k-dir')) $('#m-cp2k-dir').innerHTML = '<option value="">results</option>';
   }
   fillWalletMasters();
 }
@@ -1218,7 +1230,7 @@ function resetLogPane(pre) {
   pre.textContent = '';
 }
 
-['#master-log', '#worker-log', '#mace-log', '#cp2k-log'].forEach((sel) => {
+['#master-log', '#worker-log', '#mace-log', '#cp2k-log', '#m-cp2k-log'].forEach((sel) => {
   bindLogFollow($(sel));
 });
 
@@ -1922,6 +1934,26 @@ $('#cp2k-dir').addEventListener('change', () => {
   refreshCp2k();
 });
 setInterval(() => { if (activeTab === 'worker') refreshCp2k(); }, 5000);
+
+/* ==================== Master CP2K log (verification) ==================== */
+
+async function refreshMasterCp2k() {
+  const dir = $('#m-cp2k-dir').value || '';
+  const data = await api('/api/master/cp2k/log?dir=' + encodeURIComponent(dir) + '&tail=40000');
+  const pre = $('#m-cp2k-log');
+  if (!data.ok) { $('#m-cp2k-file').textContent = data.error || t('no data'); return; }
+  if (!data.file) { $('#m-cp2k-file').textContent = t('no .out in this directory - the calculation has not started yet'); resetLogPane(pre); return; }
+  $('#m-cp2k-file').textContent = data.file + '  -  ' + Math.round(data.size / 1024) + ' KB'
+    + (data.truncated ? '  -  ' + t('showing the end of the file') : '');
+  replaceLogContent(pre, data.content);
+}
+
+$('#m-cp2k-refresh').addEventListener('click', refreshMasterCp2k);
+$('#m-cp2k-dir').addEventListener('change', () => {
+  setLogFollowing($('#m-cp2k-log'), true);
+  refreshMasterCp2k();
+});
+setInterval(() => { if (activeTab === 'master') refreshMasterCp2k(); }, 5000);
 
 /* ==================== MACE ==================== */
 
