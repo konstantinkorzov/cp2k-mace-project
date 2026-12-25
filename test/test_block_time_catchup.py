@@ -89,6 +89,15 @@ def schedule_catchup_tests():
           (sched.n_at(boot + 10), sched.n_at(boot + 20)))
     check("the first clean window after catch-up measures again at target",
           sched._mean(boot + 30, 5) == 600.0, sched._mean(boot + 30, 5))
+    # Sparse matching sizes: 8 blocks of n=5 and 2 of n=7, every step 600 s.
+    # The old spacing-between-matches formula returned 771.4 s here.
+    sched2 = consensus.Schedule(1)
+    t = 1_700_000_000
+    for h in range(boot):
+        sched2.record(t, 5 if h not in (163, 168) else 7)
+        t += 600
+    check("sparse matching blocks do not inflate the mean",
+          sched2._mean(160, 5) == 600.0, sched2._mean(160, 5))
 
 
 def main():

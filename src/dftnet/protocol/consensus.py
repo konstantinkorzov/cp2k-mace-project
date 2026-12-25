@@ -770,32 +770,34 @@ class Schedule:
         return int(self._times[height]) - prev >= int(BLOCK_TIME_CATCH_UP_SEC)
 
     def _mean(self, start: int, base: int) -> float | None:
-        """Mean block time over measurable blocks of the window [start, +10).
+        """Mean block time over blocks of [start, +10) with n == base.
 
-        A window that touches a catch-up step (or an MTP lookback of one)
-        returns None: while the chain catches up after a long idle the size is
-        held, not recalculated from the synthetic step time.
+        Each matching block contributes ITS OWN interval (MTP(h) - MTP(h-1),
+        capped), not the spacing to the next matching block: a sparse match
+        must not inflate the mean by the skipped blocks (live raw 600 s
+        intervals gave 840 s). A window that touches a catch-up step (or an
+        MTP lookback of one) returns None: while the chain catches up after a
+        long idle the size is held, not recalculated from the synthetic step.
         """
         first = max(0, start - V17_MTP_WINDOW)
         end = min(start + V17_EPOCH_BLOCKS, len(self._atoms))
         for h in range(first, end):
             if self._is_catchup(h):
                 return None
-        mtps: list[int] = []
+        intervals: list[int] = []
         for h in range(start, start + V17_EPOCH_BLOCKS):
             if h >= len(self._atoms):
                 break
             if self._atoms[h] != base:
                 continue
             mtp = self._mtp(h)
-            if mtp is not None:
-                mtps.append(mtp)
-        if len(mtps) < V17_MIN_MEASURED:
+            prev = self._mtp(h - 1) if h > 0 else None
+            if mtp is not None and prev is not None:
+                intervals.append(
+                    max(1, min(mtp - prev, V17_INTERVAL_CAP_SEC)))
+        if len(intervals) < V17_MIN_MEASURED:
             return None
-        total = 0
-        for a, b in zip(mtps, mtps[1:]):
-            total += max(1, min(b - a, V17_INTERVAL_CAP_SEC))
-        return total / (len(mtps) - 1)
+        return sum(intervals) / len(intervals)
 
     def _ensure(self, epoch: int) -> None:
         while len(self._n) <= epoch:
