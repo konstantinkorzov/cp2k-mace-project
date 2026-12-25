@@ -131,11 +131,16 @@ master may accept a result without a task record by checking:
 7. that the coinbase pays the template address exactly `REWARD_VALUE` and the
    remainder to the assembler.
 
-Accepted results are queued until a block can be written and are re-checked
-against the fresh chain before assembly. The worker client transfers a result to
-another master in case of a busy, unreachable, unauthorised or transiently
-refusing master without recomputation: the outbox retains the local state file,
-and each master receives its own upload (ticket and session).
+Steps 1-5 and 7 are the light acceptance: they are checked when the result
+arrives. Step 6 is the heavy CP2K check and is done lazily: the result enters
+the queue with no verdict yet, a background verifier runs CP2K in a
+verification slot, and a block is written only after the verdict PASS (a proven
+refusal drops the queued item). A busy slot or low RAM therefore never refuses
+the worker's result. Accepted results are re-checked against the fresh chain
+before assembly. The worker client transfers a result to another master in case
+of a busy, unreachable, unauthorised or transiently refusing master without
+recomputation: the outbox retains the local state file, and each master
+receives its own upload (ticket and session).
 
 ## 6. Size schedule, floor and quotas
 

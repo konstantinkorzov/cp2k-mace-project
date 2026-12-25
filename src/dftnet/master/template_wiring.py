@@ -103,7 +103,9 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     _service = TemplateService(
         cfg=cfg, queue=make_queue(cfg), rules=rules, verifier=verify,
         assemble=assemble, charge=int(cfg.get("charge") or 0),
-        multiplicity_fn=lambda n: acceptance.effective_multiplicity(n, cfg))
+        multiplicity_fn=lambda n: acceptance.effective_multiplicity(n, cfg),
+        lazy_accept=True)
+    _service.start_verify_worker()
     _CURRENT_SERVICE = _service
 
     template_routes.use(template_routes.TemplateContext(

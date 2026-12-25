@@ -362,11 +362,10 @@ def assemble_tests():
 
     no_verdict = dict(item1)
     no_verdict.pop("verdict")
-    out, calls, _ = run([no_verdict])
-    check("an item without a CP2K verdict is dropped",
-          out[0]["status"] == "dropped"
-          and rc.has_code(out[0]["problems"], rc.INVALID_PAYLOAD)
-          and calls == [], out)
+    out, calls, q = run([no_verdict])
+    check("an item without a CP2K verdict stays queued as pending",
+          out[0]["status"] == "pending" and calls == []
+          and len(q) == 1 and q.items()[0].get("verdict") is None, out)
     wrong_state = dict(item1,
                        verdict={"valid": True, "state_sha256": "ef" * 32})
     out, calls, _ = run([wrong_state])

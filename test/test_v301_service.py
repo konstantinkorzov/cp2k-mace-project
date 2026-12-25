@@ -463,6 +463,7 @@ def main():
         history_backfill_tests()
         element_filter_tests()
         verifier_mode_tests()
+        lazy_accept_tests()
         malformed_template_tests()
         code_tests()
         reservation_cap_tests()
@@ -1041,6 +1042,82 @@ def memory_swap_tests():
     finally:
         for n, v in saved.items():
             setattr(m, n, v)
+
+
+def lazy_accept_tests():
+    """Light structural acceptance; the CP2K verdict is produced lazily."""
+    print("--- light acceptance, lazy CP2K verdict ---")
+    calls = []
+    answer = {"valid": True, "reason": "ok"}
+
+    def verify(one):
+        calls.append(one["template"]["template_hash"])
+        return dict(answer)
+
+    svc, h = service(verify=verify, assemble=lambda item: "block-lazy",
+                     lazy_accept=True)
+    out = svc.accept(body_for(make(nonce=501)), "worker-lazy")
+    check("a structurally valid result is queued without CP2K",
+          out.get("status") == "queued" and not calls
+          and len(svc.queue) == 1, (out, calls))
+    pending = svc.queue.items()[0]
+    check("the queued item waits for the lazy verdict",
+          pending.get("verdict") is None and not h["assembled"], pending)
+    pumped = svc.pump()
+    check("pump leaves an unverified item queued",
+          len(svc.queue) == 1 and pumped
+          and pumped[0].get("status") == "pending", pumped)
+    check("one lazy pass verifies and writes the block",
+          svc._verify_pending_once() and len(calls) == 1
+          and not svc.queue.items() and h["assembled"],
+          (calls, h["assembled"]))
+
+    calls2 = []
+    answer2 = {"valid": False, "busy": True, "reason": "no RAM"}
+
+    def verify2(one):
+        calls2.append(one)
+        return dict(answer2)
+
+    svc2, h2 = service(verify=verify2, assemble=lambda item: "block-busy",
+                       lazy_accept=True)
+    out2 = svc2.accept(body_for(make(nonce=502)), "worker-lazy")
+    check("a busy CP2K slot does not refuse the acceptance",
+          out2.get("status") == "queued", out2)
+    done = svc2._verify_pending_once()
+    check("the busy verdict keeps the result queued",
+          done is False and len(svc2.queue) == 1
+          and svc2.queue.items()[0].get("verdict") is None
+          and not h2["assembled"], (done, svc2.queue.items()))
+    answer2.clear()
+    answer2.update({"valid": True, "reason": "ok"})
+    check("the next lazy pass writes the block",
+          svc2._verify_pending_once() and h2["assembled"],
+          h2["assembled"])
+
+    answer3 = {"valid": False, "reason": "not stationary",
+               "code": rc.NOT_CONVERGED}
+    svc3, h3 = service(verify=lambda one: dict(answer3),
+                       assemble=lambda item: "block-bad", lazy_accept=True)
+    out3 = svc3.accept(body_for(make(nonce=503)), "worker-lazy")
+    done3 = svc3._verify_pending_once()
+    check("a refused lazy verdict drops the result and writes no block",
+          out3.get("status") == "queued" and done3 is True
+          and len(svc3.queue) == 0 and not h3["assembled"]
+          and not svc3.reservations(),
+          (done3, svc3.queue.items(), h3["assembled"]))
+
+    svc4, h4 = service(verify=lambda one: {"valid": True},
+                       assemble=lambda item: "block-thread",
+                       lazy_accept=True)
+    svc4.accept(body_for(make(nonce=504)), "worker-lazy")
+    svc4.start_verify_worker()
+    deadline = time.time() + 2.0
+    while time.time() < deadline and not h4["assembled"]:
+        time.sleep(0.02)
+    check("the background verifier thread writes the block",
+          bool(h4["assembled"]) and not svc4.queue.items(),
+          h4["assembled"])
 
 
 def element_filter_tests():

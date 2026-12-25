@@ -304,10 +304,8 @@ def cmd_min_size(args):
         print(f"OK min-size mode is ON ({path}); the master picks it up "
               "on the next /get-template (it will offer the floor size only)")
         return
-    try:
+    if os.path.exists(path):
         os.remove(path)
-    except FileNotFoundError:
-        pass
     print(f"OK min-size mode is OFF ({path}); the master returns to the "
           "normal floor and 50/25/25 roll on the next /get-template")
 

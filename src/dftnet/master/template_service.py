@@ -68,11 +68,14 @@ class TemplateService:
     # the chain check before the worker starts another multi-GB run. The hold
     # is bounded: a stuck verifier must not starve the local worker for ever.
     LOCAL_VERIFY_HOLD_SEC = 600
+    # Lazy verification of light-accepted results: how long the background
+    # thread waits before retrying a busy slot / RAM guard.
+    VERIFY_RETRY_SEC = 30.0
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
                  multiplicity_fn=None, wake_verify=None,
-                 verify_done=None) -> None:
+                 verify_done=None, lazy_accept: bool = False) -> None:
         """Wire the service: one queue, one rule view, one verifier, one writer."""
         self.cfg = cfg
         self.queue = queue
@@ -103,6 +106,92 @@ class TemplateService:
         # Local-worker verification hold (see LOCAL_VERIFY_HOLD_SEC).
         self._verify_hold_until = 0.0
         self._verify_hold_mark = 0
+        # Lazy acceptance: structural checks now, CP2K verdict in the
+        # background (a busy slot/RAM never refuses the worker's result).
+        self.lazy_accept = bool(lazy_accept)
+        self._verify_wake = threading.Event()
+        self._verify_thread: threading.Thread | None = None
+
+    def start_verify_worker(self) -> None:
+        """Start the background lazy verifier of light-accepted results."""
+        if not self.lazy_accept or self._verify_thread is not None:
+            return
+        self._verify_wake.set()
+        self._verify_thread = threading.Thread(
+            target=self._verify_loop, name="result-verify", daemon=True)
+        self._verify_thread.start()
+
+    def _verify_loop(self) -> None:
+        """Background loop: verify pending queued results one at a time."""
+        while True:
+            try:
+                done = self._verify_pending_once()
+            except Exception as e:  # noqa: BLE001 - one bad item is not fatal
+                log.event(f"[Templates] ! lazy result verifier: "
+                          f"{type(e).__name__}: {e}",
+                          event="template.lazy_verify_error", level="error")
+                done = False
+            if done:
+                continue
+            self._verify_wake.wait(self.VERIFY_RETRY_SEC)
+            self._verify_wake.clear()
+
+    def _next_pending(self) -> dict | None:
+        """First queued result without a CP2K verdict (None when none)."""
+        with self._lock:
+            for item in self.queue.items():
+                if isinstance(item, dict) and item.get("verdict") is None:
+                    return item
+        return None
+
+    def _verify_pending_once(self) -> bool:
+        """Run CP2K for one light-accepted result; True when handled.
+
+        Runs WITHOUT the lock (CP2K is minutes). A busy verifier (no RAM or
+        slot) leaves the item queued for a later retry; a proven refusal drops
+        it; PASS stores the verdict and pumps the block assembly.
+        """
+        item = self._next_pending()
+        if item is None:
+            return False
+        template = item.get("template") or {}
+        key = str(template.get("template_hash") or "")
+        result = item.get("result") or {}
+        try:
+            verdict = self.verifier(result)
+        except Exception as e:  # noqa: BLE001 - transport-like probe failure
+            log.event(f"[Templates] ! lazy verification of {key[:12]}... "
+                      f"failed: {type(e).__name__}: {e}",
+                      event="template.lazy_verify_failed", level="warn")
+            return False
+        verdict = verdict if isinstance(verdict, dict) else {}
+        if verdict.get("busy"):
+            return False
+        with self._lock:
+            current = None
+            for one in self.queue.items():
+                tpl = (one.get("template") or {}) if isinstance(one, dict) else {}
+                if str(tpl.get("template_hash") or "") == key:
+                    current = one
+                    break
+            if current is None or current.get("verdict") is not None:
+                return True
+            if not verdict.get("valid"):
+                self.queue.pop(key)
+                log.event(f"[Templates] queued result {key[:12]}... refused "
+                          f"by CP2K: "
+                          f"{verdict.get('reason') or 'invalid'}",
+                          event="template.queued_verify_failed", level="warn",
+                          code=verdict.get("code"))
+                return True
+            self.queue.set_verdict(key, verdict)
+            try:
+                self.pump()
+            except Exception as e:  # noqa: BLE001 - the result stays queued
+                log.event(f"[Templates] the verified result is not assembled "
+                          f"yet: {type(e).__name__}: {e}",
+                          event="template.assembly_failed", level="error")
+            return True
 
     def geometry_version(self) -> int:
         """Template generator this master issues: 8 (default) or 7."""
@@ -848,6 +937,22 @@ class TemplateService:
                                 "template_hash": key}
                     return {"status": "rejected", "problems": problems,
                             "code": rc.codes_of(problems)[0]}
+                if self.lazy_accept and not local:
+                    # Light acceptance: structural, floor/quota and novelty
+                    # checks are done; the CP2K verdict is produced lazily in
+                    # the background, so a busy slot/RAM never refuses a
+                    # result. The queue holds its size slot until a block is
+                    # written (or a refused verdict drops it).
+                    if not self.queue.add(template, result, mine, None,
+                                          local=False):
+                        self._release(key)
+                        return {"status": "duplicate",
+                                "code": rc.TEMPLATE_DUPLICATE,
+                                "template_hash": key}
+                    self._release(key)
+                    self._verify_wake.set()
+                    return {"status": "queued", "template_hash": key,
+                            "pending_verify": True}
                 self._pending[key] = {
                     "n": int(template["n_atoms"]),
                     "dim": int(template["dim"]), "fingerprint": mine,

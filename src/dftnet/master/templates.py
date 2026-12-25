@@ -672,6 +672,7 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
     """
     results: list[dict] = []
     written: list[dict] = []
+    keep: list[dict] = []
     drained = queue.drain()
     # The master's own worker goes first: a local result is trusted and does
     # not wait behind remote results in the same queue.
@@ -685,6 +686,13 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
         verdict = item.get("verdict") if isinstance(item, dict) else None
         state = ((item.get("result") or {}).get("state_sha256")
                  if isinstance(item, dict) else None)
+        if isinstance(item, dict) and verdict is None:
+            # Light-accepted result still waits for its lazy CP2K verdict:
+            # keep it queued, it must not block the other items.
+            keep.append(item)
+            results.append({"template_hash": template_hash,
+                            "status": "pending"})
+            continue
         if not isinstance(verdict, dict) or not verdict.get("valid"):
             results.append({"template_hash": template_hash,
                             "status": "dropped",
@@ -745,6 +753,12 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
         written.append(item.get("fingerprint") or {})
         results.append({"template_hash": template_hash,
                         "status": "written", "block": path})
+    for item in keep:
+        queue.add(item.get("template") or {}, item.get("result") or {},
+                  item.get("fingerprint") or {}, None,
+                  attempts=int(item.get("attempts") or 0),
+                  failed_at=item.get("failed_at"),
+                  local=bool(item.get("local")))
     return results
 
 
@@ -902,6 +916,15 @@ class ResultQueue:
                                   if f is not item["fingerprint"]]
             self._save()
         return item
+
+    def set_verdict(self, template_hash: str, verdict: dict) -> bool:
+        """Attach the lazy CP2K verdict to a queued item; saves the queue."""
+        item = self._items.get(str(template_hash))
+        if item is None:
+            return False
+        item["verdict"] = dict(verdict) if isinstance(verdict, dict) else None
+        self._save()
+        return True
 
     def drain(self) -> list[dict]:
         """Take every queued result (the block writer gets them in order)."""
