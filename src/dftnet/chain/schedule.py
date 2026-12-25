@@ -20,12 +20,15 @@ from . import index as chain_index
 from .store import read_header
 
 __all__ = ["block_times", "expected_n_at", "floor_n_at", "size_counts",
-           "time_window_before"]
+           "dim_counts", "time_window_before"]
 
 _LOCK = threading.Lock()
 # (name, block_id) -> (created_at_sec, n_atoms). A rewritten block gets a new
 # block_id (created_at is in it), so the key is enough to notice the change.
 _TIMES: dict[str, dict[tuple[str, str], tuple[int, int]]] = {}
+# (name, block_id) -> dim (0: not a template block). Same invalidation key.
+_DIMS: dict[str, dict[tuple[str, str], int]] = {}
+_DIMS_LOCK = threading.Lock()
 
 
 def block_times(element_dir) -> list[tuple[int, int]]:
@@ -77,6 +80,45 @@ def size_counts(element_dir, height: int | None = None) -> dict:
     for block in blocks[:stop]:
         n_atoms = int(block["n_atoms"])
         counts[n_atoms] = counts.get(n_atoms, 0) + 1
+    return counts
+
+
+def dim_counts(element_dir, height: int | None = None) -> dict:
+    """{(n_atoms, dim): template blocks} up to `height` (all when None).
+
+    The master's (n, dim) split is policy, not consensus: it steers which
+    subspace is offered inside the global size quota. The header carries
+    `dim`; the genesis (no template_hash) is skipped, exactly like the
+    novelty counts, so the dim counts add up to `size_counts` in spirit.
+    Headers are cached by (name, block_id), so a new block costs one read.
+    """
+    blocks = chain_index.list_blocks(str(element_dir))
+    stop = len(blocks) if height is None else max(0, int(height))
+    key = os.path.abspath(str(element_dir))
+    with _DIMS_LOCK:
+        cache = _DIMS.setdefault(key, {})
+    counts: dict = {}
+    for block in blocks[:stop]:
+        ckey = (block["name"], str(block.get("block_id") or ""))
+        dim = cache.get(ckey)
+        if dim is None:
+            try:
+                header = read_header(block["path"])
+            except Exception:  # noqa: BLE001 - a broken block is another check
+                header = {}
+            if "template_hash" not in header:
+                dim = 0
+            else:
+                try:
+                    raw = int(header.get("dim") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    raw = 0
+                dim = raw if raw in (2, 3) else 0
+            with _DIMS_LOCK:
+                cache[ckey] = dim
+        if dim in (2, 3):
+            pair = (int(block["n_atoms"]), int(dim))
+            counts[pair] = counts.get(pair, 0) + 1
     return counts
 
 

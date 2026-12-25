@@ -28,6 +28,13 @@ from ..protocol.tx import SHA_RE, _is_finite_number
 # policy, not consensus. Counts are per mille of a deterministic roll.
 SIZE_POLICY_WEIGHTS = (50, 25, 25)
 
+# Master-side split of each size quota between 2D and 3D: percent of the
+# slots that go to 2D by atom count. Small and medium clusters are sampled
+# evenly; large ones shift to 3D because a flat cluster needs a cell growing
+# as sqrt(n) while a 3D one grows as n^(1/3). This is NOT consensus: the chain
+# keeps one global quota per n (consensus.size_slots).
+DIM2_SHARE_PERCENT = ((6, 50), (8, 40), (10 ** 9, 30))
+
 # A queued result whose block writer keeps failing must not be re-fed to the
 # assembler on every offer: after this many attempts (or this long) it is
 # dropped with an event, so issue()/pump() stay fast and the cause is visible.
@@ -80,6 +87,77 @@ def open_sizes(floor_n: int, counts: dict | None, formula_size: int = 1,
             break
         if size_quota_open(n, counts, step):
             out.append(n)
+    return out
+
+
+def dim_share_2d(n_atoms: int) -> int:
+    """Percent of the size quota the master leaves for 2D at this size."""
+    n = int(n_atoms)
+    for limit, share in DIM2_SHARE_PERCENT:
+        if n <= limit:
+            return int(share)
+    return int(DIM2_SHARE_PERCENT[-1][1])
+
+
+def dim_slots(n_atoms: int, dim: int, formula_size: int = 1) -> int:
+    """How many slots of `dim` the master wants to issue at this size.
+
+    The consensus quota `size_slots(n, formula)` is split by `dim_share_2d`:
+    the 2D share and the 3D remainder always add up to that quota. Master
+    policy only; consensus keeps one global quota per `n`.
+    """
+    total = consensus.size_slots(int(n_atoms), max(1, int(formula_size)))
+    if total <= 0:
+        return 0
+    if int(dim) == 2:
+        return max(1, (total * dim_share_2d(n_atoms) + 50) // 100)
+    if int(dim) == 3:
+        return total - max(1, (total * dim_share_2d(n_atoms) + 50) // 100)
+    return 0
+
+
+def dim_counts_with_reserved(counts: dict | None,
+                             reserved: dict | None) -> dict:
+    """{(n_atoms, dim): count} plus the slots held by offers in flight."""
+    out = {(int(n), int(dim)): int(v)
+           for (n, dim), v in (counts or {}).items() if int(v) > 0}
+    for key, held in (reserved or {}).items():
+        n, dim = key
+        if int(held) > 0:
+            pair = (int(n), int(dim))
+            out[pair] = out.get(pair, 0) + int(held)
+    return out
+
+
+def dim_quota_open(n_atoms: int, dim: int, dim_counts: dict | None,
+                   formula_size: int = 1) -> bool:
+    """Is this (n, dim) still below its master-side share?"""
+    d = int(dim)
+    if d not in (2, 3):
+        return False
+    n = int(n_atoms)
+    held = int((dim_counts or {}).get((n, d), 0))
+    return held < dim_slots(n, d, formula_size)
+
+
+def open_dims(n_atoms: int, dims, dim_counts: dict | None,
+              formula_size: int = 1) -> list[int]:
+    """Subspaces from `dims` still under their share, in the given order.
+
+    The caller passes only the dims the node policy allows, preferred first
+    (`TemplateService._template_dims`): explicit "3d" never lists 2D, so a
+    full 3D share cannot turn into an undrawable 2D offer. An empty result
+    means the caller skips this size even if the global size quota is open.
+    """
+    out: list[int] = []
+    seen: set[int] = set()
+    for raw in dims or ():
+        dim = int(raw)
+        if dim not in (2, 3) or dim in seen:
+            continue
+        seen.add(dim)
+        if dim_quota_open(n_atoms, dim, dim_counts, formula_size):
+            out.append(dim)
     return out
 
 

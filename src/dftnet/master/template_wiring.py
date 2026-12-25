@@ -137,6 +137,9 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any, *,
         # the peers' novelty index (the consensus side of the quota) does
         # not count it either.
         "counts": chain_novelty.prefix_state(out_dir)["counts"],
+        # (n, dim) counts steer the master-side 2D/3D split: policy, not
+        # consensus. The chain counts above stay the only quota boundary.
+        "dim_counts": chain_mod.dim_counts(out_dir),
         "floor_n": chain_mod.floor_n_at(out_dir, height, formula),
         "formula_size": formula,
         "allowed_bases": {b["block_id"] for b in blocks[-window:]},

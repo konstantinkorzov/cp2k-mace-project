@@ -17,6 +17,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+import _v301_chain as v301  # noqa: E402
+
 from dftnet import chain  # noqa: E402
 from dftnet.master import config_load  # noqa: E402
 from dftnet.master import template_wiring as wiring  # noqa: E402
@@ -192,11 +194,141 @@ def wiring_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def dim_quota_tests():
+    print("--- master-side (n, dim) sub-quotas ---")
+    check("small sizes are split evenly", all(
+        mt.dim_share_2d(n) == 50 for n in (2, 3, 4, 5, 6)))
+    check("7-8 atoms give 40% to 2D",
+          mt.dim_share_2d(7) == 40 and mt.dim_share_2d(8) == 40)
+    check("9+ atoms shift to 3D (30% to 2D)", all(
+        mt.dim_share_2d(n) == 30 for n in (9, 12, 20)))
+    check("the two shares add up to the consensus quota", all(
+        mt.dim_slots(n, 2) + mt.dim_slots(n, 3) == consensus.size_slots(n)
+        for n in range(2, 12)))
+    check("Cu quotas: n=5 is 40/40, n=8 is 32/48, n=9 is 24/56",
+          (mt.dim_slots(5, 2), mt.dim_slots(5, 3)) == (40, 40)
+          and (mt.dim_slots(8, 2), mt.dim_slots(8, 3)) == (32, 48)
+          and (mt.dim_slots(9, 2), mt.dim_slots(9, 3)) == (24, 56))
+    counts = {(5, 2): 37, (5, 3): 43}
+    check("the 3D share is closed once it is full",
+          mt.dim_quota_open(5, 2, counts)
+          and not mt.dim_quota_open(5, 3, counts))
+    check("preferred dim comes first when both are open",
+          mt.open_dims(8, [2, 3], {(8, 2): 1, (8, 3): 1}) == [2, 3])
+    check("a full 2D share flips the offer to 3D",
+          mt.open_dims(8, [2, 3], {(8, 2): mt.dim_slots(8, 2)}) == [3])
+    check("a full 3D share flips the offer to 2D when allowed",
+          mt.open_dims(8, [3, 2], {(8, 3): mt.dim_slots(8, 3)}) == [2])
+    check("a disallowed dim is never listed (a 3d policy stays 3D)",
+          mt.open_dims(8, [3], {(8, 3): mt.dim_slots(8, 3)}) == [])
+    check("both shares full: no dim for this size",
+          mt.open_dims(8, [2, 3], {(8, 2): 32, (8, 3): 48}) == [])
+    check("an unknown dim is not open",
+          not mt.dim_quota_open(4, 4, {}))
+    check("reservations add to the dim counts",
+          mt.dim_counts_with_reserved({(4, 2): 3},
+                                      {(4, 2): 2, (4, 3): 1})
+          == {(4, 2): 5, (4, 3): 1})
+
+
+def dim_quota_service_tests():
+    print("--- the service keeps the (n, dim) shares ---")
+    # n=2 quota is 10 -> 5 slots per dim; a 2D height asks 2D first.
+    rules = policy_rules("auto", block_seq=2)
+    rules["dim_counts"] = {(2, 2): mt.dim_slots(2, 2)}
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=0)
+    template = out.get("template") or {}
+    check("a full 2D share flips the offer to 3D",
+          out.get("status") == "ok" and template.get("n_atoms") == 2
+          and template.get("dim") == 3, out)
+    # One 3D slot is left: the first offer takes it and reserves it, so the
+    # second offer at the same fresh rules sees the share full and flips.
+    rules = policy_rules("auto", block_seq=1)
+    rules["dim_counts"] = {(2, 3): mt.dim_slots(2, 3) - 1}
+    svc = service(rules)
+    first = svc.issue(WORKER, roll=0, trusted=True).get("template") or {}
+    second = svc.issue(WORKER, roll=0, trusted=True).get("template") or {}
+    check("an offer reserves its (n, dim) share",
+          first.get("dim") == 3 and first.get("n_atoms") == 2, first)
+    check("the next offer flips once the share is reserved",
+          second.get("dim") == 2 and second.get("n_atoms") == 2, second)
+    # A closed size is skipped by open_sizes; the next size then flips too.
+    rules = policy_rules("auto", block_seq=2)
+    rules["counts"] = {2: 10}
+    rules["dim_counts"] = {(3, 2): mt.dim_slots(3, 2)}
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=0)
+    template = out.get("template") or {}
+    check("a closed size is skipped and the next one flips to 3D",
+          template.get("n_atoms") == 3 and template.get("dim") == 3, out)
+    # An explicit 3d policy must never flip to 2D: a full 3D share skips
+    # the size instead (and does not burn time on undrawable 2D offers).
+    rules = policy_rules("3d", block_seq=2)
+    rules["dim_counts"] = {(2, 3): mt.dim_slots(2, 3)}
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=0)
+    template = out.get("template") or {}
+    check("the 3d policy skips a size whose 3D share is full",
+          template.get("n_atoms") == 3 and template.get("dim") == 3, out)
+    rules = policy_rules("2d", block_seq=1)
+    rules["dim_counts"] = {(2, 2): mt.dim_slots(2, 2)}
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=0)
+    template = out.get("template") or {}
+    check("the 2d policy falls back to 3D when its share is full",
+          template.get("n_atoms") == 2 and template.get("dim") == 3, out)
+    # Queue and pending results hold their (n, dim) share too.
+    svc = service(policy_rules("auto", block_seq=1))
+    svc._pending["t1"] = {"n": 4, "dim": 2, "at": 0.0}
+    svc.queue._items["h"] = {"template": {"n_atoms": 4, "dim": 3}}
+    check("pending and queued results count by (n, dim)",
+          svc._pending_dim_counts() == {(4, 2): 1}
+          and svc._queue_dim_counts() == {(4, 3): 1})
+
+
+def chain_dim_counts_tests():
+    print("--- (n, dim) counts read from the chain ---")
+    tmp = tempfile.mkdtemp(prefix="dim_counts_")
+    try:
+        element_dir = os.path.join(tmp, "Cu")
+        v301.write_genesis(element_dir)
+        v301.append_block(element_dir, worker=WORKER, assembler=WORKER,
+                          n=3, dim=2, nonce=1)
+        v301.append_block(element_dir, worker=WORKER, assembler=WORKER,
+                          n=3, dim=3, nonce=2)
+        v301.append_block(element_dir, worker=WORKER, assembler=WORKER,
+                          n=4, dim=2, nonce=3)
+        counts = chain.dim_counts(element_dir)
+        check("genesis is not counted in the dim counts",
+              sum(counts.values()) == 3, counts)
+        check("dim counts split the chain by (n, dim)",
+              counts == {(3, 2): 1, (3, 3): 1, (4, 2): 1}, counts)
+        check("a height limit stops at the prefix",
+              chain.dim_counts(element_dir, height=2) == {(3, 2): 1},
+              chain.dim_counts(element_dir, height=2))
+
+        class FakeService:
+            queue = mt.ResultQueue()
+
+        cfg = {"output_dir": element_dir, "composition": {"Cu": 1},
+               "atom_diameter": 2.56}
+        rules = wiring.rules_for(cfg, chain, FakeService())
+        check("the wired rules carry the dim counts",
+              rules.get("dim_counts") == {(3, 2): 1, (3, 3): 1, (4, 2): 1},
+              rules.get("dim_counts"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     choose_dim_tests()
     service_tests()
     config_tests()
     wiring_tests()
+    dim_quota_tests()
+    dim_quota_service_tests()
+    chain_dim_counts_tests()
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} passed")
     return 0 if FAILED == 0 else 1
 

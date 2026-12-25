@@ -377,7 +377,10 @@ useful and prevent flooding:
   paid.
 
 Among the first three open sizes a master applies local policy (50/25/25) to
-spread work; this choice is not consensus and does not affect validity.
+spread work; this choice is not consensus and does not affect validity. The
+same holds for a local 2D/3D split of each size quota (50/50 up to 6 atoms,
+40/60 for 7–8 and 30/70 from 9 atoms): it only steers offers, while the chain
+keeps one global quota per `n`.
 
 ---
 

@@ -253,6 +253,29 @@ class TemplateService:
                 out[n] = out.get(n, 0) + 1
         return out
 
+    def _queue_dim_counts(self) -> dict:
+        """(n, dim) counts of results accepted but not yet in a block."""
+        out: dict[tuple[int, int], int] = {}
+        for item in self.queue.items():
+            template = item.get("template") or {}
+            n = int(template.get("n_atoms") or 0)
+            dim = int(template.get("dim") or 0)
+            if n > 0 and dim in (2, 3):
+                pair = (n, dim)
+                out[pair] = out.get(pair, 0) + 1
+        return out
+
+    def _pending_dim_counts(self) -> dict:
+        """(n, dim) counts of results whose CP2K is running right now."""
+        out: dict[tuple[int, int], int] = {}
+        for item in self._pending.values():
+            n = int(item.get("n") or 0)
+            dim = int(item.get("dim") or 0)
+            if n > 0 and dim in (2, 3):
+                pair = (n, dim)
+                out[pair] = out.get(pair, 0) + 1
+        return out
+
     def task_cfg(self, n_atoms: int | None = None) -> dict:
         """Physics a worker needs to run the draw (NOT part of the hash).
 
@@ -327,7 +350,7 @@ class TemplateService:
             return prep["result"]
         ctx = prep["ctx"]
         picked = None
-        for size in ctx["order"]:
+        for size, dim in ctx["pairs"]:
             multip = self._multiplicity(size)
             for _ in range(8):
                 nonce = secrets.randbits(64)
@@ -335,7 +358,7 @@ class TemplateService:
                     system=str(self.cfg.get("element") or ""),
                     composition=dict(ctx["snapshot"].get("composition")
                                      or self.cfg.get("composition") or {}),
-                    dim=self._template_dim(size, ctx["snapshot"]),
+                    dim=int(dim),
                     n_atoms=int(size), nonce=nonce, base_id=ctx["base"],
                     worker_address=ctx["address"],
                     geom_version=ctx["geom_version"],
@@ -465,6 +488,27 @@ class TemplateService:
             chain_counts[n] = chain_counts.get(n, 0) + held
         counts = templates_mod.counts_with_reserved(chain_counts,
                                                     reserved_view)
+        chain_dim_counts = {(int(k[0]), int(k[1])): int(v)
+                            for k, v in (snapshot.get("dim_counts")
+                                         or {}).items()}
+        for key, held in self._queue_dim_counts().items():
+            chain_dim_counts[key] = chain_dim_counts.get(key, 0) + held
+        for key, held in self._pending_dim_counts().items():
+            chain_dim_counts[key] = chain_dim_counts.get(key, 0) + held
+        # Offers in flight hold their (n, dim) share until answered or
+        # evicted; `_issued` is the source of truth (`_reserved` mirrors it).
+        reserved_dim: dict[tuple[int, int], int] = {}
+        for key, item in self._issued.items():
+            if key in evict:
+                continue
+            tpl = item.get("template") or {}
+            n_atoms = int(tpl.get("n_atoms") or 0)
+            dim = int(tpl.get("dim") or 0)
+            if n_atoms > 0 and dim in (2, 3):
+                pair = (n_atoms, dim)
+                reserved_dim[pair] = reserved_dim.get(pair, 0) + 1
+        dim_counts = templates_mod.dim_counts_with_reserved(
+            chain_dim_counts, reserved_dim)
         formula = int(snapshot.get("formula_size") or 1)
         sizes = templates_mod.open_sizes(
             int(snapshot.get("floor_n") or 2), counts, formula)
@@ -474,6 +518,21 @@ class TemplateService:
         picked = templates_mod.pick_size(
             sizes, secrets.randbelow(100) if roll is None else int(roll))
         if picked is None:
+            return {"result": {"status": "rejected", "code": rc.QUOTA,
+                               "reason": "every open size is at its quota"}}
+        # Master policy: the 2D/3D split is applied inside the size quota.
+        # The preferred dim follows the node policy (`choose_dim`); if its
+        # share is full the other dim of the same size is offered, and a
+        # size with both dims closed is skipped for the next open one.
+        order = [int(picked)] + [int(s) for s in sizes
+                                 if int(s) != int(picked)]
+        pairs: list[tuple[int, int]] = []
+        for size in order:
+            allowed = self._template_dims(int(size), snapshot)
+            for dim in templates_mod.open_dims(int(size), allowed,
+                                               dim_counts, formula):
+                pairs.append((int(size), int(dim)))
+        if not pairs:
             return {"result": {"status": "rejected", "code": rc.QUOTA,
                                "reason": "every open size is at its quota"}}
         base = str(snapshot.get("head_id") or "")
@@ -493,7 +552,6 @@ class TemplateService:
                      if key not in evict)
         known.extend(item["fingerprint"] for item in self._pending.values()
                      if item.get("fingerprint"))
-        order = [int(picked)] + [int(s) for s in sizes if int(s) != int(picked)]
         return {"ctx": {
             "snapshot": dict(snapshot),
             "address": address, "owner": owner, "ip_key": ip_key,
@@ -503,7 +561,7 @@ class TemplateService:
             "floor_n": int(snapshot.get("floor_n") or 2),
             "formula": formula,
             "allowed_bases": set(snapshot.get("allowed_bases") or ()),
-            "known": known, "order": order, "base": base, "profile": profile,
+            "known": known, "pairs": pairs, "base": base, "profile": profile,
             "geom_version": self.geometry_version(),
             "local": bool(local),
         }}
@@ -590,6 +648,37 @@ class TemplateService:
         self._reserved[int(size)] = int(self._reserved.get(int(size), 0)) + 1
         return {"status": "ok", "template": template,
                 "cfg": self.task_cfg(int(size))}
+
+    def _template_dims(self, n_atoms: int, snapshot: dict) -> list[int]:
+        """Subspaces the node policy allows for this size, preferred first.
+
+        Explicit "3d" allows only 3D; a rules provider with a fixed `dim`
+        (tests, callers pinning a subspace) allows only that dim; "auto" and
+        "2d" add the other subspace when the policy's own feasibility check
+        (cell fit and chemistry, the same one `choose_dim` uses) permits it.
+        The share is the master-side split of the size quota, not consensus.
+        """
+        policy = snapshot.get("dim_policy")
+        if not policy:
+            dim = int(snapshot.get("dim") or 3)
+            return [dim] if dim in (2, 3) else [3]
+        if str(policy) == "3d":
+            return [3]
+        preferred = self._template_dim(int(n_atoms), snapshot)
+        out = [preferred]
+        if preferred == 2:
+            out.append(3)
+        else:
+            alt = templates_mod.choose_dim(
+                policy="2d", block_seq=int(snapshot.get("block_seq") or 0),
+                n_atoms=int(n_atoms),
+                atom_diameter=snapshot.get("atom_diameter"),
+                formula_size=int(snapshot.get("formula_size") or 1),
+                composition=snapshot.get("composition"),
+                geom_version=self.geometry_version())
+            if alt == 2:
+                out.append(2)
+        return out
 
     def _template_dim(self, n_atoms: int, snapshot: dict) -> int:
         """Which subspace this offer draws from.
@@ -738,7 +827,8 @@ class TemplateService:
                     return {"status": "rejected", "problems": problems,
                             "code": rc.codes_of(problems)[0]}
                 self._pending[key] = {
-                    "n": int(template["n_atoms"]), "fingerprint": mine,
+                    "n": int(template["n_atoms"]),
+                    "dim": int(template["dim"]), "fingerprint": mine,
                     "at": time.time()}
                 plan = {"template": template, "result": result,
                         "fingerprint": mine, "template_hash": key,

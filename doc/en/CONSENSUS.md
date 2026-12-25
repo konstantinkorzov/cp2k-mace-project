@@ -163,13 +163,23 @@ closed when `count(n) ≥ q(s)` and does not reopen.
 The choice among the first three open sizes (floor, +1, +2) with probabilities
 50/25/25 is master policy, not consensus.
 
+Inside each size the master also splits the quota between 2D and 3D — master
+policy, not consensus. The 2D share of the size quota is 50 % up to 6 atoms,
+40 % for 7–8 atoms and 30 % from 9 atoms; the rest goes to 3D, because a flat
+cluster needs a cell growing as sqrt(n) rather than n^(1/3). An offer takes the
+subspace chosen by `dim_policy`; when that subspace's share is full the other
+subspace of the same size is offered, and a size with both shares full is
+skipped for the next open one. The chain keeps one global quota per `n`; peers
+do not check the split.
+
 ## 7. Dimensionality and duplicates
 
 `dim` is part of the template and the header and denotes a sampling mode rather
 than a separate structure space. Quotas and novelty are global over `n`;
 `dim_policy` in `config.json` (`auto`/`3d`/`2d`) selects only the drawing
 subspace, with a fallback to 3D when a planar cluster does not fit the CP2K
-cell.
+cell. A master may steer the 2D/3D balance inside a size by a local share of its
+quota (§6); this is not consensus and does not affect block validity.
 
 The fingerprint is the consensus definition of structural identity: composition,
 charge, multiplicity, n and sorted interatomic distances per element pair with
