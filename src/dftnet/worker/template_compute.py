@@ -37,6 +37,12 @@ CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
 CONV_RISING_STEPS = 5
 ENERGY_PROGRESS_TOL = 1.0e-4  # Ha: steady descent over the window is progress
 ESTIMATE_AFTER_STEPS = 5  # extrapolate the convergence speed from this many steps
+# The projection rate is taken from the last RECENT_WINDOW_STEPS steps, not
+# from the first step of the rung: the average over the whole rung is
+# optimistic on the tail (live 2026-12-25 Cu6 2D: steps 1-30 decayed fast,
+# the last 5 steps only 0.94x each, yet the average predicted 7-8 steps left
+# instead of ~24 and let baseline run to 4340 s of 5400 s).
+RECENT_WINDOW_STEPS = 10
 SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
 # v32 (2026-12-20): 5400 s, not 2700. The CUTOFF 600 Ry / pad 5 A profile
 # costs ~2.8x the grid points of v31; the known heavy 3D closures (Fe3
@@ -50,10 +56,14 @@ DEADLINE_SEC = 5400       # a template run that outlives this is abandoned
 # ESTIMATE_AFTER_STEPS (5-step) window after the restart, so the panel shows
 # its live progress line even on short resumed runs (2026-12-24).
 # The projection is an extrapolation and can be wrong near convergence. When
-# it says at least 90% of the job is behind us, the last part is finished even
-# if it crosses the deadline; a run that is clearly hung is still stopped:
-# after the deadline a projection that wants another full deadline (or twice
-# the deadline already spent) is cancelled regardless.
+# at least FINAL_STRETCH of the SCF itself is behind us, the last part is
+# finished even if it crosses the deadline; the progress is measured over the
+# SCF part only (elapsed / (elapsed + SCF time left)), because the local
+# 3-step check is fixed overhead and must not disqualify an almost-converged
+# SCF (live 2026-12-25: 5227 s spent, ~3 SCF steps left, projected 6238 s ->
+# SCF progress 91%, but 84% with the check counted). A run that is clearly
+# hung is still stopped: after the deadline a projection that wants another
+# full deadline (or twice the deadline already spent) is cancelled regardless.
 FINAL_STRETCH = 0.90
 FINAL_STRETCH_CAP = 1.5
 
@@ -91,6 +101,7 @@ class _StallWatch:
         self._phase_deadline = self._deadline
         self._estimate_after = max(2, int(estimate_steps))
         self._first_conv: float | None = None
+        self._convs: list[float] = []       # recent conv values (rate window)
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
@@ -139,6 +150,7 @@ class _StallWatch:
         self._conv_rising = 0
         self._energies = []
         self._first_conv = None
+        self._convs = []
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
@@ -196,6 +208,9 @@ class _StallWatch:
             self._last_line_at = now
             self._steps_seen += 1
             self._total_step_time += max(0.0, step_time)
+            self._convs.append(conv)
+            if len(self._convs) > RECENT_WINDOW_STEPS + 2:
+                del self._convs[:len(self._convs) - (RECENT_WINDOW_STEPS + 2)]
             if self._on_step is not None:
                 try:
                     self._on_step()
@@ -268,12 +283,13 @@ class _StallWatch:
     def _check_projection(self, conv: float) -> None:
         """Cancel a run that cannot converge before the worker's deadline.
 
-        Every ESTIMATE_AFTER_STEPS SCF steps (5, 10, 15, ...) the average
-        log-decay of the convergence measure from the first step to the
-        current one is extrapolated to eps_scf. The projected finish includes
+        Every ESTIMATE_AFTER_STEPS SCF steps (5, 10, 15, ...) the log-decay
+        of the convergence measure over the last RECENT_WINDOW_STEPS steps is
+        extrapolated to eps_scf. The recent window notices a slowing tail that
+        the average over the whole rung hides. The projected finish includes
         the local 3-step check, which costs about three SCF steps. A run that
         is projected to miss the deadline is stopped early: the remaining time
-        cannot produce a result. A non-falling average is left to the
+        cannot produce a result. A non-falling rate is left to the
         stall/plateau guard (OT SD can wobble before DIIS resumes).
         """
         n = self._steps_seen
@@ -284,7 +300,16 @@ class _StallWatch:
             return
         if self._total_step_time <= 0 or self._deadline <= 0:
             return
-        rate = (math.log(conv) - math.log(self._first_conv)) / (n - 1)
+        window_steps = min(RECENT_WINDOW_STEPS, n - 1)
+        if window_steps <= 0:
+            return
+        if len(self._convs) >= window_steps + 1:
+            anchor = self._convs[-1 - window_steps]
+        else:
+            anchor = self._first_conv
+        if anchor <= 0:
+            return
+        rate = (math.log(conv) - math.log(anchor)) / window_steps
         avg_step = self._total_step_time / n
         if rate >= 0:
             self._logger.info(
@@ -312,12 +337,18 @@ class _StallWatch:
             phase_cap = min(self._deadline, self._phase_deadline)
         eta = int(time.time() + left_steps)
         self._logger.info(
-            f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
-            f"{conv:.2e}, ~{remaining:.0f} more steps, "
+            f"SCF projection after {n} steps: conv {anchor:.2e} -> "
+            f"{conv:.2e} (last {window_steps} step(s)), "
+            f"~{remaining:.0f} more steps, "
             f"elapsed {elapsed:.0f} s, left {left_steps:.0f} s, "
             f"eta {eta}, estimated {projected:.0f} s of the "
             f"{self._deadline:.0f} s deadline (phase {phase_cap:.0f} s)")
-        progress = elapsed / projected if projected > 0 else 0.0
+        # Progress of the SCF itself: the 3-step check after it is fixed
+        # overhead. A nearly converged SCF (progress >= FINAL_STRETCH) gets
+        # the last part even past the deadline; the check must not push an
+        # SCF that is 91% done below the grace threshold.
+        scf_left = remaining * avg_step
+        progress = elapsed / (elapsed + scf_left) if elapsed + scf_left > 0 else 0.0
         window_passed = elapsed >= self._deadline
         if window_passed and (left_steps >= self._deadline
                               or elapsed >= 2.0 * self._deadline):

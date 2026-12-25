@@ -381,8 +381,10 @@ def main():
     out = compute_with_runner(
         fit_then_slow, {"eps_scf": 1e-6, "template_deadline_sec": 300}, Log())(
         template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    # Step 10 is 94% of the SCF itself (1.5e-5 -> 1e-5 is about one step) and
+    # gets the final-stretch grace; the flat tail is then cancelled at step 15.
     check("the speed is recalculated every five steps, not on every step",
-          seen.get("cadence_stop") == 10
+          seen.get("cadence_stop") == 15
           and seen.get("cadence_reason") == "estimate"
           and out.get("error") == "cancelled", (out, seen))
 

@@ -126,8 +126,11 @@ SMEAR_PROFILE_STEPS: tuple[dict, ...] = (
      "phase": 1.0},
 )
 
-# Do not start another rung with less time than this left in the deadline.
-MIN_REMAINING_SEC = 30.0
+# Do not start another rung with less time than this left in the deadline:
+# a rung needs CP2K startup, several SCF steps and the local 3-step check.
+# Live 2026-12-25: ot_cg was started with ~170 s of 5400 s left and was killed
+# by the deadline timer without printing a single SCF step.
+MIN_REMAINING_SEC = 180.0
 
 # --- adaptive first rung ----------------------------------------------------
 # The ladder is ordered for the average case. A class that repeatedly fails

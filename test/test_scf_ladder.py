@@ -383,6 +383,49 @@ def deadline_policy_tests():
           ev2.is_set() and getattr(ev2, "reason", "") == "scf_stall",
           (getattr(ev2, "reason", ""), q2.warns))
 
+    # Live 2026-12-25: a slowing tail. The average over 30 steps said ~4 steps
+    # left (fits 5400 s); the last 10 steps (0.95x each) say ~18 steps.
+    ev11 = threading.Event()
+    quiet11 = Q()
+    w11 = _StallWatch(quiet11, ev11, eps_scf=1e-5, deadline_sec=5400.0,
+                      estimate_steps=5)
+    w11.set_phase(0.45)
+    w11.reset()
+    conv = 3.75e-2
+    for i in range(1, 31):
+        if i == 30:
+            w11._run_started = time.monotonic() - 3740.0
+        if i <= 20:
+            if i > 1:
+                conv *= 0.7
+        else:
+            conv *= 0.95
+        w11.info(f"  | {i:4d}   {conv:.3e}    -288.28{i:06d}    -1.00e-05   120.0")
+    check("the projection uses the recent window, not the first step",
+          ev11.is_set() and getattr(ev11, "reason", "") == "estimate"
+          and any("(last 10 step(s))" in m for m in quiet11.infos),
+          (getattr(ev11, "reason", ""), quiet11.infos[-2:]))
+
+    # Live 2026-12-25 ot_diis_full rung: 5227 s spent, ~3 SCF steps left,
+    # projected 6238 s with the 3-step check; SCF progress 91% -> grace.
+    ev12 = threading.Event()
+    base12 = time.monotonic()
+    setattr(ev12, "deadline_at", base12 - 5227.0 + 5400.0)
+    quiet12 = Q()
+    w12 = _StallWatch(quiet12, ev12, eps_scf=1e-5, deadline_sec=5400.0,
+                      estimate_steps=5)
+    w12._run_started = base12 - 5227.0
+    w12.reset()
+    vals12 = [(2.61e-4, 262.7), (1.96e-4, 229.8), (1.22e-4, 118.8),
+              (5.22e-5, 115.5), (4.00e-5, 121.8)]
+    for i, (cv12, dt12) in enumerate(vals12, 1):
+        w12.info(f"  | {i:4d}   {cv12:.3e}    -288.282{i:05d}    -1.00e-05   {dt12:.1f}")
+    check("SCF progress past 90% gets the final stretch even when the check misses",
+          not ev12.is_set()
+          and float(getattr(ev12, "deadline_at", 0.0)) > base12 + 600.0
+          and any("done: finishing" in m for m in quiet12.infos),
+          (ev12.is_set(), quiet12.warns[-2:], quiet12.infos[-2:]))
+
 
 def main():
     print("--- solver profile and CP2K input rungs ---")
@@ -720,7 +763,7 @@ def main():
                 "scf_stats_file": os.path.join(tmp, "ladder.jsonl")}
         os.makedirs(rcfg["output_dir"], exist_ok=True)
         cancel = threading.Event()
-        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_at = time.monotonic() + 600.0
         cancel.deadline_expired = False
         logger = FakeLogger()
         ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
@@ -751,6 +794,23 @@ def main():
               and lrows[1]["strategy"] == "ot_diis_full"
               and lrows[1]["outcome"] == "converged"
               and lrows[2]["outcome"] == "converged", lrows)
+
+        # Live 2026-12-25: a rung must not start with ~170 s of the deadline
+        # left (ot_cg was killed by the timer without a single SCF step).
+        calls.clear()
+        cancel_short = threading.Event()
+        cancel_short.deadline_at = time.monotonic() + 100.0
+        cancel_short.deadline_expired = False
+        logger_short = FakeLogger()
+        ok_short, _data_short = worker_runner.run_task(
+            task, rcfg, logger_short, cancel=cancel_short)
+        check("a rung is not started with less than MIN_REMAINING_SEC left",
+              not ok_short and len(calls) == 1
+              and any("stopped before 'ot_diis_full'" in m
+                      for _l, m in logger_short.lines)
+              and sl.MIN_REMAINING_SEC >= 180.0,
+              (ok_short, len(calls), sl.MIN_REMAINING_SEC,
+               [m for _l, m in logger_short.lines][-3:]))
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
@@ -823,7 +883,7 @@ def main():
         os.makedirs(rcfg2["output_dir"], exist_ok=True)
         logger2 = FakeLogger()
         cancel2 = threading.Event()
-        cancel2.deadline_at = time.monotonic() + 100.0
+        cancel2.deadline_at = time.monotonic() + 600.0
         cancel2.deadline_expired = False
         ok, data = worker_runner.run_task(task2, rcfg2, logger2,
                                           cancel=cancel2)
@@ -901,7 +961,7 @@ def main():
         os.makedirs(rcfg3["output_dir"], exist_ok=True)
         logger3 = FakeLogger()
         cancel3 = threading.Event()
-        cancel3.deadline_at = time.monotonic() + 100.0
+        cancel3.deadline_at = time.monotonic() + 600.0
         cancel3.deadline_expired = False
         ok, data = worker_runner.run_task(task3, rcfg3, logger3,
                                           cancel=cancel3)
