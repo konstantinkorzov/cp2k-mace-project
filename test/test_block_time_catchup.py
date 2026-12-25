@@ -63,41 +63,63 @@ def created(header: dict) -> int:
     return int(parse_block_time(header["created_at"]))
 
 
-def schedule_catchup_tests():
-    """A catch-up step after a long idle must not be read as a slow epoch."""
-    sched = consensus.Schedule(1)
-    boot = sched.bootstrap
+def _bootstrap(sched):
     t = 1_700_000_000
-    for h in range(boot):
+    for h in range(sched.bootstrap):
         sched.record(t, consensus.stage_for_height(h, 1)["n_atoms"])
         t += 600
+    return t - 600          # time of the last recorded block
+
+
+def schedule_catchup_tests():
+    """Catch-up timing, regular blocks, quota floor and normalisation."""
+    sched = consensus.Schedule(1)
+    boot = sched.bootstrap
+    t = _bootstrap(sched)
     step = consensus.BLOCK_TIME_CATCH_UP_SEC
+    # Bootstrap fills the quotas of n=2..5, so the effective floor is 6.
     for h in range(boot, boot + 16):
         t += step
-        sched.record(t, 5)
+        sched.record(t, 6)
     for h in range(boot + 16, boot + 50):
         t += 600
-        sched.record(t, 5)
+        sched.record(t, 6)
     check("a catch-up step is recognised",
           sched._is_catchup(boot) and not sched._is_catchup(boot + 16),
           (sched._is_catchup(boot), sched._is_catchup(boot + 16)))
+    check("the effective floor lifts above the bootstrap schedule",
+          sched._base_at(boot) == 6, sched._base_at(boot))
     check("a catch-up window is not measured as a slow epoch",
-          sched._mean(boot, 5) is None and sched._mean(boot + 10, 5) is None,
-          (sched._mean(boot, 5), sched._mean(boot + 10, 5)))
+          sched._mean(boot, 6) is None and sched._mean(boot + 10, 6) is None,
+          (sched._mean(boot, 6), sched._mean(boot + 10, 6)))
     check("the size is held while the chain catches up",
-          sched.n_at(boot + 10) == 5 and sched.n_at(boot + 20) == 5,
+          sched.n_at(boot + 10) == 6 and sched.n_at(boot + 20) == 6,
           (sched.n_at(boot + 10), sched.n_at(boot + 20)))
     check("the first clean window after catch-up measures again at target",
-          sched._mean(boot + 30, 5) == 600.0, sched._mean(boot + 30, 5))
-    # Sparse matching sizes: 8 blocks of n=5 and 2 of n=7, every step 600 s.
-    # The old spacing-between-matches formula returned 771.4 s here.
+          sched._mean(boot + 30, 6) == 600.0, sched._mean(boot + 30, 6))
+
+    # An arbitrary large block (outside the template band floor..floor+2) is
+    # valid but does not enter the timing.
     sched2 = consensus.Schedule(1)
-    t = 1_700_000_000
-    for h in range(boot):
-        sched2.record(t, 5 if h not in (163, 168) else 7)
+    t = _bootstrap(sched2)
+    for h in range(boot, boot + 50):
         t += 600
-    check("sparse matching blocks do not inflate the mean",
-          sched2._mean(160, 5) == 600.0, sched2._mean(160, 5))
+        sched2.record(t, 50 if h == boot + 30 else 6)
+    check("an arbitrary large block is not measured as a regular block",
+          sched2._mean(boot + 30, 6) == 600.0,
+          sched2._mean(boot + 30, 6))
+
+    # Mixed regular sizes are normalised to the base by n^3: 5 blocks of 6
+    # and 5 of 7, every step 600 s.
+    sched3 = consensus.Schedule(1)
+    t = _bootstrap(sched3)
+    for h in range(boot, boot + 10):
+        t += 600
+        sched3.record(t, 6 if h % 2 == 0 else 7)
+    want = (5 * 600.0 + 5 * 600.0 * (6.0 / 7.0) ** 3) / 10.0
+    check("regular sizes are normalised to the base by the n^3 law",
+          abs((sched3._mean(boot, 6) or 0.0) - want) < 1e-6,
+          (sched3._mean(boot, 6), want))
 
 
 def main():

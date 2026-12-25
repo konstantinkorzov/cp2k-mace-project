@@ -736,6 +736,7 @@ class Schedule:
         self._times: list[int] = []
         self._atoms: list[int] = []
         self._n: list[int] = []
+        self._counts_cache: dict[int, dict[int, int]] = {}
 
     # -- input --
     def record(self, time_sec: int, n_atoms: int) -> None:
@@ -769,32 +770,63 @@ class Schedule:
         prev = int(self._times[height - 1])
         return int(self._times[height]) - prev >= int(BLOCK_TIME_CATCH_UP_SEC)
 
-    def _mean(self, start: int, base: int) -> float | None:
-        """Mean block time over blocks of [start, +10) with n == base.
+    def _counts_before(self, height: int) -> dict[int, int]:
+        """{n_atoms: blocks} of the prefix before `height` (cached)."""
+        h = max(0, min(int(height), len(self._atoms)))
+        cache = self._counts_cache
+        lower = [k for k in cache if k <= h]
+        base_h = max(lower) if lower else 0
+        counts = dict(cache.get(base_h, {}))
+        for i in range(base_h, h):
+            n = int(self._atoms[i])
+            counts[n] = counts.get(n, 0) + 1
+        cache[h] = counts
+        return counts
 
-        Each matching block contributes ITS OWN interval (MTP(h) - MTP(h-1),
-        capped), not the spacing to the next matching block: a sparse match
-        must not inflate the mean by the skipped blocks (live raw 600 s
-        intervals gave 840 s). A window that touches a catch-up step (or an
-        MTP lookback of one) returns None: while the chain catches up after a
-        long idle the size is held, not recalculated from the synthetic step.
+    def _base_at(self, start: int) -> int | None:
+        """Effective floor at `start` (quota frontier above the schedule)."""
+        if start < 0 or not self._atoms:
+            return None
+        counts = self._counts_before(start)
+        return int(first_open_size(counts, start=self.n_at(start),
+                                   step=self.unit))
+
+    def _mean(self, start: int, base: int) -> float | None:
+        """Mean block time of the regular blocks in [start, +10), at `base`.
+
+        Regular means the size within the template band of its own height,
+        [floor_h, floor_h + 2*unit] where floor_h is the quota frontier above
+        the schedule. An arbitrary (for example, much larger) block outside
+        the band is valid but does not enter the timing: it must not slow the
+        epoch for the whole network. Every regular block contributes its own
+        interval (MTP(h) - MTP(h-1), capped) normalised to `base` by the n^3
+        cost law: T(base) = T(n) * (base/n)^3. A window that touches a
+        catch-up step (or its MTP lookback) returns None: while the chain
+        catches up after a long idle the size is held.
         """
-        first = max(0, start - V17_MTP_WINDOW)
+        if start < 0:
+            return None
         end = min(start + V17_EPOCH_BLOCKS, len(self._atoms))
+        if end <= start:
+            return None
+        first = max(0, start - V17_MTP_WINDOW)
         for h in range(first, end):
             if self._is_catchup(h):
                 return None
-        intervals: list[int] = []
-        for h in range(start, start + V17_EPOCH_BLOCKS):
-            if h >= len(self._atoms):
-                break
-            if self._atoms[h] != base:
-                continue
-            mtp = self._mtp(h)
-            prev = self._mtp(h - 1) if h > 0 else None
-            if mtp is not None and prev is not None:
-                intervals.append(
-                    max(1, min(mtp - prev, V17_INTERVAL_CAP_SEC)))
+        counts = self._counts_before(start)
+        intervals: list[float] = []
+        for h in range(start, end):
+            floor_n = int(first_open_size(counts, start=self.n_at(h),
+                                          step=self.unit))
+            n = int(self._atoms[h])
+            if floor_n <= n <= floor_n + 2 * self.unit and n > 0:
+                mtp = self._mtp(h)
+                prev = self._mtp(h - 1) if h > 0 else None
+                if mtp is not None and prev is not None:
+                    dt = max(1, min(mtp - prev, V17_INTERVAL_CAP_SEC))
+                    intervals.append(
+                        float(dt) * (float(base) / float(n)) ** 3)
+            counts[n] = counts.get(n, 0) + 1
         if len(intervals) < V17_MIN_MEASURED:
             return None
         return sum(intervals) / len(intervals)
@@ -802,11 +834,11 @@ class Schedule:
     def _ensure(self, epoch: int) -> None:
         while len(self._n) <= epoch:
             k = len(self._n)
-            if k == 0:
-                base = int(stage_for_height(self.bootstrap - 1, self.unit)["n_atoms"])
-            else:
-                base = self._n[k - 1]
             start = self.bootstrap - V17_EPOCH_BLOCKS + k * V17_EPOCH_BLOCKS
+            base = self._base_at(start)
+            if base is None:
+                base = (int(stage_for_height(self.bootstrap - 1, self.unit)
+                            ["n_atoms"]) if k == 0 else self._n[k - 1])
             self._n.append(decide_atoms(base, self._mean(start, base),
                                         self._mean(start - V17_EPOCH_BLOCKS, base),
                                         step=self.unit))
