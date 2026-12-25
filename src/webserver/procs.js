@@ -513,10 +513,18 @@ async function startWorker(opts = {}) {
     if (!ADDRESS_RE.test(rewardAddress)) {
         throw new Error('the reward address must be a dft1... address (63 characters)');
     }
+    // Optional operator element filter: the worker takes only templates of
+    // this element and sends only_element with /get-template (old masters
+    // ignore the field; old workers simply do not pass it).
+    const elementFilter = String(opts.elementFilter || '').trim();
+    if (elementFilter && !ELEMENT_RE.test(elementFilter)) {
+        throw new Error('the element filter must be an element symbol (Au, Cu, Fe, ...)');
+    }
     const rec = addRecord('worker', name);
     rec.masters = masters;
     rec.priority = priority || null;
     rec.rewardAddress = rewardAddress;
+    rec.elementFilter = elementFilter || null;
 
     // v30.1: the panel starts the TEMPLATE worker. The v30 task worker is no
     // longer launched from here (the chain is built by templates).
@@ -526,8 +534,11 @@ async function startWorker(opts = {}) {
     const args = ['src/worker/template_worker.py', '--name', name,
         '--reward-address', rewardAddress];
     for (const url of ordered) args.push('--master', url);
+    if (elementFilter) args.push('--element-filter', elementFilter);
 
-    start(rec, 'python3', args, { WORKER_MASTERS: masters.join(',') });
+    const env = { WORKER_MASTERS: masters.join(',') };
+    if (elementFilter) env.WORKER_ELEMENT_FILTER = elementFilter;
+    start(rec, 'python3', args, env);
     if (await diedImmediately(rec)) {
         const tail = logTail(rec);
         processes.delete(rec.id);

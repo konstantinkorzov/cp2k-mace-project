@@ -12,6 +12,7 @@ new attack surface for no gain.
 import asyncio
 import functools
 import json
+import re
 
 from fastapi import HTTPException, Request
 
@@ -29,6 +30,9 @@ from .body_limit import (
 )
 
 MAX_BODY_BYTES = TEMPLATE_BODY_MAX_BYTES
+# An optional element filter of a new worker ("only Cu"): same shape as the
+# panel's own element check; old workers simply do not send it.
+ELEMENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 
 
 class TemplateContext:
@@ -219,6 +223,16 @@ async def get_template(request: Request, worker_id: str | None = None,
     if not isinstance(body, dict):
         raise _CTX.http_error(400, "the body is not an object")
     address = str(body.get("worker_address") or "")
+    only_element = body.get("only_element")
+    if only_element is not None and not isinstance(only_element, str):
+        raise _CTX.http_error(400, {
+            "status": "rejected", "code": rc.TEMPLATE_SHAPE,
+            "reason": "only_element must be an element symbol"})
+    only_element = str(only_element or "").strip()
+    if only_element and not ELEMENT_RE.match(only_element):
+        raise _CTX.http_error(400, {
+            "status": "rejected", "code": rc.TEMPLATE_SHAPE,
+            "reason": "only_element must be an element symbol"})
     trusted = bool(_CTX.is_trusted and _CTX.is_trusted(str(worker_id or "")))
     local = _is_local(request)
     ip = None
@@ -232,10 +246,12 @@ async def get_template(request: Request, worker_id: str | None = None,
         if issue_for_request is not None:
             out = await _in_thread(issue_for_request, address,
                                    str(worker_id or ""), trusted=trusted, ip=ip,
-                                   local=local)
+                                   local=local,
+                                   only_element=only_element or None)
         else:
             out = await _in_thread(_CTX.service.issue, address, None,
-                                   str(worker_id or ""), local=local)
+                                   str(worker_id or ""), local=local,
+                                   only_element=only_element or None)
     except Exception as e:  # noqa: BLE001 - an issue crash is not HTTP 500
         log.event(f"[Master] ! template issue crashed: "
                   f"{type(e).__name__}: {e}",

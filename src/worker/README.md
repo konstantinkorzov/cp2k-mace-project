@@ -7,6 +7,15 @@ no password. The registration proves its NODE key (the transport identity), not
 the address key. A wallet mode (`--wallet` with `WORKER_PASSWORD`) proves
 ownership of the payout address.
 
+Optional element filter: `--element-filter Cu` (or env
+`WORKER_ELEMENT_FILTER`) makes the worker take only templates of that element.
+The filter travels as the optional `only_element` field of `/get-template`; a
+master of another element answers busy (the worker tries the next master) and
+an old master that ignores the field is refused locally before CP2K. Omitted or
+empty means any element - the old behaviour; old workers never send the field.
+The panel's Worker tab has the same select at the top (default: the element
+shown in the master panel).
+
 Worker-local settings live in `src/worker.json` (`--config` for another file):
 CP2K command, MPI/OMP, print level, SCF limit, timeouts, data directory and
 the results directory. The worker NEVER reads the master's `config.json`, and

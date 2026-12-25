@@ -339,6 +339,20 @@
 
 <!-- ==================== WORKER ==================== -->
 <section class="tab" id="tab-worker">
+  <div class="card" style="margin-bottom:12px">
+    <div style="max-width:360px">
+      <label><%= T("Element filter") %></label>
+      <select id="w-element-filter">
+        <option value=""><%= T("Any element") %></option>
+        <option value="Au"><%= T("Gold (Au)") %></option>
+        <option value="Ag"><%= T("Silver (Ag)") %></option>
+        <option value="Cu" selected><%= T("Copper (Cu)") %></option>
+        <option value="Fe"><%= T("Iron (Fe)") %></option>
+        <option value="Al"><%= T("Aluminium (Al)") %></option>
+      </select>
+      <div class="muted" style="margin-top:4px"><%= T("The worker takes only templates of this element; an offer for another element is not taken.") %></div>
+    </div>
+  </div>
   <div class="grid">
     <div>
       <div class="card">
@@ -1888,6 +1902,11 @@ $('#w-add-manual').addEventListener('click', async () => {
   await refreshNetwork();
 });
 
+$('#w-element-filter').addEventListener('change', () => {
+  workerFilterTouched = true;
+});
+$('#m-element').addEventListener('change', syncWorkerFilterDefault);
+
 $('#btn-worker-start').addEventListener('click', async () => {
   // All known addresses go to the worker; it pings them and applies its own
   // liveness/limit rules. There is no per-run selection in the panel.
@@ -1900,11 +1919,14 @@ $('#btn-worker-start').addEventListener('click', async () => {
   const address = await addressPrompt(t('Start the worker'),
     t('The block reward is paid to this address. The worker does not open a wallet; the registration proves its node key, not the address key.'));
   if (!address) return;
+  const filterEl = $('#w-element-filter');
+  const elementFilter = (filterEl && filterEl.value) || '';
   const r = await api('/api/worker/start', {
     rewardAddress: address,
     priority: priorityMaster(),
     masters,
     verbose: $('#w-verbose').checked,
+    elementFilter: elementFilter || null,
   });
   if (!r.ok) {
     $('#w-msg').innerHTML = '<span class="err">'
@@ -3460,6 +3482,21 @@ refreshOverview().then(() => {
 
 // Element catalogue: one source for the master, MACE and the wallet.
 let ELEMENT_LIST = [];
+
+// Worker element filter: the default is the element the master panel shows
+// (same project, same system). Once the operator picks another value it stays
+// until the page is reopened; the worker gets it on start.
+let workerFilterTouched = false;
+function syncWorkerFilterDefault() {
+  if (workerFilterTouched) return;
+  const filter = $('#w-element-filter');
+  const master = $('#m-element');
+  if (!filter || !master) return;
+  const value = master.value && master.value !== '__config__' ? master.value : '';
+  const opts = filter.options ? Array.from(filter.options) : [];
+  if (!opts.length || opts.some((o) => o.value === value)) filter.value = value;
+}
+
 async function loadElements() {
   const d = await api('/api/elements');
   if (!d.ok) return;
@@ -3471,6 +3508,17 @@ async function loadElements() {
       + '<option value="__config__">' + t('Config.json - custom composition') + '</option>';
     master.value = ELEMENT_LIST.some((el) => el.symbol === 'Cu') ? 'Cu' : (ELEMENT_LIST[0] || {}).symbol;
     applyMasterElementFromConfig();
+  }
+  const wfilter = $('#w-element-filter');
+  if (wfilter) {
+    const current = wfilter.value;
+    wfilter.innerHTML = '<option value="">' + esc(t('Any element')) + '</option>'
+      + ELEMENT_LIST.map((el) =>
+        `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('');
+    const opts = wfilter.options ? Array.from(wfilter.options) : [];
+    if (opts.some((o) => o.value === current)) wfilter.value = current;
+    else if (opts.length) wfilter.value = '';
+    syncWorkerFilterDefault();
   }
   const mace = $('#mace-element');
   if (mace) {
@@ -3495,6 +3543,7 @@ function applyMasterElementFromConfig() {
   if (!master || !CONFIG_SYSTEM_NAME) return;
   const known = [...master.options].some((o) => o.value === CONFIG_SYSTEM_NAME);
   master.value = known ? CONFIG_SYSTEM_NAME : '__config__';
+  syncWorkerFilterDefault();
 }
 api('/api/config').then((d) => {
   if (!d.ok) return;

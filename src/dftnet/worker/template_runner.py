@@ -37,7 +37,8 @@ class TemplateRunner:
     def __init__(self, *, worker_address: str, worker_id: str, posts,
                  compute, upload_state=None, outbox: Outbox | None = None,
                  masters=None, ensure=None, on_auth=None, refresh=None,
-                 profile_check=None, pending=None, relevance=None) -> None:
+                 profile_check=None, pending=None, relevance=None,
+                 element_filter: str | None = None) -> None:
         """posts: one callable or a list; uploads: one per master or derived.
 
         upload_state is required: one callable or a list aligned with posts
@@ -55,6 +56,9 @@ class TemplateRunner:
         self.on_auth = on_auth
         self.refresh = refresh
         self._last_refresh = 0.0
+        # Optional operator element filter: passed to the client and sent as
+        # `only_element` in every /get-template request (None - any element).
+        self.element_filter = str(element_filter or "").strip()
         self.cfg: dict = {}
         fetches = [self._fetcher(post) for post in self.posts]
         submits = self._submits()
@@ -70,7 +74,8 @@ class TemplateRunner:
             worker_address=worker_address, fetch=fetches, compute=compute,
             upload_state=list(uploads), submit=submits, outbox=outbox,
             masters=masters, profile_check=profile_check, pending=pending,
-            check_relevance=relevance, set_cfg=self._set_cfg)
+            check_relevance=relevance, set_cfg=self._set_cfg,
+            element_filter=self.element_filter)
 
     def _set_cfg(self, cfg: dict) -> None:
         """Adopt the physics saved with a resumed job (the offer's cfg)."""
@@ -91,7 +96,9 @@ class TemplateRunner:
     def _fetcher(self, post):
         """fetch(worker_address) that remembers the physics of the offer."""
         def fetch(worker_address):
-            answer = wire.fetch_template(post, worker_address)
+            answer = wire.fetch_template(
+                post, worker_address,
+                only_element=self.element_filter or None)
             cfg = answer.get("cfg") if isinstance(answer, dict) else None
             if isinstance(cfg, dict):
                 self.cfg = dict(cfg)

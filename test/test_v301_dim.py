@@ -312,11 +312,13 @@ def chain_dim_counts_tests():
             queue = mt.ResultQueue()
 
         cfg = {"output_dir": element_dir, "composition": {"Cu": 1},
-               "atom_diameter": 2.56}
+               "atom_diameter": 2.56, "element": "Cu"}
         rules = wiring.rules_for(cfg, chain, FakeService())
         check("the wired rules carry the dim counts",
               rules.get("dim_counts") == {(3, 2): 1, (3, 3): 1, (4, 2): 1},
               rules.get("dim_counts"))
+        check("the wired rules name the element the master serves",
+              rules.get("element") == "Cu", rules.get("element"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

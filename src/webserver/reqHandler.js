@@ -247,6 +247,7 @@ async function onWorkerStart(req, res) {
             rewardAddress: body.rewardAddress,
             priority: body.priority,
             masters: Array.isArray(body.masters) ? body.masters : [],
+            elementFilter: body.elementFilter,
         });
         res.json({ ok: true, process: rec });
     } catch (e) {

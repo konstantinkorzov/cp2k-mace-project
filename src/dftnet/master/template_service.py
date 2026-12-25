@@ -329,7 +329,8 @@ class TemplateService:
 
     def issue(self, worker_address: str, roll: int | None = None,
               worker_id: str | None = None, *, trusted: bool = False,
-              ip: str | None = None, local: bool = False) -> dict:
+              ip: str | None = None, local: bool = False,
+              only_element: str | None = None) -> dict:
         """Offer a template; only cheap checks hold the lock.
 
         The O(n^2) geometry draw and fingerprint run OUTSIDE `_lock` (audit
@@ -343,7 +344,8 @@ class TemplateService:
                     "reason": "the master is verifying another result"}
         try:
             prep = self._issue_prepare(worker_address, roll, worker_id,
-                                       trusted=trusted, ip=ip, local=local)
+                                       trusted=trusted, ip=ip, local=local,
+                                       only_element=only_element)
         finally:
             self._lock.release()
         if prep.get("result") is not None:
@@ -393,10 +395,12 @@ class TemplateService:
                           worker_id: str | None = None, *,
                           trusted: bool = False,
                           ip: str | None = None,
-                          local: bool = False) -> dict:
+                          local: bool = False,
+                          only_element: str | None = None) -> dict:
         """Offer a template for an HTTP request (trusted flag + client IP)."""
         return self.issue(worker_address, None, worker_id,
-                          trusted=trusted, ip=ip, local=local)
+                          trusted=trusted, ip=ip, local=local,
+                          only_element=only_element)
 
     def _offer_eviction(self, address: str, owner: str, trusted: bool,
                         ip_key: str) -> tuple[set[str], dict[int, int]]:
@@ -448,7 +452,8 @@ class TemplateService:
 
     def _issue_prepare(self, worker_address: str, roll: int | None,
                        worker_id: str | None, *, trusted: bool,
-                       ip: str | None, local: bool = False) -> dict:
+                       ip: str | None, local: bool = False,
+                       only_element: str | None = None) -> dict:
         """Cheap part of issue() under the lock; no geometry draw here."""
         address = str(worker_address or "")
         if not crypto.address_is_valid(address):
@@ -468,6 +473,19 @@ class TemplateService:
             return {"result": {"status": "busy",
                                "reason": "master is verifying the last 30 "
                                          "blocks of the chain - no tasks are issued"}}
+        # Optional worker element filter ("I work only on this element"):
+        # a worker that asks for another system is answered busy, so its
+        # client moves on to a master of that element instead of being sent
+        # a template it cannot take. Old workers do not send the field.
+        requested = str(only_element or "").strip()
+        if requested:
+            served = str(snapshot.get("element") or self.cfg.get("element")
+                         or "").strip()
+            if not served or served.lower() != requested.lower():
+                return {"result": {
+                    "status": "busy",
+                    "reason": (f"master serves {served or 'another system'}, "
+                               f"the worker asked only {requested}")}}
         trusted = bool(trusted)
         ip_key = str(ip or "").strip()
         owner = str(worker_id or address)

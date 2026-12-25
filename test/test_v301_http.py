@@ -45,6 +45,12 @@ def main():
     check("fetch asks /get-template with the payout address",
           out.get("status") == "ok"
           and post.calls[0] == ("/get-template", {"worker_address": "dft1qtest"}))
+    post = Post({"/get-template": {"status": "ok", "template": {"a": 1}}})
+    th.fetch_template(post, "dft1qtest", only_element="Au")
+    check("a worker element filter travels as only_element",
+          post.calls[0] == ("/get-template",
+                            {"worker_address": "dft1qtest",
+                             "only_element": "Au"}), post.calls)
 
     post = Post({"/submit-template-result": {"status": "queued"}})
     record = {"template": {"template_hash": "ab" * 32},

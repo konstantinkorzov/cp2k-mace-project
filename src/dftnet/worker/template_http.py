@@ -161,9 +161,18 @@ def _ask(post, path: str, body: dict) -> dict:
         "status": "rejected", "reason": "the master answered no JSON object"}
 
 
-def fetch_template(post, worker_address: str) -> dict:
-    """Ask a master for one template for this payout address."""
-    return _ask(post, "/get-template", {"worker_address": str(worker_address)})
+def fetch_template(post, worker_address: str,
+                   only_element: str | None = None) -> dict:
+    """Ask a master for one template for this payout address.
+
+    only_element is the optional filter of a new worker ("I work only on this
+    element"). The field is omitted when unset, so the request of an old
+    worker is byte-for-byte unchanged; an old master ignores it.
+    """
+    body = {"worker_address": str(worker_address)}
+    if only_element:
+        body["only_element"] = str(only_element)
+    return _ask(post, "/get-template", body)
 
 
 def template_status(post, template: dict) -> dict:

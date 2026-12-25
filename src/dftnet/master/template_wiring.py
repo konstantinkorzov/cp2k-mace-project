@@ -145,6 +145,10 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any, *,
         "allowed_bases": {b["block_id"] for b in blocks[-window:]},
         "head_id": str(blocks[-1]["block_id"]) if blocks else "",
         "composition": dict(cfg.get("composition") or {}),
+        # The element this master serves: a worker that named an element
+        # filter (`/get-template` field `only_element`) is not offered work
+        # of another system.
+        "element": str(cfg.get("element") or ""),
         # The subspace is decided AFTER the size is picked (the 2D cell
         # fallback depends on n): the service calls choose_dim with these.
         "dim_policy": str(cfg.get("dim_policy") or "auto"),

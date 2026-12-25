@@ -282,6 +282,30 @@ def main():
           and calls3["n"] == 2 and len(sleeps3) == 2,
           (answers, sleeps3))
 
+    print("--- the element filter travels in /get-template ---")
+    fpost = Post({"/get-template": {"status": "ok", "template": template(),
+                                    "cfg": {"element": "Cu"}}})
+    filt_runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                                 posts=[fpost], compute=compute,
+                                 upload_state=uploads(fpost),
+                                 element_filter="Au")
+    out = filt_runner.cycle()
+    body = fpost.calls[0][1] if fpost.calls else {}
+    check("the runner sends only_element to the master",
+          body.get("only_element") == "Au"
+          and body.get("worker_address") == WORKER, body)
+    check("a wrong-element offer is filtered before CP2K",
+          out.get("status") == "filtered", out)
+    plain = Post({"/get-template": {"status": "ok", "template": template(),
+                                    "cfg": {"element": "Cu"}}})
+    plain_runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                                  posts=[plain], compute=compute,
+                                  upload_state=uploads(plain))
+    plain_runner.cycle()
+    check("without a filter the request is the old one",
+          bool(plain.calls) and "only_element" not in plain.calls[0][1],
+          plain.calls)
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

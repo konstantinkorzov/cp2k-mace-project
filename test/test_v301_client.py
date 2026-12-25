@@ -95,11 +95,11 @@ class Harness:
             answer = answer(record)
         return answer
 
-    def client(self, outbox=None):
+    def client(self, outbox=None, **kw):
         return TemplateClient(worker_address=WORKER, fetch=self.fetch,
                               compute=self.compute,
                               upload_state=self.upload_state,
-                              submit=self.submit, outbox=outbox)
+                              submit=self.submit, outbox=outbox, **kw)
 
 
 def main():
@@ -153,6 +153,41 @@ def run(tmp):
     out = h.client().run_once()
     check("a template that pays another address is refused before CP2K",
           out.get("status") == "bad_template" and not h.computed, out)
+
+    print("--- the operator element filter ---")
+    h = Harness(template, state_path=state)
+    out = h.client(element_filter="Au").run_once()
+    check("an offer of another element is filtered out before CP2K",
+          out.get("status") == "filtered" and not h.computed, out)
+    h = Harness(template, state_path=state)
+    out = h.client(element_filter="cu").run_once()
+    check("the filter matches the element case-insensitively",
+          out.get("status") == "queued" and len(h.computed) == 1, out)
+    # An old master ignores only_element; the client asks the next master
+    # instead of stopping on an offer it will not compute.
+    au = tpl.make_template(system="Au", composition={"Au": 1}, dim=3,
+                           n_atoms=4, nonce=202, base_id=BASE,
+                           worker_address=WORKER)
+    calls = []
+    h = Harness(au, state_path=state)
+
+    def fetch_cu(address):
+        calls.append("Cu")
+        return {"status": "ok", "template": template}
+
+    def fetch_au(address):
+        calls.append("Au")
+        return {"status": "ok", "template": au}
+
+    client = TemplateClient(worker_address=WORKER,
+                            fetch=[fetch_cu, fetch_au],
+                            compute=h.compute, upload_state=h.upload_state,
+                            submit=h.submit, element_filter="Au")
+    out = client.run_once()
+    check("a filtered offer lets the client ask the next master",
+          out.get("status") == "queued" and calls == ["Cu", "Au"]
+          and h.submitted
+          and h.submitted[0]["template"].get("system") == "Au", (out, calls))
 
     h = Harness(template, answer={"status": "busy", "reason": "syncing"},
                 state_path=state)

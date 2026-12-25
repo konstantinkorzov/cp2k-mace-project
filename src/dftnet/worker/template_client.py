@@ -189,9 +189,15 @@ class TemplateClient:
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
                  submit, outbox: Outbox | None = None, masters=None,
                  profile_check=None, pending: PendingJob | None = None,
-                 check_relevance=None, set_cfg=None) -> None:
+                 check_relevance=None, set_cfg=None,
+                 element_filter: str | None = None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
+        # Operator filter: take only templates of this element into work
+        # ("" - any element). Sent as `only_element` in /get-template, so a
+        # new master never offers another system; an old master may offer
+        # it, and the local check below refuses before CP2K.
+        self.element_filter = str(element_filter or "").strip()
         self.profile_check = profile_check
         # The job being computed right now (None: no restart persistence).
         self.pending = pending
@@ -262,6 +268,14 @@ class TemplateClient:
         problems = job.template_shape_problems(template)
         if problems:
             return {"status": "bad_template", "problems": problems}
+        if not self._element_matches(template):
+            reason = (f"element filter is {self.element_filter}; "
+                      f"the offer is {template.get('system')}")
+            log.event(f"[Worker] template "
+                      f"{str(template.get('template_hash'))[:12]}... "
+                      f"filtered out: {reason}",
+                      event="template.filtered", level="info")
+            return {"status": "filtered", "reason": reason}
         # A template is unsigned: a master may hand out one that pays someone
         # else, and the block would pay THAT address (the payout is inside the
         # hash). A worker must not burn CP2K on work it cannot be paid for.
@@ -285,6 +299,27 @@ class TemplateClient:
                 return {"status": "rejected_local", "reason": reason}
         return None
 
+    def _element_matches(self, template: dict) -> bool:
+        """Does the offer's system pass the operator's element filter?"""
+        if not self.element_filter:
+            return True
+        system = str(template.get("system") or "").strip()
+        return system.lower() == self.element_filter.lower()
+
+    def _answer_acceptable(self, answer: dict) -> bool:
+        """Scan for fetch: an ok offer must pass the element filter.
+
+        An old master ignores `only_element` and may answer with another
+        element; the client then asks the next master instead of stopping
+        on an offer it will not compute.
+        """
+        if answer.get("status") != "ok":
+            return True
+        template = answer.get("template")
+        if not isinstance(template, dict):
+            return True
+        return self._element_matches(template)
+
     def _draw(self, template: dict):
         """(species, points, None) of the offer or (None, None, answer)."""
         try:
@@ -301,7 +336,8 @@ class TemplateClient:
 
     def _fetch_new(self) -> dict:
         """Ask the masters for a new template, save it as the job, compute."""
-        answer = self._ask(self.fetch, self.worker_address)
+        answer = self._ask(self.fetch, self.worker_address,
+                           accept=self._answer_acceptable)
         self.last_master = str(answer.get("master") or "")
         if answer.get("status") != "ok":
             # A silent cycle is undiagnosable: say why no template came back.
@@ -448,14 +484,23 @@ class TemplateClient:
         return answer if isinstance(answer, dict) else {
             "status": "rejected", "reason": "the master answered no object"}
 
-    def _ask(self, callables, arg) -> dict:
-        """First master that answers anything other than keep-worthy answers."""
+    def _ask(self, callables, arg, accept=None) -> dict:
+        """First master that answers anything other than keep-worthy answers.
+
+        With `accept`, a non-keep answer that fails the predicate (an offer
+        for another element while the worker filters) does not end the scan:
+        the next master is asked, and the skipped answer is returned when
+        every master was skipped.
+        """
         last: dict = {"status": "unreachable"}
         for index, call in enumerate(callables):
             answer = dict(self._call(call, arg),
                           master=self._master(index))
             if answer.get("status") not in KEEP:
-                return answer
+                if accept is None or accept(answer):
+                    return answer
+                last = answer
+                continue
             last = answer
         return last
 

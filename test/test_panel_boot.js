@@ -186,7 +186,7 @@ function main() {
                           'cfg-master', 'cfg-worker', 'btn-mace-start',
                           'btn-mace-stop', 'mace-final-dft',
                           'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
-                          'm-cp2k-log']) {
+                          'm-cp2k-log', 'w-element-filter']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -201,6 +201,20 @@ function main() {
             reqSrc.includes("'/api/master/cp2k/log'"));
         check('the worker card has the Reset task button',
             html.includes('data-reset=') && html.includes("t('Reset task')"));
+        check('the worker tab has the element filter select',
+            markupIds.has('w-element-filter'));
+        check('the element filter hint is shown in the Worker tab',
+            /Element filter/.test(markup)
+            && /takes only templates of this element/.test(markup),
+            'hint missing');
+        check('the worker start sends the element filter',
+            /elementFilter\s*:/.test(html), 'elementFilter not in start call');
+        check('the panel passes elementFilter to the worker process',
+            reqSrc.includes('elementFilter: body.elementFilter'));
+        const procsSrc = fs.readFileSync(
+            path.join(ROOT, 'src', 'webserver', 'procs.js'), 'utf8');
+        check('the worker process gets --element-filter',
+            procsSrc.includes("'--element-filter'"));
 
         // The Settings blocks: the form is loaded when the <details> opens; with
         // the crashed script the function did not exist and the block stayed at

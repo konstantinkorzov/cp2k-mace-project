@@ -58,9 +58,11 @@ class FakeService:
         self.local = local
         return self.answer
 
-    def issue(self, worker_address, roll=None, worker_id=None, *, local=False):
+    def issue(self, worker_address, roll=None, worker_id=None, *, local=False,
+              only_element=None):
         self.calls.append(({"worker_address": worker_address,
-                            "worker_id": worker_id}, None))
+                            "worker_id": worker_id,
+                            "only_element": only_element}, None))
         return self.answer
 
 
@@ -188,6 +190,36 @@ def main():
     check("the template offer answers with a template",
           got == "cd" * 32)
     check("the offer carries cfg", answer.get("cfg", {}).get("element") == "Cu")
+
+    print("--- /get-template: the optional worker element filter ---")
+    service.calls.clear()
+    asyncio.run(template_routes.get_template(
+        FakeRequest(json.dumps({"worker_address": "dft1q",
+                                "only_element": "Cu"}).encode()),
+        worker_id="w1"))
+    check("only_element is passed to the service",
+          bool(service.calls)
+          and service.calls[0][0].get("only_element") == "Cu",
+          service.calls)
+    service.calls.clear()
+    asyncio.run(template_routes.get_template(
+        FakeRequest(json.dumps({"worker_address": "dft1q"}).encode()),
+        worker_id="w1"))
+    check("an old worker without only_element sends no filter",
+          bool(service.calls)
+          and service.calls[0][0].get("only_element") is None,
+          service.calls)
+    for bad in ({"only_element": 5}, {"only_element": "Cu; drop"}):
+        try:
+            asyncio.run(template_routes.get_template(
+                FakeRequest(json.dumps(dict({"worker_address": "dft1q"},
+                                            **bad)).encode()),
+                worker_id="w1"))
+            bad_code = None
+        except HTTPException as exc:
+            bad_code = exc.status_code
+        check(f"a malformed only_element {bad!r} answers 400",
+              bad_code == 400, bad_code)
 
     service.answer = {"status": "busy", "reason": "verifying another result"}
     try:

@@ -461,6 +461,7 @@ def main():
         offer_limit_tests()
         template_history_wire_tests()
         history_backfill_tests()
+        element_filter_tests()
         verifier_mode_tests()
         malformed_template_tests()
         code_tests()
@@ -1040,6 +1041,28 @@ def memory_swap_tests():
     finally:
         for n, v in saved.items():
             setattr(m, n, v)
+
+
+def element_filter_tests():
+    """The optional worker element filter: only this master's element."""
+    print("--- the worker element filter ---")
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "block-1")
+    out = svc.issue(WORKER, roll=0, only_element="Au")
+    check("a worker asking another element is answered busy",
+          out.get("status") == "busy"
+          and "Au" in str(out.get("reason") or ""), out)
+    check("no offer is reserved for the refused element",
+          not svc._issued and not svc.reservations(), svc.reservations())
+    out = svc.issue(WORKER, roll=0, only_element="Cu")
+    template = out.get("template") or {}
+    check("a matching element filter gives a template of that element",
+          out.get("status") == "ok" and template.get("system") == "Cu", out)
+    svc2, _h2 = service(verify=lambda one: {"valid": True},
+                        assemble=lambda item: "block-1")
+    out = svc2.issue(WORKER, roll=0)
+    check("an old worker without the filter still gets work",
+          out.get("status") == "ok", out)
 
 
 def verifier_mode_tests():

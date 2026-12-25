@@ -67,7 +67,18 @@ def main() -> int:
                         help="master URL (several allowed; the first is primary)")
     parser.add_argument("--retry-delay", type=int, default=10,
                         help="pause between registration attempts (s)")
+    parser.add_argument("--element-filter", default=None,
+                        help="take only templates of this element (or "
+                             "WORKER_ELEMENT_FILTER); empty = any element")
     args = parser.parse_args()
+    element_filter = str(args.element_filter
+                         or os.environ.get("WORKER_ELEMENT_FILTER")
+                         or "").strip()
+    if element_filter and not re.match(
+            r"^[A-Za-z][A-Za-z0-9._-]{0,63}$", element_filter):
+        sys.stderr.write("FAIL --element-filter must be an element symbol; "
+                         f"got {element_filter!r}\n")
+        return 2
 
     worker_cfg = runner.load_worker_config(None)
     results_root = os.path.join(
@@ -352,7 +363,8 @@ def main() -> int:
         masters=initial_masters, ensure=ensure_sessions,
         on_auth=forget_session,
         profile_check=profile_policy.make_check(worker_cfg),
-        pending=pending, relevance=check_relevance)
+        pending=pending, relevance=check_relevance,
+        element_filter=element_filter)
 
     def refresh_masters_now() -> None:
         """Ping masters, learn new ones (get_masters/peers), adopt the list.
@@ -378,7 +390,8 @@ def main() -> int:
 
     template_runner.refresh = refresh_masters_now
     box["runner"] = template_runner
-    logger.info(f"Template loop: {len(masters)} master(s); outbox {outbox.path}")
+    logger.info(f"Template loop: {len(masters)} master(s); outbox "
+                f"{outbox.path}; element filter: {element_filter or 'any'}")
     try:
         template_runner.run()
     except KeyboardInterrupt:
