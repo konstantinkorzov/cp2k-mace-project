@@ -118,7 +118,7 @@ verdict.
 - Operational state (containers, live nodes, chain height, head, roles, peers)
   changes between sessions: observe and record it yourself; do not trust the
   examples in this brief. A fresh chain keeps the `chain_stalled` alert on
-  until the head time catches up with the clock (6 h per block) - expected.
+  until the head time catches up with the clock (up to 23 h per block) - expected.
   Verify the signed tag on HEAD (`git tag --points-at HEAD`, signature, publish
   state); if no signed tag points at HEAD, record an open release item, not a
   code finding.

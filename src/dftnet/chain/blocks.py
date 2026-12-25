@@ -359,20 +359,23 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     # After a long idle the real clock is days ahead of the chain; writing it
     # at once breaks the consensus bound "<= 1 day after the previous block"
     # and the chain cannot be continued. So the time catches up by a bounded
-    # step per block: min(now, prev + BLOCK_TIME_CATCH_UP_SEC), never <= prev.
+    # step per block: max(prev + 1, min(now, prev + STEP)), never <= prev.
+    # STEP is local writer policy (23 h, inside the 1-day bound); the 6 h
+    # marker only decides whether Schedule treats the block as a catch-up
+    # step for difficulty.
     prev_sec, _window = chain_schedule.time_window_before(element_dir, seq - 1)
     now = int(time.time())
     created = now
     if prev_sec is not None:
         prev_int = int(prev_sec)
-        created = max(prev_int + 1,
-                      min(now, prev_int + consensus.BLOCK_TIME_CATCH_UP_SEC))
+        step = int(consensus.BLOCK_TIME_CATCH_UP_STEP_SEC)
+        created = max(prev_int + 1, min(now, prev_int + step))
         behind = now - created
         if behind >= consensus.BLOCK_TIME_CATCH_UP_SEC:
             log.event(f"[Chain] block time catch-up: behind {behind} s, "
-                      f"step {consensus.BLOCK_TIME_CATCH_UP_SEC} s",
+                      f"step {step} s",
                       event="block.time_catchup", behind=int(behind),
-                      step=int(consensus.BLOCK_TIME_CATCH_UP_SEC))
+                      step=step)
     prev_id = previous_hash(element_dir, seq)
     path = os.path.join(d, block_name(seq, system, n_atoms))
 

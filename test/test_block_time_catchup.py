@@ -154,9 +154,13 @@ def main():
 
         # Three days of downtime: the next block must step, not jump.
         h2 = write_at(d, T0 + 3 * DAY, nonce=2)
-        step = consensus.BLOCK_TIME_CATCH_UP_SEC
-        check("the catch-up step is 6 hours, within the 1-day bound",
-              step == 6 * 3600 and step < DAY, step)
+        step = consensus.BLOCK_TIME_CATCH_UP_STEP_SEC
+        check("the catch-up step is 23 hours, within the 1-day bound",
+              step == consensus.BLOCK_TIME_CATCH_UP_STEP_SEC
+              and 6 * 3600 < step < DAY, step)
+        check("the difficulty catch-up marker stays 6 hours",
+              consensus.BLOCK_TIME_CATCH_UP_SEC == 6 * 3600,
+              consensus.BLOCK_TIME_CATCH_UP_SEC)
         check("a 3-day gap is capped by the catch-up step",
               created(h2) == T0 + step, created(h2) - T0)
         check("the consensus bound (<= 1 day, strictly later) holds",

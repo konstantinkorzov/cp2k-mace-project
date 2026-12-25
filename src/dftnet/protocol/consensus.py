@@ -604,15 +604,23 @@ def expected_n_atoms(height: int, formula_size: int = 1) -> int:
 # count follows measured block times (the staircase above is that bootstrap).
 V17_TARGET_SEC = 600          # target block time (the main requirement)
 # Implementation, NOT consensus: after a long idle the master writes
-# created_at = min(now, prev + this) instead of jumping by days at once,
-# then walks the chain time toward the wall clock. The consensus bounds
-# (<= 1 day after the previous block, <= 2 h ahead of the clock) are
-# unchanged; the chain already allows lagging behind real time.
-# 6 hours, not 600 s: a step equal to the target clamped every block slower
-# than 10 minutes (the chain lagged forever) and looked exactly like the
-# target to the v17 Schedule. 6 h is inside the 1-day bound, lets a normal
-# block write the real clock (dt < 6 h) and catches a multi-day lag in a
-# handful of blocks.
+# created_at = max(prev + 1, min(now, prev + BLOCK_TIME_CATCH_UP_STEP_SEC))
+# instead of jumping by days at once, then walks the chain time toward the
+# wall clock. The consensus bounds (<= 1 day after the previous block,
+# <= 2 h ahead of the clock, > median-time-past) are unchanged; the chain
+# already allows lagging behind real time.
+#
+# Two separate numbers:
+# - BLOCK_TIME_CATCH_UP_STEP_SEC is the write-side step: local writer policy.
+#   Anything up to the 1-day consensus bound is valid for old nodes; 23 h
+#   leaves an hour of margin and closes 3.4 days of lag in 4 blocks written by
+#   an updated master. Old masters keep writing prev + 600 s from the NEW
+#   prev, so their blocks do not roll a step back.
+# - BLOCK_TIME_CATCH_UP_SEC (6 h) is the marker of the difficulty schedule:
+#   a block with dt >= this is a catch-up step and is not measured as a slow
+#   epoch (Schedule._is_catchup). It must stay 6 h even when the write step is
+#   raised, or 23 h steps would be read as block times of a stuck chain.
+BLOCK_TIME_CATCH_UP_STEP_SEC = 23 * 3600
 BLOCK_TIME_CATCH_UP_SEC = 6 * 3600
 V17_EPOCH_BLOCKS = 10         # retarget window
 V17_BOOTSTRAP_STAGES = 4      # staircase n = start, start+unit, start+2u, start+3u
