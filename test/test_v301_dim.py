@@ -289,27 +289,30 @@ def dim_quota_service_tests():
 
 
 def min_size_tests():
-    print("--- temporary smallest-open-size switch ---")
+    print("--- temporary smallest-allowed-size switch ---")
     rules = policy_rules("auto", block_seq=1)
     rules["min_size_only"] = True
+    rules["floor_n"] = 8
     svc = service(rules)
     out = svc.issue(WORKER, roll=99)
     template = out.get("template") or {}
     check("the switch ignores the roll and takes the floor",
-          out.get("status") == "ok" and template.get("n_atoms") == 2, out)
+          out.get("status") == "ok" and template.get("n_atoms") == 8, out)
     rules = policy_rules("auto", block_seq=1)
     rules["min_size_only"] = True
-    rules["counts"] = {2: 10}
+    rules["floor_n"] = 8
+    rules["counts"] = {8: 80}
     svc = service(rules)
     out = svc.issue(WORKER, roll=99)
     template = out.get("template") or {}
-    check("when the floor quota is full it takes the next open size",
-          template.get("n_atoms") == 3, out)
+    check("when the floor quota is full it takes the next allowed size",
+          template.get("n_atoms") == 9, out)
     rules = policy_rules("auto", block_seq=1)
+    rules["floor_n"] = 8
     out = service(rules).issue(WORKER, roll=99)
     template = out.get("template") or {}
     check("without the switch roll 99 still takes floor + 2",
-          template.get("n_atoms") == 4, out)
+          template.get("n_atoms") == 10, out)
 
 
 def min_size_cli_tests():
@@ -381,16 +384,16 @@ def chain_dim_counts_tests():
             small = wiring.rules_for(cfg, chain, FakeService())
         finally:
             os.remove(marker)
-        check("the local marker asks for the smallest open quota size",
-              small.get("min_size_only") is True
-              and small.get("floor_n") == 2,
-              (small.get("min_size_only"), small.get("floor_n")))
         normal = wiring.rules_for(cfg, chain, FakeService())
-        check("without the marker the normal floor returns",
-              normal.get("min_size_only") is False
+        check("the local marker keeps the same network floor",
+              small.get("min_size_only") is True
+              and small.get("floor_n") == normal.get("floor_n")
               and normal.get("floor_n") == chain.floor_n_at(
                   element_dir, chain.next_seq(element_dir) - 1, 1),
-              (normal.get("min_size_only"), normal.get("floor_n")))
+              (small.get("floor_n"), normal.get("floor_n")))
+        check("without the marker the normal floor returns",
+              normal.get("min_size_only") is False,
+              normal.get("min_size_only"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

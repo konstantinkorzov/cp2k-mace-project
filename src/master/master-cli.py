@@ -13,7 +13,7 @@ The master runs in the background (FastAPI), the CLI talks to its admin API:
     pause             stop issuing tasks
     resume            resume issuing tasks
     min-size on|off|status
-                      temporary: offer only the smallest open quota size
+                      temporary: always offer the smallest allowed size (floor)
     chain [--verify]  element chain blocks (with an integrity check)
 
 Examples:
@@ -281,11 +281,13 @@ def _results_root(args) -> str:
 
 
 def cmd_min_size(args):
-    """Temporary smallest-open-size switch: touch/remove the local marker.
+    """Temporary smallest-allowed-size switch: touch/remove the local marker.
 
-    The running master reads the marker on every /get-template, so the mode
-    flips without a restart. Before `off`, finish or reset the small offers
-    in flight: after the normal floor returns their results can be below it.
+    The mode keeps the network floor (schedule + quota) and only drops the
+    50/25/25 roll: the master always offers the floor itself, so other
+    masters accept the result. The marker is read on every /get-template, so
+    the mode flips without a restart. Before `off`, finish or reset offers in
+    flight if the floor may have risen since they were issued.
     """
     root = _results_root(args)
     path = os.path.join(root, MIN_SIZE_MARKER)
@@ -300,7 +302,7 @@ def cmd_min_size(args):
             f.write("1\n")
         os.replace(tmp, path)
         print(f"OK min-size mode is ON ({path}); the master picks it up "
-              "on the next /get-template")
+              "on the next /get-template (it will offer the floor size only)")
         return
     try:
         os.remove(path)
@@ -372,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_min = sub.add_parser(
         "min-size",
-        help="temporary: offer only the smallest open quota size")
+        help="temporary: always offer the smallest allowed size (the floor)")
     p_min.add_argument("action", choices=["on", "off", "status"])
     p_min.add_argument("--results-dir", default=None,
                        help="master results root (default MASTER_RESULTS_DIR "

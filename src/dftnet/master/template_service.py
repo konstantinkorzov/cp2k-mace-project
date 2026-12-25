@@ -534,7 +534,7 @@ class TemplateService:
             return {"result": {"status": "rejected", "code": rc.QUOTA,
                                "reason": "every open size is at its quota"}}
         if snapshot.get("min_size_only"):
-            # Local operator switch: always the smallest open size, no roll.
+            # Operator switch: always the floor of the window, no roll.
             picked = int(sizes[0])
         else:
             picked = templates_mod.pick_size(

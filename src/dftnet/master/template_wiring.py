@@ -116,15 +116,17 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
 
 
 def _min_size_only(out_dir: str) -> bool:
-    """Temporary local operator switch: only the smallest open size.
+    """Operator switch: always offer the floor of the allowed window.
 
     Off by default. Enabled per node by the untracked file
     `<results_root>/master.min_size` (or env MASTER_MIN_SIZE_ONLY=1). The
     rules are rebuilt on every offer, so removing the file returns the node
-    to the normal schedule floor and 50/25/25 roll on the next /get-template
-    without a restart. Consensus still sees an ordinary block: the size is
-    the smallest one whose quota is open (first_open_size from 2), which is
-    valid for peers (floor is master policy, quota and novelty are checked).
+    to the 50/25/25 roll on the next /get-template without a restart.
+
+    The floor itself is NOT changed: it stays the network rule
+    `floor_n_at` (schedule + quota, e.g. 8 now), so the offered size is the
+    minimum the consensus acceptance allows and every other master accepts
+    it. Only the random pick among floor..floor+2*unit is disabled.
     """
     env = os.environ.get("MASTER_MIN_SIZE_ONLY", "").strip().lower()
     if env in ("1", "true", "yes", "on"):
@@ -152,12 +154,6 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any, *,
     status = cfg.get("dft_status")
     counts = chain_novelty.prefix_state(out_dir)["counts"]
     min_only = _min_size_only(out_dir)
-    if min_only:
-        floor_n = chain_mod.consensus.first_open_size(
-            counts, start=chain_mod.consensus.V17_MIN_ATOMS,
-            step=max(1, formula))
-    else:
-        floor_n = chain_mod.floor_n_at(out_dir, height, formula)
     return {
         # Template blocks only: the genesis is not a computed result, and
         # the peers' novelty index (the consensus side of the quota) does
@@ -166,8 +162,9 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any, *,
         # (n, dim) counts steer the master-side 2D/3D split: policy, not
         # consensus. The chain counts above stay the only quota boundary.
         "dim_counts": chain_mod.dim_counts(out_dir),
-        "floor_n": floor_n,
-        # Operator switch: the offer picks sizes[0] instead of the roll.
+        "floor_n": chain_mod.floor_n_at(out_dir, height, formula),
+        # Operator switch: the offer picks sizes[0] (the floor) instead of
+        # the 50/25/25 roll; the floor stays the consensus minimum.
         "min_size_only": min_only,
         "formula_size": formula,
         "allowed_bases": {b["block_id"] for b in blocks[-window:]},
