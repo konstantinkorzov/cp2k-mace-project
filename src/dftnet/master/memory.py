@@ -9,6 +9,13 @@ killed with code -9 and the workers' own runs died too). A node without
 headroom answers "busy" instead of starting a run that would be killed; the
 worker keeps the result and asks another master.
 
+Swap is headroom too: the kernel kills only when RAM AND swap are exhausted,
+so free SwapFree (capped by the cgroup swap limit, when there is one) is
+added to the available bytes. On an idle 8 GB node with 8 GB swap the n=9
+verification (needed ~7.4 GiB by the conservative estimate, measured peak
+~5-6 GB) is admitted; next to a heavy local worker it is not (the worker has
+already spent the swap).
+
 This module reads the system only (no config, no environment). Callers pass
 an `available`/`probe` callable when a test or an operator overrides the
 probe, and a probe that cannot answer admits the run rather than blocking the
@@ -33,6 +40,11 @@ _CGROUP_FILES = (
     ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
     ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
      "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+)
+_CGROUP_SWAP_FILES = (
+    ("/sys/fs/cgroup/memory.swap.max", "/sys/fs/cgroup/memory.swap.current"),
+    ("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes",
+     "/sys/fs/cgroup/memory/memory.memsw.usage_in_bytes"),
 )
 
 
@@ -70,12 +82,12 @@ def cgroup_left_bytes() -> int | None:
     return None
 
 
-def meminfo_available_bytes() -> int | None:
-    """MemAvailable from /proc/meminfo in bytes (None when unavailable)."""
+def _meminfo_bytes(key: str) -> int | None:
+    """One kB field of /proc/meminfo in bytes (None when unavailable)."""
     try:
         with open("/proc/meminfo", "r", encoding="utf-8") as f:
             for line in f:
-                if line.startswith("MemAvailable:"):
+                if line.startswith(key + ":"):
                     return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError) as e:
         log.event(f"[Master] /proc/meminfo is not readable: {e}",
@@ -84,16 +96,63 @@ def meminfo_available_bytes() -> int | None:
     return None
 
 
+def meminfo_available_bytes() -> int | None:
+    """MemAvailable from /proc/meminfo in bytes (None when unavailable)."""
+    return _meminfo_bytes("MemAvailable")
+
+
+def swap_free_bytes() -> int | None:
+    """SwapFree from /proc/meminfo in bytes (None when unavailable)."""
+    return _meminfo_bytes("SwapFree")
+
+
+def cgroup_swap_left_bytes() -> int | None:
+    """Bytes left under the cgroup swap limit (None when unlimited/absent)."""
+    for max_path, used_path in _CGROUP_SWAP_FILES:
+        try:
+            with open(max_path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+        except OSError:
+            continue
+        if raw in ("", "max"):
+            continue
+        try:
+            limit = int(raw)
+        except ValueError:
+            continue
+        if not 0 < limit < (1 << 60):
+            continue
+        try:
+            with open(used_path, "r", encoding="utf-8") as f:
+                used = int(f.read().strip())
+        except (OSError, ValueError) as e:
+            log.event(f"[Master] cgroup swap usage is not readable: {e}",
+                      event="memory.cgroup_swap_used_failed", level="warn",
+                      path=used_path)
+            return 0
+        return max(0, limit - used)
+    return None
+
+
 def available_bytes() -> int | None:
-    """What a new CP2K run may still allocate: min(MemAvailable, cgroup left).
+    """What a new CP2K run may still allocate: RAM headroom plus free swap.
 
     /proc/meminfo inside a container may show the host RAM, so the cgroup
-    limit is checked too (the same reason policy.auto_concurrency does it).
+    memory limit is checked too (the same reason policy.auto_concurrency does
+    it). SwapFree is added because the kernel OOM-kills only when RAM AND swap
+    are exhausted; a cgroup swap limit, when present, caps that credit.
     None means the probe is unavailable and the caller must not refuse on it.
     """
     parts = [v for v in (meminfo_available_bytes(), cgroup_left_bytes())
              if v is not None]
-    return min(parts) if parts else None
+    if not parts:
+        return None
+    ram = min(parts)
+    swap = swap_free_bytes() or 0
+    cg_swap = cgroup_swap_left_bytes()
+    if cg_swap is not None:
+        swap = min(swap, max(0, cg_swap))
+    return ram + max(0, swap)
 
 
 def needed_bytes(n_atoms: int, cutoff: float | None = 600) -> int:

@@ -474,6 +474,7 @@ def main():
         local_trust_tests()
         local_verify_hold_tests()
         local_token_tests()
+        memory_swap_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
@@ -1003,6 +1004,42 @@ def local_token_tests():
             shutil.rmtree(tmp2, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def memory_swap_tests():
+    print("--- swap is headroom for the verification memory guard ---")
+    from dftnet.master import memory as m
+    names = ("meminfo_available_bytes", "swap_free_bytes",
+             "cgroup_left_bytes", "cgroup_swap_left_bytes")
+    saved = {n: getattr(m, n) for n in names}
+    try:
+        m.meminfo_available_bytes = lambda: 7442 * 1024 * 1024
+        m.swap_free_bytes = lambda: 8082 * 1024 * 1024
+        m.cgroup_left_bytes = lambda: None
+        m.cgroup_swap_left_bytes = lambda: None
+        free = m.available_bytes()
+        ok9, need9, _ = m.fits(9, 600)
+        check("an idle 8 GB node + 8 GB swap admits the n=9 verification",
+              free == (7442 + 8082) * 1024 * 1024 and ok9
+              and need9 > 7442 * 1024 * 1024, (free, need9, ok9))
+        m.cgroup_left_bytes = lambda: 5000 * 1024 * 1024
+        m.cgroup_swap_left_bytes = lambda: 1000 * 1024 * 1024
+        free2 = m.available_bytes()
+        check("a cgroup swap limit caps the swap credit",
+              free2 == 6000 * 1024 * 1024 and not m.fits(9, 600)[0], free2)
+        m.cgroup_left_bytes = lambda: None
+        m.cgroup_swap_left_bytes = lambda: None
+        m.meminfo_available_bytes = lambda: 100 * 1024 * 1024
+        m.swap_free_bytes = lambda: 4000 * 1024 * 1024
+        check("a busy worker node with mostly used swap still refuses n=9",
+              not m.fits(9, 600)[0], m.available_bytes())
+        m.meminfo_available_bytes = lambda: 8 * 1024 ** 3
+        m.swap_free_bytes = lambda: None
+        check("no swap line keeps the RAM-only behaviour",
+              m.available_bytes() == 8 * 1024 ** 3 and m.fits(9, 600)[0])
+    finally:
+        for n, v in saved.items():
+            setattr(m, n, v)
 
 
 def verifier_mode_tests():
