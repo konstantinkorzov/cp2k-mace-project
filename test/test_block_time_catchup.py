@@ -74,6 +74,8 @@ def main():
         # Three days of downtime: the next block must step, not jump.
         h2 = write_at(d, T0 + 3 * DAY, nonce=2)
         step = consensus.BLOCK_TIME_CATCH_UP_SEC
+        check("the catch-up step is 6 hours, within the 1-day bound",
+              step == 6 * 3600 and step < DAY, step)
         check("a 3-day gap is capped by the catch-up step",
               created(h2) == T0 + step, created(h2) - T0)
         check("the consensus bound (<= 1 day, strictly later) holds",
@@ -87,6 +89,12 @@ def main():
               created(h4) == T0 + 2 * step + 100)
         check("the times stay strictly increasing",
               created(h1) < created(h2) < created(h3) < created(h4))
+        # A normal block slower than the 10-minute target still writes its
+        # real clock when it is faster than the catch-up step.
+        h_slow = write_at(d, created(h4) + 700, nonce=5)
+        check("a slow (700 s) block writes the real clock, not a step",
+              created(h_slow) == created(h4) + 700,
+              created(h_slow) - created(h4))
 
         report = chain.verify_chain(d, system="Cu", deep=False)
         check("the chain verifies with caught-up times", report["ok"],

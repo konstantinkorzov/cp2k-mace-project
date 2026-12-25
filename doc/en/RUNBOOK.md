@@ -74,8 +74,9 @@ scrape_configs:
 A fresh chain at height 1 does not fire `chain_stalled` (the genesis time is a
 consensus constant, not a mining time). After a fork, at height >= 2 the
 `chain_stalled` alert stays on until the head time catches up with the clock:
-every block advances it by `BLOCK_TIME_CATCH_UP_SEC = 600` s (the v32 genesis
-is ~8 h behind - about 50 blocks). This is expected, not a fault.
+every block advances it by `BLOCK_TIME_CATCH_UP_SEC = 6 * 3600` s (6 h;
+a multi-day lag catches up in a handful of blocks, about 15 blocks from
+3.5 days). This is expected, not a fault.
 
 ### Blob retention and replication
 

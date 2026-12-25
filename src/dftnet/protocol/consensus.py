@@ -608,7 +608,12 @@ V17_TARGET_SEC = 600          # target block time (the main requirement)
 # then walks the chain time toward the wall clock. The consensus bounds
 # (<= 1 day after the previous block, <= 2 h ahead of the clock) are
 # unchanged; the chain already allows lagging behind real time.
-BLOCK_TIME_CATCH_UP_SEC = 600
+# 6 hours, not 600 s: a step equal to the target clamped every block slower
+# than 10 minutes (the chain lagged forever) and looked exactly like the
+# target to the v17 Schedule. 6 h is inside the 1-day bound, lets a normal
+# block write the real clock (dt < 6 h) and catches a multi-day lag in a
+# handful of blocks.
+BLOCK_TIME_CATCH_UP_SEC = 6 * 3600
 V17_EPOCH_BLOCKS = 10         # retarget window
 V17_BOOTSTRAP_STAGES = 4      # staircase n = start, start+unit, start+2u, start+3u
 V17_MTP_WINDOW = 11           # median-time-past window
