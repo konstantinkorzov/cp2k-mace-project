@@ -63,7 +63,36 @@ def created(header: dict) -> int:
     return int(parse_block_time(header["created_at"]))
 
 
+def schedule_catchup_tests():
+    """A catch-up step after a long idle must not be read as a slow epoch."""
+    sched = consensus.Schedule(1)
+    boot = sched.bootstrap
+    t = 1_700_000_000
+    for h in range(boot):
+        sched.record(t, consensus.stage_for_height(h, 1)["n_atoms"])
+        t += 600
+    step = consensus.BLOCK_TIME_CATCH_UP_SEC
+    for h in range(boot, boot + 16):
+        t += step
+        sched.record(t, 5)
+    for h in range(boot + 16, boot + 50):
+        t += 600
+        sched.record(t, 5)
+    check("a catch-up step is recognised",
+          sched._is_catchup(boot) and not sched._is_catchup(boot + 16),
+          (sched._is_catchup(boot), sched._is_catchup(boot + 16)))
+    check("a catch-up window is not measured as a slow epoch",
+          sched._mean(boot, 5) is None and sched._mean(boot + 10, 5) is None,
+          (sched._mean(boot, 5), sched._mean(boot + 10, 5)))
+    check("the size is held while the chain catches up",
+          sched.n_at(boot + 10) == 5 and sched.n_at(boot + 20) == 5,
+          (sched.n_at(boot + 10), sched.n_at(boot + 20)))
+    check("the first clean window after catch-up measures again at target",
+          sched._mean(boot + 30, 5) == 600.0, sched._mean(boot + 30, 5))
+
+
 def main():
+    schedule_catchup_tests()
     tmp = tempfile.mkdtemp(prefix="catchup_")
     try:
         d = os.path.join(tmp, "Cu")

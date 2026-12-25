@@ -757,8 +757,30 @@ class Schedule:
         """Median-time-past of the block at `height` (the previous 11 times)."""
         return median_time(self._times[max(0, height - V17_MTP_WINDOW):height])
 
+    def _is_catchup(self, height: int) -> bool:
+        """Was the block at `height` written as a catch-up step?
+
+        write_block clamps created_at to prev + BLOCK_TIME_CATCH_UP_SEC after a
+        long idle; such a step is not a measured block time and must not be
+        read as a slow epoch (it would drive n down after every downtime).
+        """
+        if height <= 0 or height >= len(self._times):
+            return False
+        prev = int(self._times[height - 1])
+        return int(self._times[height]) - prev >= int(BLOCK_TIME_CATCH_UP_SEC)
+
     def _mean(self, start: int, base: int) -> float | None:
-        """Mean block time over measurable blocks of the window [start, +10)."""
+        """Mean block time over measurable blocks of the window [start, +10).
+
+        A window that touches a catch-up step (or an MTP lookback of one)
+        returns None: while the chain catches up after a long idle the size is
+        held, not recalculated from the synthetic step time.
+        """
+        first = max(0, start - V17_MTP_WINDOW)
+        end = min(start + V17_EPOCH_BLOCKS, len(self._atoms))
+        for h in range(first, end):
+            if self._is_catchup(h):
+                return None
         mtps: list[int] = []
         for h in range(start, start + V17_EPOCH_BLOCKS):
             if h >= len(self._atoms):
