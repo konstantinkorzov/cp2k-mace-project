@@ -121,6 +121,27 @@ def schedule_catchup_tests():
           abs((sched3._mean(boot, 6) or 0.0) - want) < 1e-6,
           (sched3._mean(boot, 6), want))
 
+    # Measuring an epoch must not change the cached prefix counts: the same
+    # map is reused for the floor and quota checks of later epochs.
+    sched4 = consensus.Schedule(1)
+    t = _bootstrap(sched4)
+    for h in range(boot, boot + 70):
+        t += 600
+        sched4.record(t, 6 if h % 2 == 0 else 7)
+    sched4.n_at(boot + 70)
+    bad = []
+    for k, cached in sched4._counts_cache.items():
+        real: dict = {}
+        for i in range(min(k, len(sched4._atoms))):
+            n = sched4._atoms[i]
+            real[n] = real.get(n, 0) + 1
+        if cached != real:
+            bad.append((k, cached, real))
+    check("measuring epochs does not corrupt the cached prefix counts",
+          not bad, bad[:1])
+    check("the floor after many epochs is still the quota frontier",
+          sched4._base_at(boot + 70) == 6, sched4._base_at(boot + 70))
+
 
 def main():
     schedule_catchup_tests()

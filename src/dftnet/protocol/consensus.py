@@ -813,7 +813,11 @@ class Schedule:
         for h in range(first, end):
             if self._is_catchup(h):
                 return None
-        counts = self._counts_before(start)
+        # A copy: _counts_before returns the cached prefix map, and the
+        # window loop below adds its blocks to the local counts. Mutating the
+        # cached map inflated the quota counts (and the floor) of every later
+        # epoch by the already-counted window blocks.
+        counts = dict(self._counts_before(start))
         intervals: list[float] = []
         for h in range(start, end):
             floor_n = int(first_open_size(counts, start=self.n_at(h),
