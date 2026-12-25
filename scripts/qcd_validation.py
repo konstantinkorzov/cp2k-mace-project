@@ -151,6 +151,15 @@ def main(argv=None):
         o_mag = abs(float(ours.get("mag") or 0.0))
         q_mag = abs(float(ground.get("magnetic_moment") or 0.0))
         op, qp = pairwise(o_coords), pairwise(q_coords)
+        # closest QCD isomer of the same size (fingerprint distance, Å)
+        nearest = None
+        for cand in cands:
+            ccoords = parse_qcd_xyz(cand.get("structure_xyz"))
+            cdist = fingerprint_dist(op, pairwise(ccoords)) if op and ccoords else None
+            if cdist is None:
+                continue
+            if nearest is None or cdist < nearest[0]:
+                nearest = (cdist, cand)
         rows.append({
             "n": n,
             "status": "ok",
@@ -170,8 +179,16 @@ def main(argv=None):
                                 if o_coords else None),
             "fingerprint_dist_ang": (round(fingerprint_dist(op, qp), 4)
                                      if op and qp else None),
-            "mace_e_per_atom_ev": mace_energy_per_atom(
-                args.output_dir, args.element, n),
+            "qcd_nearest_id": (nearest[1].get("cluster_id") if nearest else None),
+            "qcd_nearest_fp_dist_ang": (round(nearest[0], 4) if nearest else None),
+            "qcd_nearest_relative_ev": (round(float(nearest[1].get("energy_relative") or 0.0), 4)
+                                        if nearest else None),
+            "qcd_nearest_bind_per_atom_ev": (
+                round(-float(nearest[1]["energy_dft"]) / n, 4) if nearest else None),
+            "mace_e_per_atom_ev": (
+                round(mace_energy_per_atom(args.output_dir, args.element, n) / n, 4)
+                if mace_energy_per_atom(args.output_dir, args.element, n) is not None
+                else None),
             "qcd_relative_isomers": len(cands),
         })
 
@@ -186,12 +203,13 @@ def main(argv=None):
         "",
         "| n | QCD id | QCD bind/at | ours bind/at | Δ bind/at (eV) | "
         "QCD gap | our gap | Δ gap | QCD μ | our μ | QCD NN | our NN | "
-        "fingerprint Δ (Å) | MACE E/at |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "nearest QCD id | nearest fp Δ (Å) | nearest ΔE_rel (eV) | nearest bind/at | "
+        "MACE E/at |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         if r.get("status") != "ok":
-            lines.append(f"| {r['n']} | — | — | — | — | — | — | — | — | — | — | — | — | {r.get('status')} |")
+            lines.append(f"| {r['n']} | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | {r.get('status')} |")
             continue
         lines.append(
             f"| {r['n']} | {r['qcd_id']} | {r['qcd_bind_per_atom_ev']:.4f} | "
@@ -200,7 +218,8 @@ def main(argv=None):
             f"{r['delta_gap_ev'] if r['delta_gap_ev'] is not None else 'n/a'} | "
             f"{r['qcd_mag_ub']:.2f} | {r['our_mag_ub']:.2f} | "
             f"{r['qcd_nn_mean_ang']} | {r['our_nn_mean_ang']} | "
-            f"{r['fingerprint_dist_ang']} | "
+            f"{r.get('qcd_nearest_id')} | {r.get('qcd_nearest_fp_dist_ang')} | "
+            f"{r.get('qcd_nearest_relative_ev')} | {r.get('qcd_nearest_bind_per_atom_ev')} | "
             f"{r['mace_e_per_atom_ev'] if r['mace_e_per_atom_ev'] is not None else 'n/a'} |"
         )
     ok = [r for r in rows if r.get("status") == "ok"]

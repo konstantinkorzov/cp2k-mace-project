@@ -149,13 +149,19 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
                       out_dir: str, *, max_atoms: int = DEFAULT_MAX_ATOMS,
                       timeout_sec: int = DEFAULT_TIMEOUT_SEC,
                       iso_map: dict | None = None, charge: int = 0,
-                      log=print) -> dict | None:
+                      log=print, force_recompute: bool = False,
+                      overrides: dict | None = None,
+                      restart_wfn: str | None = None) -> dict | None:
     """CP2K single point + gap pass on one relaxed geometry (cached).
 
     Returns None when n > max_atoms. Otherwise a dict with ok, energy_ev,
     formation_per_atom_ev (when iso_map has every species), gap, gap_alpha_ev,
     gap_beta_ev, mag, mulliken_total_spin, s2 and the run metadata. Works for
     any composition/charge (species list from the system, not a Cu-only path).
+
+    force_recompute / overrides / restart_wfn are the retry path of a failed
+    SCF (a different OT minimizer or preconditioner, continuation from the
+    produced .wfn); the normal pipeline call leaves them at their defaults.
     """
     n = len(coords)
     if n > int(max_atoms):
@@ -166,7 +172,8 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
     try:
         with open(cache_path, "r", encoding="utf-8") as f:
             cached = json.load(f)
-        if (cached.get("hash") == ghash and cached.get("ok")
+        if (not force_recompute and not restart_wfn
+                and cached.get("hash") == ghash and cached.get("ok")
                 and cached.get("species") == [str(s) for s in species]
                 and int(cached.get("multiplicity") or 0) == int(multiplicity)
                 and int(cached.get("charge") or 0) == int(charge)):
@@ -180,12 +187,16 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
     element = str(species[0]) if species else str(element)
     cfg = worker_cfg(element, species, multiplicity, out_dir, timeout_sec,
                      charge=charge)
+    if overrides:
+        cfg.update(overrides)
     log(f"  final CP2K n={n}: single point on the MACE minimum "
         f"(mult={multiplicity}, charge={int(charge)}, "
         f"profile {cfg['cutoff']} Ry)...")
     t0 = time.time()
     res = cp2k_worker.run_dft_for_single_structure(
-        coords, n, 3, f"mace_n{n}", cfg, force_recompute=False, save_wfn=True)
+        coords, n, 3, f"mace_n{n}", cfg,
+        force_recompute=bool(force_recompute or restart_wfn),
+        save_wfn=True, restart_wfn=restart_wfn)
     if res.get("error"):
         rc = res.get("rc")
         why = [f"rc={rc}"] if rc is not None else []

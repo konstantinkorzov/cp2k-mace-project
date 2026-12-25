@@ -98,7 +98,24 @@ def main(argv=None) -> int:
     ap.add_argument("--results-dir", default=os.path.join(PROJECT_ROOT, "results"))
     ap.add_argument("--sizes", default="2-7")
     ap.add_argument("--timeout", type=int, default=7200)
+    ap.add_argument("--force", action="store_true",
+                    help="recompute even when a cached result exists")
+    ap.add_argument("--ot-minimizer", default=None,
+                    help="retry override: e.g. CG, DIIS")
+    ap.add_argument("--ot-preconditioner", default=None,
+                    help="retry override: e.g. FULL_ALL, FULL_SINGLE_INVERSE")
+    ap.add_argument("--max-scf", type=int, default=None,
+                    help="retry override: numeric MAX_SCF")
+    ap.add_argument("--restart-wfn", default=None,
+                    help="retry: continue from this CP2K restart wavefunction")
     args = ap.parse_args(argv)
+    overrides = {}
+    if args.ot_minimizer:
+        overrides["ot_minimizer"] = str(args.ot_minimizer)
+    if args.ot_preconditioner:
+        overrides["ot_preconditioner"] = str(args.ot_preconditioner)
+    if args.max_scf:
+        overrides["max_scf"] = int(args.max_scf)
 
     element = str(args.element)
     sizes = parse_sizes(args.sizes)
@@ -139,7 +156,9 @@ def main(argv=None) -> int:
         data = final_dft_mod.compute_final_dft(
             coords, species, mult, element, out_dir,
             max_atoms=max(1, int(n)), timeout_sec=int(args.timeout),
-            iso_map=iso_map, charge=0)
+            iso_map=iso_map, charge=0,
+            force_recompute=bool(args.force or args.restart_wfn),
+            overrides=(overrides or None), restart_wfn=args.restart_wfn)
         if data is None:
             print(f"n={n}: skipped (above max_atoms)")
             continue
