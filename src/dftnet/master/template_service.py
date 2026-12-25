@@ -533,8 +533,12 @@ class TemplateService:
         if not sizes:
             return {"result": {"status": "rejected", "code": rc.QUOTA,
                                "reason": "every open size is at its quota"}}
-        picked = templates_mod.pick_size(
-            sizes, secrets.randbelow(100) if roll is None else int(roll))
+        if snapshot.get("min_size_only"):
+            # Local operator switch: always the smallest open size, no roll.
+            picked = int(sizes[0])
+        else:
+            picked = templates_mod.pick_size(
+                sizes, secrets.randbelow(100) if roll is None else int(roll))
         if picked is None:
             return {"result": {"status": "rejected", "code": rc.QUOTA,
                                "reason": "every open size is at its quota"}}

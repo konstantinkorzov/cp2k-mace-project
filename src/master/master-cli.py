@@ -12,12 +12,16 @@ The master runs in the background (FastAPI), the CLI talks to its admin API:
     config set KEY V  change a setting (and save it to config.json)
     pause             stop issuing tasks
     resume            resume issuing tasks
+    min-size on|off|status
+                      temporary: offer only the smallest open quota size
     chain [--verify]  element chain blocks (with an integrity check)
 
 Examples:
     python3 src/master/master-cli.py status
     python3 src/master/master-cli.py config set verbose_cp2k false
     python3 src/master/master-cli.py pause
+    python3 src/master/master-cli.py min-size on
+    python3 src/master/master-cli.py min-size off
     python3 src/master/master-cli.py chain --verify
 
 Master address: --url (or MASTER_URL), default http://127.0.0.1:8000.
@@ -262,6 +266,50 @@ def cmd_peers(args):
         print("OK peers:", ", ".join(res.get("peers", [])) or "(none)")
 
 
+MIN_SIZE_MARKER = "master.min_size"
+
+
+def _results_root(args) -> str:
+    """Master results root for local-file commands (no HTTP needed)."""
+    explicit = (getattr(args, "results_dir", None)
+                or os.environ.get("MASTER_RESULTS_DIR"))
+    if explicit:
+        return os.path.abspath(os.path.expanduser(str(explicit)))
+    project = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    return os.path.join(project, "results")
+
+
+def cmd_min_size(args):
+    """Temporary smallest-open-size switch: touch/remove the local marker.
+
+    The running master reads the marker on every /get-template, so the mode
+    flips without a restart. Before `off`, finish or reset the small offers
+    in flight: after the normal floor returns their results can be below it.
+    """
+    root = _results_root(args)
+    path = os.path.join(root, MIN_SIZE_MARKER)
+    if args.action == "status":
+        print(f"min-size mode: {'ON' if os.path.exists(path) else 'OFF'} "
+              f"({path})")
+        return
+    if args.action == "on":
+        os.makedirs(root, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("1\n")
+        os.replace(tmp, path)
+        print(f"OK min-size mode is ON ({path}); the master picks it up "
+              "on the next /get-template")
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    print(f"OK min-size mode is OFF ({path}); the master returns to the "
+          "normal floor and 50/25/25 roll on the next /get-template")
+
+
 def cmd_sync(args):
     data = _request(args, "POST", "/admin/sync", timeout=max(float(args.timeout), 600.0))
     cu = data.get("catch_up") or {}
@@ -321,6 +369,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_peers.add_argument("--confirm", action="store_true",
                          help="rekey: accept the new node key of a rebuilt peer")
     p_peers.set_defaults(func=cmd_peers)
+
+    p_min = sub.add_parser(
+        "min-size",
+        help="temporary: offer only the smallest open quota size")
+    p_min.add_argument("action", choices=["on", "off", "status"])
+    p_min.add_argument("--results-dir", default=None,
+                       help="master results root (default MASTER_RESULTS_DIR "
+                            "or <project>/results)")
+    p_min.set_defaults(func=cmd_min_size)
 
     sub.add_parser("sync", help="pull blocks from peers (with DFT checks)").set_defaults(
         func=cmd_sync)

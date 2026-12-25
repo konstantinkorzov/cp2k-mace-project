@@ -11,6 +11,7 @@ Run: python3 test/test_v301_dim.py
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -287,6 +288,60 @@ def dim_quota_service_tests():
           and svc._queue_dim_counts() == {(4, 3): 1})
 
 
+def min_size_tests():
+    print("--- temporary smallest-open-size switch ---")
+    rules = policy_rules("auto", block_seq=1)
+    rules["min_size_only"] = True
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=99)
+    template = out.get("template") or {}
+    check("the switch ignores the roll and takes the floor",
+          out.get("status") == "ok" and template.get("n_atoms") == 2, out)
+    rules = policy_rules("auto", block_seq=1)
+    rules["min_size_only"] = True
+    rules["counts"] = {2: 10}
+    svc = service(rules)
+    out = svc.issue(WORKER, roll=99)
+    template = out.get("template") or {}
+    check("when the floor quota is full it takes the next open size",
+          template.get("n_atoms") == 3, out)
+    rules = policy_rules("auto", block_seq=1)
+    out = service(rules).issue(WORKER, roll=99)
+    template = out.get("template") or {}
+    check("without the switch roll 99 still takes floor + 2",
+          template.get("n_atoms") == 4, out)
+
+
+def min_size_cli_tests():
+    print("--- master-cli min-size on/off/status ---")
+    cli = os.path.join(ROOT, "src", "master", "master-cli.py")
+    tmp = tempfile.mkdtemp(prefix="min_size_cli_")
+    try:
+        def run(action):
+            return subprocess.run(
+                [sys.executable, cli, "min-size", action,
+                 "--results-dir", tmp],
+                capture_output=True, text=True, timeout=30)
+
+        marker = os.path.join(tmp, "master.min_size")
+        r = run("on")
+        check("min-size on creates the marker",
+              r.returncode == 0 and os.path.exists(marker),
+              (r.returncode, r.stdout, r.stderr))
+        r = run("status")
+        check("min-size status reports ON",
+              r.returncode == 0 and "ON" in r.stdout, r.stdout)
+        r = run("off")
+        check("min-size off removes the marker",
+              r.returncode == 0 and not os.path.exists(marker),
+              (r.returncode, r.stdout, r.stderr))
+        r = run("status")
+        check("min-size status reports OFF",
+              r.returncode == 0 and "OFF" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def chain_dim_counts_tests():
     print("--- (n, dim) counts read from the chain ---")
     tmp = tempfile.mkdtemp(prefix="dim_counts_")
@@ -319,6 +374,23 @@ def chain_dim_counts_tests():
               rules.get("dim_counts"))
         check("the wired rules name the element the master serves",
               rules.get("element") == "Cu", rules.get("element"))
+        marker = os.path.join(tmp, "master.min_size")
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write("1\n")
+        try:
+            small = wiring.rules_for(cfg, chain, FakeService())
+        finally:
+            os.remove(marker)
+        check("the local marker asks for the smallest open quota size",
+              small.get("min_size_only") is True
+              and small.get("floor_n") == 2,
+              (small.get("min_size_only"), small.get("floor_n")))
+        normal = wiring.rules_for(cfg, chain, FakeService())
+        check("without the marker the normal floor returns",
+              normal.get("min_size_only") is False
+              and normal.get("floor_n") == chain.floor_n_at(
+                  element_dir, chain.next_seq(element_dir) - 1, 1),
+              (normal.get("min_size_only"), normal.get("floor_n")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -330,6 +402,8 @@ def main():
     wiring_tests()
     dim_quota_tests()
     dim_quota_service_tests()
+    min_size_tests()
+    min_size_cli_tests()
     chain_dim_counts_tests()
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} passed")
     return 0 if FAILED == 0 else 1

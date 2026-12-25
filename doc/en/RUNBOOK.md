@@ -82,6 +82,16 @@ prev, so their blocks do not roll the step back. `BLOCK_TIME_CATCH_UP_SEC =
 6 * 3600` is the separate marker that keeps catch-up steps out of the
 difficulty measurement. This is expected, not a fault.
 
+Temporary local check: `python3 src/master/master-cli.py min-size on`
+(or `touch <results_root>/master.min_size`) makes this master offer only the
+smallest size whose consensus quota is still open (no 50/25/25 roll, floor
+bypassed by policy). The marker is read on every offer, so
+`master-cli.py min-size off` returns to the normal floor on the next
+`/get-template` with no restart; `min-size status` shows the state. Finish or
+drop in-flight small offers before switching it off, or their results will be
+below the restored floor. A custom results root: `--results-dir DIR` or env
+`MASTER_RESULTS_DIR`.
+
 ### Blob retention and replication
 
 - State files live in `results/<system>/blobs/<sha>.wfn` (content addressed,
