@@ -218,6 +218,7 @@
   <button data-tab="worker"><%= T("Worker") %></button>
   <button data-tab="mace">MACE</button>
   <button data-tab="wallet"><%= T("Wallet") %></button>
+  <button data-tab="explorer"><%= T("Explorer") %></button>
 </nav>
 
 <main>
@@ -505,6 +506,27 @@
 
 <!-- ==================== WALLETS ==================== -->
 <section class="tab" id="tab-wallet"></section>
+
+<!-- ==================== EXPLORER ==================== -->
+<section class="tab" id="tab-explorer">
+  <div class="card">
+    <h2><%= T("Block explorer") %></h2>
+    <p class="muted" style="margin-top:-4px">
+      <%= T("Enter a transaction hash, a block hash (or block number) or a wallet address. The explorer reads the local chain and keeps a fast SQLite index in explorer.db.") %>
+    </p>
+    <div class="row">
+      <div style="flex:1 1 520px">
+        <input type="text" id="exq" spellcheck="false" autocomplete="off"
+               placeholder="<%= T("transaction hash, block hash / number or dft1... address") %>" />
+      </div>
+      <div style="flex:0 0 auto">
+        <button class="btn" id="ex-search"><%= T("Search") %></button>
+      </div>
+    </div>
+    <div class="muted" id="ex-status" style="margin-top:6px"></div>
+  </div>
+  <div id="ex-result"></div>
+</section>
 
 </main>
 
@@ -3463,6 +3485,196 @@ async function saveWorkerForm() {
     .addEventListener('click', () => saveWorkerForm());
 })();
 
+
+/* ==================== explorer ==================== */
+
+function exRef(value) {
+  const v = String(value == null ? '' : value);
+  if (!v) return '-';
+  return `<span class="mono" style="cursor:pointer;text-decoration:underline;word-break:break-all" data-exq="${esc(v)}">${esc(v)}</span>`;
+}
+
+function exMoney(v, opts) {
+  if (v === null || v === undefined) return '-';
+  return Money.fmt(Number(v), opts || {});
+}
+
+function exBlockCard(part) {
+  const b = (part && part.block) || {};
+  const txs = (part && part.txs) || [];
+  const rows = txs.map((tx) => `
+    <tr>
+      <td>${exRef(tx.txid)}</td>
+      <td>${esc(tx.type || '')}</td>
+      <td class="num">${exMoney(tx.total_out)}</td>
+      <td class="num">${tx.fee == null ? '-' : exMoney(tx.fee)}</td>
+    </tr>`).join('');
+  return `<div class="card">
+    <h2>${t('Block')} <span class="muted" style="font-weight:400;font-size:12px">${esc(b.system || '')} · #${esc(String(b.seq == null ? '' : b.seq))}</span></h2>
+    <div class="kv">
+      <span>${t('Time')} <code>${esc(b.created_at || '')}</code></span>
+      <span>${t('Confirmations')} <code>${esc(String(b.confirmations == null ? '-' : b.confirmations))}</code></span>
+      <span>${t('Atoms (n)')} <code>${esc(String(b.n_atoms == null ? '-' : b.n_atoms))}</code></span>
+      <span>dim <code>${esc(String(b.dim == null ? '-' : b.dim))}</code></span>
+      <span>${t('Energy')} <code>${b.energy_ev == null ? '-' : esc(Number(b.energy_ev).toFixed(6))} eV</code></span>
+    </div>
+    <div class="muted" style="margin-top:8px">${t('Block hash')}: ${exRef(b.block_id)}</div>
+    <div class="muted">${t('Previous block')}: ${exRef(b.prev_id)}</div>
+    <div class="muted">${t('Worker')}: ${exRef(b.worker_address)}</div>
+    <div class="muted">${t('Template hash')}: <span class="mono" style="word-break:break-all">${esc(b.template_hash || '-')}</span></div>
+    <div class="muted">${t('Base')}: ${exRef(b.base)}</div>
+    <h3>${t('Transactions')} (${esc(String(txs.length))})</h3>
+    ${rows ? `<table class="tbl"><thead><tr><th>${t('Transaction')}</th><th>${t('Type')}</th><th style="text-align:right">${t('Total out')}</th><th style="text-align:right">${t('fee')}</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<span class="muted">${t('No transactions in this block.')}</span>`}
+  </div>`;
+}
+
+function exTxCard(data) {
+  const tx = data.tx || {};
+  const block = data.block || {};
+  const ins = (data.inputs || []).map((i) => i.coinbase
+    ? `<tr><td colspan="3" class="muted">${t('coinbase: new coins (no source)')} <span class="mono">${esc(i.coinbase)}</span></td></tr>`
+    : `<tr>
+        <td>${exRef(i.address || (i.addresses && i.addresses.length === 1 ? i.addresses[0] : ''))}${i.addresses && i.addresses.length > 1 ? `<div class="muted mono">${esc(i.addresses.join(', '))}</div>` : ''}</td>
+        <td class="num">${exMoney(i.value)}</td>
+        <td>${i.txid ? `${exRef(i.txid)}:${esc(String(i.vout))}` : '-'}</td>
+      </tr>`).join('');
+  const outs = (data.outputs || []).map((o) => {
+    const addrs = (o.addresses && o.addresses.length ? o.addresses
+      : (o.address ? [o.address] : []));
+    const links = addrs.length ? addrs.map((a) => exRef(a)).join('<br>') : '-';
+    const spent = o.spent_by
+      ? `${t('spent in block')} <code>${esc(String(o.spent_by.block_seq))}</code> ${exRef(o.spent_by.txid)}`
+      : `<span class="pill ok">${t('unspent')}</span>`;
+    return `<tr>
+      <td class="num">${esc(String(o.vout))}</td>
+      <td>${links}${o.policy_type && o.policy_type !== 'p2pkh' ? `<div class="muted">${esc(o.policy_type)}</div>` : ''}</td>
+      <td class="num">${exMoney(o.value)}</td>
+      <td>${spent}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="card">
+    <h2>${t('Transaction')} <span class="muted" style="font-weight:400;font-size:12px">${esc(tx.type || '')}</span></h2>
+    <div class="mono" style="font-size:11px;word-break:break-all;margin-bottom:8px">${esc(data.txid || '')}</div>
+    <div class="kv">
+      ${block.seq != null ? `<span>${t('Block')} <code>${esc(String(block.seq))}</code> (${esc(block.system || '')})</span>` : ''}
+      ${block.block_id ? `<span>${t('Block hash')} ${exRef(block.block_id)}</span>` : ''}
+      ${block.created_at ? `<span>${t('Time')} <code>${esc(block.created_at)}</code></span>` : ''}
+      <span>${t('Confirmations')} <code>${esc(String(data.confirmations == null ? '-' : data.confirmations))}</code></span>
+      <span>${t('Type')} <code>${esc(tx.type || '')}</code></span>
+      <span>${t('fee')} <code>${tx.fee == null ? '-' : exMoney(tx.fee)}</code></span>
+      ${tx.total_in != null ? `<span>${t('Total in')} <code>${exMoney(tx.total_in)}</code></span>` : ''}
+      <span>${t('Total out')} <code>${exMoney(tx.total_out)}</code></span>
+    </div>
+    <h3>${t('From - inputs')}${tx.total_in == null ? '' : ` (${exMoney(tx.total_in)})`}</h3>
+    ${ins ? `<table class="tbl"><thead><tr><th>${t('Address')}</th><th style="text-align:right">${t('Value')}</th><th>${t('Outpoint')}</th></tr></thead><tbody>${ins}</tbody></table>`
+      : `<span class="muted">${t('no inputs')}</span>`}
+    <h3>${t('To - outputs')} (${exMoney(tx.total_out)})</h3>
+    ${outs ? `<table class="tbl"><thead><tr><th>#</th><th>${t('Address')}</th><th style="text-align:right">${t('Value')}</th><th>${t('Status')}</th></tr></thead><tbody>${outs}</tbody></table>`
+      : `<span class="muted">${t('no outputs')}</span>`}
+    <details style="margin-top:10px"><summary>${t('Raw transaction JSON')}</summary><pre class="log short">${esc(JSON.stringify(data.raw || {}, null, 2))}</pre></details>
+  </div>`;
+}
+
+function exAddressResult(data) {
+  const systems = data.systems || [];
+  const head = `<div class="card">
+    <h2>${t('Address')}</h2>
+    <div class="mono" style="word-break:break-all">${esc(data.address || '')}</div>
+  </div>`;
+  if (!systems.length) {
+    return head + `<div class="card"><span class="muted">${t('No transactions found for this address.')}</span></div>`;
+  }
+  const cards = systems.map((s) => {
+    const utxos = (s.utxos || []).map((u) => `<tr>
+      <td><code>${esc(String(u.height))}</code></td>
+      <td>${exRef(u.txid)}<span class="muted">#${esc(String(u.vout))}</span></td>
+      <td class="num">${exMoney(u.value)}</td>
+      <td><code>${esc(String(u.confirmations))}</code>${u.coinbase ? ` <span class="pill off">${t('Coinbase')}</span>` : ''}</td>
+    </tr>`).join('');
+    const hist = (s.txs || []).slice().reverse().map((tx) => {
+      const dir = tx.direction === 'self' ? t('to self')
+        : (tx.direction === 'coinbase' ? t('coinbase reward')
+          : (tx.direction === 'out' ? t('outgoing') : t('incoming')));
+      return `<tr>
+        <td><code>${esc(String(tx.block_seq))}</code></td>
+        <td><code>${esc(tx.created_at || '')}</code></td>
+        <td>${exRef(tx.txid)}</td>
+        <td>${esc(dir)}</td>
+        <td class="num">${exMoney(tx.delta, { signed: true })}</td>
+        <td><code>${esc(String(tx.confirmations))}</code></td>
+      </tr>`;
+    }).join('');
+    return `<div class="card">
+      <h2>${t('Chain')} ${esc(s.system || '')} <span class="muted" style="font-weight:400;font-size:12px">${t('Height')} ${esc(String(s.head))}</span></h2>
+      <div class="chips" style="margin-bottom:8px">
+        <span class="pill ok">${t('Balance')}: ${Money.fmt(s.balance, { ticker: true })}</span>
+        <span class="pill off">${t('Received')}: ${Money.fmt(s.total_received)}</span>
+        <span class="pill off">${t('Sent')}: ${Money.fmt(s.total_sent)}</span>
+        <span class="pill off">${t('Transactions')}: ${esc(String(s.tx_count))}</span>
+      </div>
+      <h3>${t('Unspent outputs')} (${exMoney(s.balance)})</h3>
+      ${utxos ? `<table class="tbl"><thead><tr><th>${t('Block')}</th><th>${t('Outpoint')}</th><th style="text-align:right">${t('Value')}</th><th>${t('Confirmations')}</th></tr></thead><tbody>${utxos}</tbody></table>`
+        : `<span class="muted">${t('no unspent outputs')}</span>`}
+      <h3>${t('History')} (${esc(String(s.tx_count))})</h3>
+      ${hist ? `<table class="tbl"><thead><tr><th>${t('Block')}</th><th>${t('Time')}</th><th>${t('Transaction')}</th><th>${t('Direction')}</th><th style="text-align:right">${t('Amount')}</th><th>${t('Confirmations')}</th></tr></thead><tbody>${hist}</tbody></table>`
+        : `<span class="muted">${t('No transactions found for this address.')}</span>`}
+    </div>`;
+  }).join('');
+  return head + cards;
+}
+
+async function explorerSearch() {
+  const input = document.getElementById('exq');
+  const status = document.getElementById('ex-status');
+  const box = document.getElementById('ex-result');
+  if (!input || !box) return;
+  const q = String(input.value || '').trim();
+  if (!q) {
+    if (status) status.textContent = t('Enter a query');
+    return;
+  }
+  if (status) status.textContent = t('Searching the chain...');
+  box.innerHTML = '';
+  const data = await api('/api/explorer/search', { query: q });
+  if (status) status.textContent = '';
+  if (!data || data.ok === false) {
+    const map = {
+      empty: t('Enter a query'),
+      too_long: t('The query is too long'),
+      bad_address: t('Invalid address (checksum mismatch)'),
+      bad_format: t('Enter a transaction hash, block hash/number or dft1... address'),
+      index_error: t('Index error'),
+    };
+    const msg = (data && map[data.code]) || (data && data.error) || t('Search failed');
+    box.innerHTML = `<div class="card"><span class="err">${esc(msg)}</span></div>`;
+    return;
+  }
+  if (data.kind === 'tx') box.innerHTML = exTxCard(data);
+  else if (data.kind === 'block') box.innerHTML = exBlockCard(data);
+  else if (data.kind === 'blocks') box.innerHTML = (data.blocks || []).map(exBlockCard).join('');
+  else if (data.kind === 'address') box.innerHTML = exAddressResult(data);
+  else box.innerHTML = `<div class="card"><span class="muted">${t('Not found in the local chain.')}</span></div>`;
+}
+
+function wireExplorer() {
+  const btn = document.getElementById('ex-search');
+  const input = document.getElementById('exq');
+  if (btn) btn.addEventListener('click', () => explorerSearch());
+  if (input) input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') explorerSearch();
+  });
+}
+
+document.addEventListener('click', (ev) => {
+  const tgt = ev.target && ev.target.closest ? ev.target.closest('[data-exq]') : null;
+  if (!tgt) return;
+  const input = document.getElementById('exq');
+  if (!input) return;
+  input.value = tgt.getAttribute('data-exq') || '';
+  explorerSearch();
+});
+wireExplorer();
 
 /* ==================== initialisation ==================== */
 

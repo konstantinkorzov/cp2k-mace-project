@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Local block explorer: SQLite index, tx/block/address lookups.
+
+Offline: a tiny v30.1 chain is written with the test helper, then the explorer
+builds its index and answers queries. Run: python3 test/test_explorer.py
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
+
+import _v301_chain as v301  # noqa: E402
+from dftnet import chain  # noqa: E402
+from dftnet import explorer  # noqa: E402
+from dftnet.protocol import crypto, pq  # noqa: E402
+from dftnet.protocol import consensus  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte):
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="explorer_")
+    try:
+        results = os.path.join(tmp, "results")
+        os.makedirs(results)
+        el = os.path.join(results, "Cu")
+        worker = payable(0x22)
+        assembler = payable(0x11)
+        v301.write_genesis(el, name="Cu")
+        v301.append_block(el, worker=worker, assembler=assembler, n=3,
+                          nonce=11)
+        v301.append_block(el, worker=worker, assembler=assembler, n=3,
+                          nonce=12)
+        blocks = chain.list_blocks(el)
+        header0, _dft0, txs0, _n0 = chain.read_block(blocks[1]["path"])
+        txid0 = txs0[0]["txid"]
+        bid0 = header0["block_id"]
+        head = len(blocks)
+
+        print("--- tx by hash")
+        out = explorer.search(results, txid0)
+        check("the index is created on the first query",
+              os.path.isfile(os.path.join(results, "explorer.db")))
+        check("a transaction is found by its hash",
+              out.get("ok") and out.get("kind") == "tx"
+              and out.get("txid") == txid0, out)
+        check("the transaction names its block and confirmations",
+              out.get("block", {}).get("seq") == 2
+              and out.get("confirmations") == head - 2 + 1, out.get("block"))
+        check("coinbase output pays the worker address",
+              any(worker in (o.get("addresses") or [])
+                  for o in out.get("outputs") or []), out.get("outputs"))
+        check("coinbase input is marked as coinbase",
+              any(i.get("coinbase") for i in out.get("inputs") or []),
+              out.get("inputs"))
+        check("the output to the worker is unspent",
+              all(o.get("spent_by") is None for o in out.get("outputs") or []),
+              out.get("outputs"))
+
+        print("--- block by hash and number")
+        out_b = explorer.search(results, bid0)
+        check("a block is found by its hash",
+              out_b.get("ok") and out_b.get("kind") == "block"
+              and out_b.get("block", {}).get("block_id") == bid0, out_b)
+        check("the block lists its transactions",
+              [t["txid"] for t in out_b.get("txs") or []] == [txid0],
+              out_b.get("txs"))
+        out_n = explorer.search(results, "2")
+        check("a block is found by its number",
+              out_n.get("ok") and out_n.get("kind") == "block"
+              and out_n.get("block", {}).get("seq") == 2, out_n)
+
+        print("--- address")
+        out_a = explorer.search(results, worker)
+        check("an address with history is found",
+              out_a.get("ok") and out_a.get("kind") == "address"
+              and out_a.get("found") is True, out_a)
+        one = (out_a.get("systems") or [{}])[0]
+        check("the address balance is the sum of its coinbase rewards",
+              one.get("balance") == 2 * consensus.REWARD_VALUE
+              and one.get("tx_count") == 2, one.get("balance"))
+        check("the address keeps one unspent output per block",
+              len(one.get("utxos") or []) == 2, one.get("utxos"))
+        check("coinbase history is labelled as a reward",
+              all(t.get("direction") == "coinbase"
+                  for t in one.get("txs") or []), one.get("txs"))
+        out_z = explorer.search(results, payable(0x33))
+        check("an address without history answers an empty result",
+              out_z.get("ok") and out_z.get("kind") == "address"
+              and out_z.get("found") is False, out_z)
+
+        print("--- incremental sync and errors")
+        v301.append_block(el, worker=worker, assembler=assembler, n=3,
+                          nonce=13)
+        out2 = explorer.search(results, txid0)
+        check("a new block raises confirmations without a rebuild",
+              out2.get("confirmations") == head - 2 + 2, out2.get("confirmations"))
+        out_n3 = explorer.search(results, "4")
+        check("the new block is indexed incrementally",
+              out_n3.get("ok") and out_n3.get("block", {}).get("seq") == 4,
+              out_n3)
+        check("an unknown 64-hex hash is reported as not found",
+              explorer.search(results, "0" * 64).get("kind") == "not_found")
+        check("empty and malformed queries are refused",
+              explorer.search(results, "").get("code") == "empty"
+              and explorer.search(results, "hello").get("code") == "bad_format")
+        check("a malformed dft1 address is refused by checksum",
+              explorer.search(results, "dft1notanaddress")
+              .get("code") == "bad_address")
+
+        print("--- CLI output is one JSON object")
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = explorer.main(["search", "--results-root", results,
+                                "--query", txid0])
+        import json
+        parsed = json.loads(buf.getvalue())
+        check("the CLI prints JSON and returns 0 on success",
+              rc == 0 and parsed.get("txid") == txid0, (rc, buf.getvalue()[:120]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

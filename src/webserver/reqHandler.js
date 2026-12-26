@@ -142,6 +142,10 @@ exports.handle = function (app) {
     app.post('/api/wallet/tx', onWalletTx);
     app.post('/api/wallet/confirmations', onWalletConfirmations);
 
+    // local block explorer
+    app.get('/api/explorer/search', onExplorerSearch);
+    app.post('/api/explorer/search', onExplorerSearch);
+
     // MACE
     app.get('/api/mace/plan', onMacePlan);
     app.post('/api/mace/run', onMaceRun);
@@ -858,6 +862,27 @@ async function onWalletTx(req, res) {
             if (url) args.push('--master', String(url));
         }
         const out = await runPython(args, {}, 20000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+// ---------- Block explorer ----------
+
+async function onExplorerSearch(req, res) {
+    // Read-only lookup over the local chain files (SQLite index explorer.db):
+    // transaction hash, block hash/number or wallet address.
+    try {
+        const body = req.body || {};
+        const query = String((body && body.query)
+            || (req.query && (req.query.q || req.query.query)) || '').trim();
+        if (!query) return bad(res, 400, 'query required');
+        if (query.length > 200) return bad(res, 400, 'query is too long');
+        const args = ['src/explorer/explorer.py', 'search',
+            '--results-root', global.paths.RESULTS_DIR,
+            '--query', query];
+        const out = await runPython(args, {}, 60000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));

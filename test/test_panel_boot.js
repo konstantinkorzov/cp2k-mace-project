@@ -186,7 +186,8 @@ function main() {
                           'cfg-master', 'cfg-worker', 'btn-mace-start',
                           'btn-mace-stop', 'mace-final-dft',
                           'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
-                          'm-cp2k-log', 'w-element-filter']) {
+                          'm-cp2k-log', 'w-element-filter',
+                          'exq', 'ex-search', 'ex-status', 'ex-result']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -199,6 +200,10 @@ function main() {
             reqSrc.includes("'/api/worker/reset'"));
         check('the panel exposes the master CP2K log endpoint',
             reqSrc.includes("'/api/master/cp2k/log'"));
+        check('the panel exposes /api/explorer/search',
+            reqSrc.includes("'/api/explorer/search'"));
+        check('the explorer calls the API with the query',
+            html.includes("api('/api/explorer/search'"));
         check('the worker card has the Reset task button',
             html.includes('data-reset=') && html.includes("t('Reset task')"));
         check('the worker tab has the element filter select',

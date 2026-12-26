@@ -333,6 +333,7 @@ def step_offline_tests():
                           ("test_worker_resume.py", 120),
                           ("test_metrics.py", 60),
                           ("test_update_settings.py", 60),
+                          ("test_explorer.py", 60),
                           ("test_local_config_overlay.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
