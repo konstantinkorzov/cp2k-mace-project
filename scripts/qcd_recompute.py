@@ -219,6 +219,22 @@ def main(argv=None) -> int:
                 summary = json.load(f)
         except (OSError, ValueError):
             summary = {}
+    # Rebuild the index from the per-cluster files: a killed or concurrent run
+    # may have overwritten summary.json while the per-cluster results survive.
+    import glob
+    own = re.compile(rf"^{re.escape(str(args.element))}_\d+_\d+\.json$")
+    for path in glob.glob(os.path.join(args.out_dir, "*.json")):
+        if not own.match(os.path.basename(path)):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        cid = str(data.get("cluster_id") or "")
+        if cid and data.get("n_atoms") is not None:
+            summary[cid] = data
+    write_json(summary_path, summary)
 
     def _log(msg: str) -> None:
         print(time.strftime("%H:%M:%S"), msg, flush=True)
