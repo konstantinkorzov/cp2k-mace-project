@@ -19,6 +19,7 @@ a head failure leaves task issuing paused until the chain is repaired/reorged.
 """
 
 import contextlib
+import os
 import random
 import threading
 import time
@@ -27,6 +28,27 @@ from .. import chain as chain_mod
 from ..core import log
 from . import branch_backup, verification
 from .dft_status import RECENT_WINDOW
+
+
+def _work_of_block(chain_impl, element_dir: str, block: dict) -> int:
+    """n^3 of one block (header read when list_blocks had no n_atoms)."""
+    n = block.get("n_atoms")
+    if type(n) is int and n > 0:
+        return int(n) ** 3
+    raw = block.get("path") or block.get("orphan_path")
+    if not raw:
+        return 0
+    path = str(raw)
+    if not os.path.isabs(path):
+        path = os.path.join(str(element_dir), path)
+    try:
+        header = chain_impl.read_block(path)[0]
+    except Exception as e:  # noqa: BLE001 - a work estimate, not a verdict
+        log.event(f"[Verify] ! cannot read block {block.get('seq')} for work: "
+                  f"{e}", event="verify.work_read_failed", level="warn")
+        return 0
+    n = header.get("n_atoms") if isinstance(header, dict) else None
+    return int(n) ** 3 if type(n) is int and n > 0 else 0
 
 
 class LazyVerifier:
@@ -592,49 +614,84 @@ class LazyVerifier:
                           seq=failed_seq)
                 return False
             backup = branch_backup.load(str(out_dir)) if out_dir else None
+            clear_backup = False
+            lowest_unverified = min(unverified)
+            keep_prefix = False
             if backup is not None and int(failed_seq) > int(
                     backup.get("ancestor") or 0):
                 chain_impl = self.chain if self.chain is not None else chain_mod
-                try:
-                    wiring = self.wiring()
-                except Exception:  # noqa: BLE001
-                    wiring = None
-                lock = getattr(wiring, "chain_lock", None)
-                ctx = lock if lock is not None else contextlib.nullcontext()
-                try:
-                    with ctx:
-                        restored = branch_backup.restore(
-                            self.cfg, chain_impl, status=status)
-                except Exception as e:  # noqa: BLE001
-                    restored = {"ok": False,
-                                "reason": f"{type(e).__name__}: {e}"}
-                if restored.get("ok"):
-                    with self._state_lock:
-                        self._last_recover = time.time()
-                        self._transient_tries.clear()
-                        self._next_try.clear()
-                        self._random_tried.clear()
-                        if hasattr(self, "_blob_branch_tries"):
-                            self._blob_branch_tries.clear()
-                        self._blocks = None
-                    log.event(f"[Verify] block {failed_seq} is not reproducible "
-                              f"({text}): the new branch is discarded, the "
-                              f"previous verified chain is restored "
-                              f"(height {restored.get('height')})",
-                              event="verify.restored", level="error",
-                              seq=failed_seq, kept=restored.get("height"),
-                              discarded=restored.get("discarded"))
-                    return True
-                log.event(f"[Verify] could not restore the saved verified "
-                          f"branch: {restored.get('reason')}",
-                          event="verify.restore_failed", level="error",
-                          seq=failed_seq)
+                ancestor = int(backup.get("ancestor") or 0)
+                # The adopted branch may already have a fully CP2K-verified
+                # prefix above the common ancestor. A bad block at the tail
+                # must drop only the unverified suffix, not throw the verified
+                # prefix away for the old (possibly much lighter) branch.
+                keep_at = int(lowest_unverified) - 1
+                prefix_work = 0
+                for b in blocks_now:
+                    seq = int(b["seq"])
+                    if ancestor < seq <= keep_at:
+                        prefix_work += _work_of_block(chain_impl, str(out_dir), b)
+                saved_work = 0
+                records = backup.get("status") or {}
+                for b in backup.get("blocks") or []:
+                    if not isinstance(b, dict):
+                        continue
+                    rec = records.get(str(b.get("seq"))) or {}
+                    if isinstance(rec, dict) and rec.get("verified"):
+                        saved_work += _work_of_block(chain_impl, str(out_dir), b)
+                keep_prefix = bool(keep_at > ancestor
+                                   and prefix_work >= saved_work)
+                if keep_prefix:
+                    clear_backup = True
+                    log.event(f"[Verify] block {failed_seq}: keeping the "
+                              f"verified prefix to {keep_at} "
+                              f"(work {prefix_work} >= saved {saved_work}) - "
+                              f"only the unverified tail is dropped",
+                              event="verify.keep_prefix", level="warn",
+                              seq=failed_seq, kept=keep_at,
+                              prefix_work=prefix_work,
+                              saved_work=saved_work)
+                else:
+                    try:
+                        wiring = self.wiring()
+                    except Exception:  # noqa: BLE001
+                        wiring = None
+                    lock = getattr(wiring, "chain_lock", None)
+                    ctx = lock if lock is not None else contextlib.nullcontext()
+                    try:
+                        with ctx:
+                            restored = branch_backup.restore(
+                                self.cfg, chain_impl, status=status)
+                    except Exception as e:  # noqa: BLE001
+                        restored = {"ok": False,
+                                    "reason": f"{type(e).__name__}: {e}"}
+                    if restored.get("ok"):
+                        with self._state_lock:
+                            self._last_recover = time.time()
+                            self._transient_tries.clear()
+                            self._next_try.clear()
+                            self._random_tried.clear()
+                            if hasattr(self, "_blob_branch_tries"):
+                                self._blob_branch_tries.clear()
+                            self._blocks = None
+                        log.event(f"[Verify] block {failed_seq} is not "
+                                  f"reproducible ({text}): the new branch is "
+                                  f"discarded, the previous verified chain is "
+                                  f"restored (height {restored.get('height')})",
+                                  event="verify.restored", level="error",
+                                  seq=failed_seq, kept=restored.get("height"),
+                                  discarded=restored.get("discarded"))
+                        return True
+                    log.event(f"[Verify] could not restore the saved verified "
+                              f"branch: {restored.get('reason')}",
+                              event="verify.restore_failed", level="error",
+                              seq=failed_seq)
             now = time.time()
             with self._state_lock:
                 if now - self._last_recover < self.RECOVER_MIN_SEC:
                     return False
             try:
-                blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+                blocks = chain_impl.list_blocks(self.cfg["output_dir"])
             except Exception as e:  # noqa: BLE001 - a verdict, not a crash
                 log.event(f"[Verify] ! recovery: cannot list the chain ({e})",
                           event="verify.rollback_failed", level="error")
@@ -655,7 +712,7 @@ class LazyVerifier:
             ctx = lock if lock is not None else contextlib.nullcontext()
             try:
                 with ctx:
-                    removed, _txs = chain_mod.truncate_chain(
+                    removed, _txs = chain_impl.truncate_chain(
                         self.cfg["output_dir"], keep)
                     if not removed:
                         return False
@@ -667,7 +724,7 @@ class LazyVerifier:
                         blob_book = blobs_mod.app_blobs()
                         for b in removed:
                             try:
-                                header, _d, _t, _n = chain_mod.read_block(
+                                header, _d, _t, _n = chain_impl.read_block(
                                     b.get("orphan_path") or b.get("path") or "")
                                 blob_book.mark_unused(header.get("state_path"))
                             except Exception as e:  # noqa: BLE001
@@ -692,6 +749,8 @@ class LazyVerifier:
                     # make the chain look damaged at the next start.
                     if status is not None:
                         status.drop_above(keep)
+                    if clear_backup and backup is not None:
+                        branch_backup.clear(str(out_dir))
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Verify] ! rollback to {keep} failed: {e}",
                           event="verify.rollback_failed", level="error",

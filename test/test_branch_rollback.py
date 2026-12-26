@@ -242,6 +242,82 @@ def checks_for_reorg_and_restore():
               chain.blocks[-1].get("block_id") == "old3", chain.blocks)
 
 
+def checks_for_tail_failure_keeps_verified_prefix():
+    """A bad tail block must not throw away the verified prefix above ancestor."""
+    print("--- 2b. a tail failure keeps the verified prefix, drops only the tail ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        elem = os.path.join(tmp, "Cu")
+        blocks_dir = os.path.join(elem, "blocks")
+        os.makedirs(blocks_dir, exist_ok=True)
+        orphan = os.path.join(elem, "orphan", "old")
+        os.makedirs(orphan, exist_ok=True)
+        old_blocks = []
+        for seq in (1, 2, 3):
+            name = f"{seq:06d}_Cu_3.zip"
+            if seq == 1:
+                path = os.path.join(blocks_dir, name)
+                with open(path, "wb") as f:
+                    f.write(b"old1")
+                old_blocks.append({"seq": 1, "name": name, "path": path,
+                                   "block_id": "old1", "n_atoms": 3})
+            else:
+                op = os.path.join(orphan, name)
+                with open(op, "wb") as f:
+                    f.write(f"old{seq}".encode())
+                old_blocks.append({"seq": seq, "name": name,
+                                   "orphan_path": op, "block_id": f"old{seq}",
+                                   "n_atoms": 3})
+        status = DftStatus(elem)
+        for b in old_blocks:
+            status.mark(b["seq"], b["block_id"], True, source="local")
+        branch_backup.save(
+            elem, ancestor=1, old_height=3, peer="http://old:8000",
+            removed=[b for b in old_blocks if b["seq"] > 1], status=status)
+        new_blocks = [{"seq": 1, "name": "000001_Cu_5.zip",
+                       "path": os.path.join(blocks_dir, "000001_Cu_5.zip"),
+                       "block_id": "old1", "n_atoms": 5}]
+        for seq in range(2, 7):
+            name = f"{seq:06d}_Cu_5.zip"
+            path = os.path.join(blocks_dir, name)
+            with open(path, "wb") as f:
+                f.write(f"new{seq}".encode())
+            new_blocks.append({"seq": seq, "name": name, "path": path,
+                               "block_id": f"new{seq}", "n_atoms": 5})
+            status.mark(seq, f"new{seq}", seq <= 5,
+                        source="http://peer:8000")
+        cfg = {"output_dir": elem, "dft_status": status}
+        chain = FakeLeakChain(elem, new_blocks)
+        from dftnet.master import blobs as blobs_mod
+        saved_app_blobs = blobs_mod.app_blobs
+
+        class _Blobs:
+            def mark_unused(self, _rel):
+                return None
+
+        blobs_mod.app_blobs = lambda: _Blobs()
+        try:
+            verifier = lazy_verify.LazyVerifier(
+                cfg, chain, wiring=lambda: NoLockWiring(),
+                peers=lambda: ["http://peer:8000"], parallel=1)
+            ok = verifier._recover(6, "DFT check: core_hamiltonian differs")
+        finally:
+            blobs_mod.app_blobs = saved_app_blobs
+        check("a bad tail block triggers recovery", ok is True)
+        check("the verified prefix is kept, the tail is truncated",
+              chain.truncated == [5] and chain.restored == [],
+              (chain.truncated, chain.restored))
+        check("the chain still ends at the verified block 5",
+              [int(b["seq"]) for b in chain.blocks] == [1, 2, 3, 4, 5],
+              [b.get("seq") for b in chain.blocks])
+        check("the old lighter branch was not restored",
+              status.is_verified(5, "new5") is True
+              and status.is_verified(1, "old1") is True
+              and status.is_verified(2, "old2") is False,
+              status.blocks)
+        check("the now-unneeded rollback copy is cleared",
+              branch_backup.load(elem) is None)
+
+
 def checks_for_reorg_locked_backup():
     print("--- 3. applying a branch keeps the old blocks and status ---")
 
@@ -548,6 +624,7 @@ def checks_for_saved_blob_pinning():
 def main():
     checks_for_candidate_store()
     checks_for_reorg_and_restore()
+    checks_for_tail_failure_keeps_verified_prefix()
     checks_for_reorg_locked_backup()
     checks_for_long_slot()
     checks_for_long_branch_observer()
