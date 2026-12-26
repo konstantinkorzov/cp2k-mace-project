@@ -394,6 +394,42 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             "warnings": _unique_warnings(warnings)}
 
 
+def _submit_to_masters(masters: list[str], tx: dict,
+                       timeout: float = 15.0) -> tuple[list[str], list[dict]]:
+    """POST one transaction to every master at once (bounded wall time).
+
+    The panel's "send to all" list may contain dead addresses: sequential 30 s
+    timeouts used to add up past the 90 s command deadline, so webwallet was
+    killed after the reachable masters had already accepted the transaction -
+    the UI then showed "Command failed" while the tx sat in the mempool. All
+    masters are asked in parallel and the accepted ones are reported even when
+    another address does not answer.
+    """
+    urls = [str(u).rstrip("/") for u in (masters or []) if str(u).strip()]
+    if not urls:
+        return [], []
+
+    def one(url: str) -> tuple[dict, bool]:
+        try:
+            r = requests.post(url + "/tx/submit", json={"tx": tx}, timeout=timeout)
+        except Exception as e:  # noqa: BLE001 - a dead master is not a refusal
+            return {"url": url, "error": str(e)}, False
+        try:
+            body = r.json()
+        except Exception:  # noqa: BLE001
+            body = {"raw": r.text[:200]}
+        attempt = {"url": url, "status": r.status_code, "body": body}
+        ok = (r.status_code == 200 and isinstance(body, dict)
+              and body.get("status") == "accepted")
+        return attempt, bool(ok)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
+        results = list(ex.map(one, urls))
+    accepted = [attempt["url"] for attempt, ok in results if ok]
+    return accepted, [attempt for attempt, _ok in results]
+
+
 def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
          masters: list[str], confirmations: int,
          element: str | None = None, policy: dict | None = None,
@@ -458,22 +494,7 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
                          (", or awaiting local CP2K verification"
                           if finality_policy == "block" else "") + ")"}
 
-    accepted_by = []
-    attempts = []
-    for url in masters:
-        url = url.rstrip("/")
-        try:
-            r = requests.post(url + "/tx/submit", json={"tx": tx}, timeout=30)
-            body = {}
-            try:
-                body = r.json()
-            except Exception:  # noqa: BLE001
-                body = {"raw": r.text[:200]}
-            attempts.append({"url": url, "status": r.status_code, "body": body})
-            if r.status_code == 200 and body.get("status") == "accepted":
-                accepted_by.append(url)
-        except Exception as e:  # noqa: BLE001
-            attempts.append({"url": url, "error": str(e)})
+    accepted_by, attempts = _submit_to_masters(masters, tx)
 
     answer = {"ok": bool(accepted_by), "txid": tx["txid"], "tx": tx,
               "accepted_by": accepted_by, "attempts": attempts,
