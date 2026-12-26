@@ -57,6 +57,42 @@ _COMPACT = ("version", "seq", "system", "n_atoms", "dim",
             "state_sha256", "dft_sha256", "tx_root", "nonce", "geom_version")
 
 
+# Repeated `[Fork] ... kept ours` lines from one looping/spamming peer used to
+# fill master.log every second or two. The ranking/gate itself is unchanged:
+# only the log line is throttled per (peer, verdict); a changed verdict logs
+# at once and the suppressed count rides on the next line.
+FORK_LOG_INTERVAL_SEC = 120.0
+_FORK_LOG_LOCK = threading.Lock()
+_FORK_LOG_LAST: dict[tuple[str, bool], tuple[float, int]] = {}
+_FORK_LOG_MAX_KEYS = 1024
+
+
+def _log_fork_ranked(peer: str, work: int, local_verified: int,
+                     provisional: int, better: bool,
+                     now: float | None = None) -> None:
+    """Log the fork ranking at most once per FORK_LOG_INTERVAL_SEC per peer."""
+    ts = time.time() if now is None else float(now)
+    key = (str(peer), bool(better))
+    with _FORK_LOG_LOCK:
+        last = _FORK_LOG_LAST.get(key)
+        if last is not None and ts - last[0] < FORK_LOG_INTERVAL_SEC:
+            _FORK_LOG_LAST[key] = (last[0], last[1] + 1)
+            return
+        suppressed = int(last[1]) if last is not None else 0
+        _FORK_LOG_LAST[key] = (ts, 0)
+        if len(_FORK_LOG_LAST) > _FORK_LOG_MAX_KEYS:
+            oldest = sorted(_FORK_LOG_LAST.items(), key=lambda kv: kv[1][0])
+            for old_key, _val in oldest[:max(1, len(oldest) // 2)]:
+                _FORK_LOG_LAST.pop(old_key, None)
+    extra = f" ({suppressed} repeated suppressed)" if suppressed else ""
+    log.event(f"[Fork] {peer}: claimed {work}, our verified {local_verified} "
+              f"(+{provisional} provisional) - "
+              f"{'worth a deep check' if better else 'kept ours'}{extra}",
+              event="sync.fork_ranked", peer=peer, work=work,
+              local_verified=local_verified, provisional=provisional,
+              better=better, suppressed=suppressed)
+
+
 def block_work(header: dict, prev_time: int | None = None) -> int:
     """Work of one block: n^3 - the difficulty, NOT how long it took.
 
@@ -597,12 +633,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         chain, element_dir, int(ancestor), status)
     local_work = local_verified + provisional
     better = branch_is_better(work, local_verified)
-    log.event(f"[Fork] {peer}: claimed {work}, our verified {local_verified} "
-              f"(+{provisional} provisional) - "
-              f"{'worth a deep check' if better else 'kept ours'}",
-              event="sync.fork_ranked", peer=peer, work=work,
-              local_verified=local_verified, provisional=provisional,
-              better=better)
+    _log_fork_ranked(peer, work, local_verified, provisional, better, now)
     tip = str(peer_head or headers[-1]["block_id"])
     if not better:
         # A branch lighter than our CP2K-verified work is ignored outright:
@@ -727,12 +758,7 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
         chain, element_dir, ancestor, status)
     local_work = local_verified + provisional
     better = branch_is_better(work, local_verified)
-    log.event(f"[Fork] {peer}: claimed {work}, our verified {local_verified} "
-              f"(+{provisional} provisional) - "
-              f"{'worth a deep check' if better else 'kept ours'}",
-              event="sync.fork_ranked", peer=peer, work=work,
-              local_verified=local_verified, provisional=provisional,
-              better=better)
+    _log_fork_ranked(peer, work, local_verified, provisional, better, now)
     tip = str(compact[-1]["block_id"])
     if not better:
         # Lighter than our CP2K-verified work: ignore, do not remember.

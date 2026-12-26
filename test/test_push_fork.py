@@ -705,12 +705,48 @@ def staged_blob_cleanup_tests(tmp):
                          for s in seen_a), (seen_a, os.listdir(blobs_a)))
 
 
+def fork_log_throttle_tests():
+    """Repeated fork-ranking log lines are throttled, not the gate."""
+    print("--- fork ranking log throttle ---")
+    seen = []
+    orig = forks.log.event
+    forks.log.event = lambda msg, **kw: seen.append((msg, kw))
+    try:
+        forks._log_fork_ranked("push:203.0.113.1", 512, 36070, 0,
+                               False, now=1000.0)
+        forks._log_fork_ranked("push:203.0.113.1", 512, 36070, 0,
+                               False, now=1030.0)
+        forks._log_fork_ranked("push:203.0.113.1", 512, 36070, 0,
+                               False, now=1119.0)
+        check("the first fork ranking line is logged",
+              len(seen) == 1 and "claimed 512" in seen[0][0], seen)
+        forks._log_fork_ranked("push:203.0.113.1", 512, 36070, 0,
+                               False, now=1120.0)
+        check("a repeat within 120 s is suppressed",
+              len(seen) == 2 and "kept ours" in seen[1][0], seen)
+        check("the second line carries the suppressed count",
+              "2 repeated suppressed" in seen[1][0]
+              and seen[1][1].get("suppressed") == 2, seen)
+        forks._log_fork_ranked("push:203.0.113.1", 4096, 36070, 0,
+                               True, now=1121.0)
+        check("a changed verdict is logged at once",
+              len(seen) == 3 and "worth a deep check" in seen[2][0]
+              and seen[2][1].get("better") is True, seen)
+        forks._log_fork_ranked("push:203.0.113.2", 512, 36070, 0,
+                               False, now=1122.0)
+        check("another peer has its own interval",
+              len(seen) == 4 and "203.0.113.2" in seen[3][0], seen)
+    finally:
+        forks.log.event = orig
+
+
 def main():
     push.forks.app_forks().reset()
     tmp = tempfile.mkdtemp(prefix="push_fork_")
     try:
         receiver_tests(tmp)
         staged_blob_cleanup_tests(tmp)
+        fork_log_throttle_tests()
         sender_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
