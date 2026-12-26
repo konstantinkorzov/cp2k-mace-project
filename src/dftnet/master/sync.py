@@ -336,6 +336,14 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
                       f"peer not quarantined, retry later",
                       event="sync.blob_missing", level="warn", peer=peer)
             break
+        if res.get("rate_limited"):
+            # The peer's per-IP read budget, not a lie: quarantining an honest
+            # peer here left a fresh node with nobody to catch up from while a
+            # stale branch could be pushed in.
+            log.event(f"[CatchUp] {peer}: rate limited by the peer - "
+                      f"not quarantined, retry later",
+                      event="sync.rate_limited", level="info", peer=peer)
+            break
         if not res.get("ok") or (res.get("accepted", 0) == 0
                                   and not res.get("stale")):
             if res.get("ignored") or res.get("not_heavier"):
@@ -373,6 +381,10 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             return {"ok": True, "accepted": 0, "ignored": True,
                     "errors": [f"{peer}: no chain for element "
                                f"{cfg.get('element')}"]}
+        if getattr(r, "status_code", None) == 429:
+            return {"ok": False, "accepted": 0, "rate_limited": True,
+                    "retry_after": peer_http.retry_after_seconds(r),
+                    "errors": [f"{peer}: HTTP 429 (rate limited)"]}
         r.raise_for_status()
         info = r.json()
     except Exception as e:  # noqa: BLE001
@@ -417,7 +429,12 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             observed = observe_fork(peer, remote, peer_head)
             if observed.get("ok") and observed.get("better") \
                     and observed.get("ancestor") is not None:
-                res = reorg_from_peer(peer, observed["ancestor"], remote)
+                try:
+                    res = reorg_from_peer(peer, observed["ancestor"], remote)
+                except peer_http.PeerRateLimited as e:
+                    return {"ok": False, "accepted": 0, "rate_limited": True,
+                            "retry_after": e.retry_after,
+                            "errors": [str(e)]}
                 return {"ok": not res.get("errors"),
                         "accepted": res.get("accepted", 0),
                         "errors": res.get("errors", []),
@@ -432,13 +449,23 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     budget_exceeded = False
     stale = False
     blob_missing = False
+    rate_limited = False
+    retry_after = 0.0
     verified_tail: list[tuple[int, str]] = []
     while True:
         local, head = local_head()
         if local >= remote:
             break
         seq = local + 1
-        data = fetch_block(peer, seq)
+        try:
+            data = fetch_block(peer, seq)
+        except peer_http.PeerRateLimited as e:
+            # The peer's temporary read limit: keep the accepted prefix, do not
+            # mark the block missing and do not quarantine the peer.
+            rate_limited = True
+            retry_after = max(retry_after, e.retry_after)
+            errors.append(f"block {seq}: {e}")
+            break
         if data is None:
             errors.append(f"block {seq}: not downloaded (HTTP or size)")
             break
@@ -491,17 +518,29 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                         break
                     ancestor = observed.get("ancestor")
                 if ancestor is None:
-                    ancestor = reorg.find_fork_ancestor(
-                        cfg, chain_handle, peer, local,
-                        fetch_block=fetch_block,
-                        depth=fork_limits[0],
-                        max_bytes=fork_limits[1],
-                        max_sec=fork_limits[2])
+                    try:
+                        ancestor = reorg.find_fork_ancestor(
+                            cfg, chain_handle, peer, local,
+                            fetch_block=fetch_block,
+                            depth=fork_limits[0],
+                            max_bytes=fork_limits[1],
+                            max_sec=fork_limits[2])
+                    except peer_http.PeerRateLimited as e:
+                        rate_limited = True
+                        retry_after = max(retry_after, e.retry_after)
+                        errors.append(str(e))
+                        break
                 if ancestor is not None:
                     log.event(f"[Fork] {peer} offers another branch, "
                               f"common ancestor {ancestor}",
                               event="sync.fork_found", peer=peer, ancestor=ancestor)
-                    res = reorg_from_peer(peer, ancestor, remote)
+                    try:
+                        res = reorg_from_peer(peer, ancestor, remote)
+                    except peer_http.PeerRateLimited as e:
+                        rate_limited = True
+                        retry_after = max(retry_after, e.retry_after)
+                        errors.append(str(e))
+                        break
                     if res.get("reset"):
                         # Our newborn chain is gone and the tip is the common
                         # ancestor: the loop below fetches forward normally.
@@ -552,7 +591,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
             "budget_exceeded": budget_exceeded, "stale": stale,
-            "blob_missing": blob_missing}
+            "blob_missing": blob_missing, "rate_limited": rate_limited,
+            "retry_after": retry_after}
 
 
 # Owner decision 2026-12-19 (local master policy, no consensus change):
@@ -816,6 +856,9 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
             fetch_blob=fetch_blob or (lambda *a, **k: None),
             blobs=blobs_mod.app_blobs(), forkid=forkid, check_states=False,
             deadline_sec=deep_deadline)
+    except peer_http.PeerRateLimited:
+        # The peer's read limit is not a broken branch: let the caller retry.
+        raise
     except Exception as e:  # noqa: BLE001 - a broken branch is the peer's fault
         if bad_peer is not None:
             bad_peer(peer, trf("the branch failed precheck: {err}", err=e))

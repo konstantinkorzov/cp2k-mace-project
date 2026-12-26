@@ -14,6 +14,41 @@ import requests
 from ..core import log, netpolicy
 from ..transport import selfinfo
 
+# A peer answering 429 is enforcing its per-IP read budget: the block is not
+# missing and the peer is not lying. Waiting this long before a retry lets a
+# fresh node catch up without excluding its only honest peer.
+RATE_LIMIT_BACKOFF_SEC = 1.0
+
+
+class PeerRateLimited(Exception):
+    """A peer answered HTTP 429: a temporary limit, not a missing block.
+
+    Treating this like a missing block quarantined an honest peer while a fresh
+    node caught up from height 1, and a stale branch could be pushed in during
+    the quarantine. Callers keep the peer and retry later.
+    """
+
+    def __init__(self, peer: str, retry_after: float = 0.0) -> None:
+        self.peer = str(peer)
+        self.retry_after = max(0.0, float(retry_after or 0.0))
+        super().__init__(f"HTTP 429 (rate limited, retry after "
+                         f"{self.retry_after:g} s)")
+
+
+def retry_after_seconds(response: Any) -> float:
+    """Seconds the peer asked to wait in a 429 answer (default backoff)."""
+    headers = getattr(response, "headers", None) or {}
+    value = None
+    if hasattr(headers, "get"):
+        for key in ("Retry-After", "retry-after"):
+            value = headers.get(key)
+            if value is not None:
+                break
+    try:
+        return max(0.0, float(str(value).strip()))
+    except (TypeError, ValueError):
+        return RATE_LIMIT_BACKOFF_SEC
+
 
 def _strict_json_loads(text: str):
     """json.loads that refuses NaN/Infinity (not JSON numbers, A-5)."""
@@ -256,6 +291,8 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
         with requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
                           headers=selfinfo.port_headers() or None,
                           stream=True, allow_redirects=False, **kw) as r:
+            if r.status_code == 429:
+                raise PeerRateLimited(peer, retry_after_seconds(r))
             if r.status_code != 200:
                 return None
             declared = r.headers.get("Content-Length")

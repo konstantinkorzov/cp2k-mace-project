@@ -661,6 +661,11 @@ class PeerLoop:
                           f"not quarantined, retry later",
                           event="sync.blob_missing", level="warn", peer=peer)
                 continue
+            if res.get("rate_limited"):
+                log.event(f"[Peer] {peer}: rate limited by the peer - "
+                          f"not quarantined, retry later",
+                          event="sync.rate_limited", level="info", peer=peer)
+                continue
             # A peer that does not answer gets the exponential quarantine
             # (and removal after the last round); any other failure is the
             # old block-level quarantine.
