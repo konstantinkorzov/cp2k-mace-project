@@ -792,8 +792,8 @@ def template_history_wire_tests():
 
 
 def local_trust_tests():
-    """The own (loopback) worker of this computer is trusted."""
-    print("--- a local worker is trusted without a second CP2K run ---")
+    """A local result is prioritized but still CP2K-verified by the master."""
+    print("--- a local worker gets no trusted verdict: CP2K checks it too ---")
     tmp = tempfile.mkdtemp(prefix="v301_local_")
     try:
         cfg = {"element": "Cu", "composition": {"Cu": 1},
@@ -823,28 +823,22 @@ def local_trust_tests():
 
         def verify(one):
             calls.append(one)
-            return {"valid": False, "reason": "CP2K must not run"}
+            return {"valid": True, "reason": "ok", "energy_ev": -2601.0}
 
         svc, h = service(cfg=cfg, verify=verify,
                          assemble=lambda item: "block-local")
         out = svc.accept(body(201), "local-w", local=True)
-        check("a local result is queued without a CP2K run",
-              out.get("status") == "queued" and not calls, out)
+        check("a local result goes through the CP2K verifier like any other",
+              out.get("status") == "queued" and len(calls) == 1
+              and len(h["verified"]) == 1, (out, calls))
         item = h["assembled"][0] if h["assembled"] else {}
         verdict = item.get("verdict") or {}
-        check("the verdict is marked as trusted local",
-              verdict.get("trusted_local") is True
-              and verdict.get("valid") is True, verdict.get("reason"))
-        check("the worker's forces and gap reach the verdict",
-              verdict.get("forces_ev_ang") == [[0.0, 0.0, 0.0],
-                                               [0.0, 0.0, 0.0]]
-              and verdict.get("gap") == 1.25
-              and verdict.get("mag") == 2.0
-              and abs(float(verdict.get("energy_ev")) + 2600.0) < 1e-9,
-              verdict)
-        check("the verdict carries the verified state hash",
-              verdict.get("state_sha256") == sha)
-        check("the queue item is marked local", item.get("local") is True)
+        check("the local verdict is the master's CP2K verdict",
+              verdict.get("valid") is True
+              and not verdict.get("trusted_local")
+              and verdict.get("energy_ev") == -2601.0, verdict)
+        check("the queue item stays marked local for priority",
+              item.get("local") is True, item.get("local"))
 
         svc, h = service(cfg=cfg,
                          verify=lambda one: {"valid": True},
@@ -853,15 +847,37 @@ def local_trust_tests():
         check("a non-local result still goes to the CP2K verifier",
               out.get("status") == "queued" and len(h["verified"]) == 1)
 
-        svc, h = service(cfg=cfg,
-                         verify=lambda one: {"valid": True},
-                         assemble=lambda item: "block-old")
-        partial = body_for(make(n_atoms=2, nonce=203))
-        partial["state_sha256"] = sha
-        out = svc.accept(partial, "local-w", local=True)
-        check("a local result without forces falls back to CP2K",
-              out.get("status") == "queued"
-              and len(h["verified"]) == 1, out)
+        svc, h = service(
+            cfg=cfg,
+            verify=lambda one: {"valid": False, "reason": "CP2K differs",
+                                "code": rc.NOT_CONVERGED},
+            assemble=lambda item: "block-bad")
+        out = svc.accept(body_for(make(n_atoms=2, nonce=203)), "local-w",
+                         local=True)
+        check("a local result refused by CP2K is rejected",
+              out.get("status") == "rejected" and len(h["verified"]) == 1
+              and not h["assembled"], out)
+
+        svc_l, h_l = service(cfg=cfg, verify=lambda one: {"valid": True},
+                             assemble=lambda item: "block-local-lazy",
+                             lazy_accept=True)
+        out_l = svc_l.accept(body(204), "local-w", local=True)
+        check("a local result is light-accepted and waits for CP2K",
+              out_l.get("status") == "queued"
+              and out_l.get("pending_verify") is True
+              and not h_l["verified"] and len(svc_l.queue) == 1, out_l)
+        queued = svc_l.queue.items()[0] if svc_l.queue.items() else {}
+        check("the queued local result is marked local for priority",
+              queued.get("local") is True and queued.get("verdict") is None,
+              queued)
+        wait = svc_l.issue(WORKER, worker_id="local-2", local=True)
+        check("the local worker waits while the master verifies its result",
+              wait.get("status") == "busy"
+              and "verifying the local result" in str(wait.get("reason")),
+              wait)
+        check("the lazy CP2K pass verifies the local result",
+              svc_l._verify_pending_once() and len(h_l["verified"]) == 1
+              and h_l["assembled"], (h_l["verified"], h_l["assembled"]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

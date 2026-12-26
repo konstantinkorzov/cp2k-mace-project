@@ -598,11 +598,12 @@ round-5 regressions).
 
 ### 2.12 Code after the 2026-12-21 snapshot (v32.0.12–v32.0.31) to inspect as a new surface
 
-- **Local worker trust: loopback + token (`aa6de4d`, `eeb3584`, `11e4e3a`).**
-  A loopback worker is "own": its requests do not wait for a verification slot,
-  its queued results are assembled first and accepted **without a second CP2K
-  run**; the block is built from the worker's complete result (E, forces, gap,
-  mag, observables, uploaded state) and validated by `verify_block`. Loopback
+- **Local worker identification: loopback + token (`aa6de4d`, `eeb3584`,
+  `11e4e3a`; trusted-local verdict removed).**
+  A loopback worker with the token is "own": its requests do not wait for a
+  verification slot and its queued results are assembled first, but **every
+  result, local included, is verified with CP2K by the master** - there is no
+  trusted-local verdict and no block is built from worker claims alone. Loopback
   alone is not proof: `core/local_token.py` creates a 0600 secret
   `<results>/node/local_worker.token` (atomic; malformed file is an error, never
   regenerated; constant-time check); `template_routes._is_local` requires
@@ -765,11 +766,11 @@ round-5 regressions).
 8. Admin API is loopback or token-authenticated; proxy headers are not trusted;
    transport off loopback is encrypted; `/submit-state` is ticket/loopback only;
    node transport keys are not derived from wallet seeds. Loopback alone does
-   not prove an "own" worker: trust without a second CP2K run requires loopback
-   AND `X-Local-Token` matching the 0600 secret
+   not prove an "own" worker: local priority requires loopback AND
+   `X-Local-Token` matching the 0600 secret
    `<results>/node/local_worker.token` (fail closed; proxy headers rejected by
-   presence); the local worker is held busy until one verification attempt
-   (<=600 s).
+   presence); all results, local included, are CP2K-verified by the master; the
+   local worker is held busy until one verification attempt (<=600 s).
 9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4, Teredo,
    NAT64 and IPv4-compatible embedded IPv4 addresses), blob, oversized body or
    unbounded recomputation; redirects are not followed and the connection
@@ -933,11 +934,12 @@ round-5 regressions).
   roles, roles restored from the saved `/proc/<pid>/cmdline` only after a
   successful `panel_update.sh`, non-zero exit code on any server failure,
   secrets/key never printed to logs.
-- Local worker: the own loopback worker is accepted without a second CP2K run
-  only with `X-Local-Token` (0600 `<results>/node/local_worker.token`); proxy
-  headers (`Via`, `X-Forwarded-*`, `CF-Connecting-IP`, `True-Client-IP`,
-  `X-Client-IP`) are rejected; after a local block the local worker is held
-  busy until one lazy verification attempt (<=600 s).
+- Local worker: `X-Local-Token` (0600 `<results>/node/local_worker.token`)
+  identifies the own loopback worker for priority/hold only; all results,
+  local included, are verified with CP2K by the master (no trusted-local
+  verdict); proxy headers (`Via`, `X-Forwarded-*`, `CF-Connecting-IP`,
+  `True-Client-IP`, `X-Client-IP`) are rejected; after a local block the local
+  worker is held busy until one lazy verification attempt (<=600 s).
 - Runtime settings: `results/config.local.json`/`worker.local.json`
   (`core/local_config.py`) instead of writing tracked `src/config.json`/
   `worker.json`; update/merge (`panel_update.sh`, `merge_local_settings.py`),

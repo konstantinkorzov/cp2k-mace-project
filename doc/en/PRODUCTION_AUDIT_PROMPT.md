@@ -375,11 +375,12 @@ CP2K. In production all of this must hold at once:
   re-verified); corrupted queue file is preserved, not silently emptied.
 - Worker outbox: transient refusals keep work and try the next master; per-master
   state upload cached; missing local state reported; final invalid result dropped.
-- Local worker: a loopback result is accepted without a second CP2K run only
-  with `X-Local-Token` (0600 `<results>/node/local_worker.token`; fail closed,
-  proxy headers rejected); the block is built from the worker's full result and
-  `verify_block`; after a local block the local worker is held busy until one
-  verification attempt (<=600 s). CP2K 2026.2: smearing rungs skipped (`Wrong
+- Local worker: every result, local (loopback) included, is verified with
+  CP2K by the master - there is no trusted-local verdict. `X-Local-Token`
+  (0600 `<results>/node/local_worker.token`; fail closed, proxy headers
+  rejected) only identifies this computer's own worker for queue priority and
+  the local verification hold; after a local block the local worker is held
+  busy until one verification attempt (<=600 s). CP2K 2026.2: smearing rungs skipped (`Wrong
   ncol value`), `ADDED_MOS=-1`, 0-byte WFN/`.bak-1` fallback; `max_scf` not a
   stopping rule, last 10% past deadline up to 1.5x with hang guard, Reset task
   via `<pid>.reset` + `started_at`, rung cancel on 5 conv rises.

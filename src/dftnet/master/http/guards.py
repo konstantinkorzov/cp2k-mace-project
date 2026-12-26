@@ -241,7 +241,8 @@ def is_loopback(request, loopback_hosts=None) -> bool:
     127.0.0.1; the proxy adds X-Forwarded-For/X-Real-IP/Forwarded/Via, and such
     a request is considered external (audit 17, M-2). A forwarder that adds
     no headers at all cannot be told apart by the address alone - the template
-    local trust additionally requires the local worker token (local_token.py).
+    local worker identification additionally requires the local worker token
+    (local_token.py); its result is still CP2K-verified by the master.
     """
     hosts = LOOPBACK_HOSTS if loopback_hosts is None else loopback_hosts
     client = getattr(request, "client", None)

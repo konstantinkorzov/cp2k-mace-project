@@ -17,15 +17,10 @@ import secrets
 import threading
 import time
 
-from .. import chain as chain_mod
 from ..core import log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus, crypto, fingerprint
 from ..protocol import template as job
-from ..protocol.tx import _is_finite_number
-from ..chain import genesis as genesis_mod
-from . import acceptance
-from . import states as state_files
 from . import templates as templates_mod
 
 
@@ -153,12 +148,18 @@ class TemplateService:
             self._verify_wake.clear()
 
     def _next_pending(self) -> dict | None:
-        """First queued result without a CP2K verdict (None when none)."""
+        """First queued result without a CP2K verdict (None when none).
+
+        This computer's own worker goes first: its result still requires the
+        master's CP2K verdict, it just waits less for it.
+        """
         with self._lock:
-            for item in self.queue.items():
-                if isinstance(item, dict) and item.get("verdict") is None:
+            pending = [item for item in self.queue.items()
+                       if isinstance(item, dict) and item.get("verdict") is None]
+            for item in pending:
+                if item.get("local"):
                     return item
-        return None
+            return pending[0] if pending else None
 
     def _verify_pending_once(self) -> bool:
         """Run CP2K for one light-accepted result; True when handled.
@@ -202,12 +203,17 @@ class TemplateService:
                           code=verdict.get("code"))
                 return True
             self.queue.set_verdict(key, verdict)
+            pumped: list = []
             try:
-                self.pump()
+                pumped = self.pump() or []
             except Exception as e:  # noqa: BLE001 - the result stays queued
                 log.event(f"[Templates] the verified result is not assembled "
                           f"yet: {type(e).__name__}: {e}",
                           event="template.assembly_failed", level="error")
+            if item.get("local") and any(
+                    isinstance(a, dict) and a.get("template_hash") == key
+                    and a.get("status") == "written" for a in pumped):
+                self._start_local_verify_hold(key)
             return True
 
     def geometry_version(self) -> int:
@@ -566,6 +572,11 @@ class TemplateService:
             return {"result": {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
                                "reason": "worker_address is not a payable address"}}
         self._prune()
+        if local and self._local_result_pending():
+            return {"result": {"status": "busy",
+                               "reason": "the master is verifying the local "
+                                         "result with CP2K - the next local "
+                                         "task waits"}}
         if local and self._local_verify_hold():
             return {"result": {"status": "busy",
                                "reason": "the master is verifying the chain "
@@ -693,6 +704,12 @@ class TemplateService:
             "geom_version": self.geometry_version(),
             "local": bool(local),
         }}
+
+    def _local_result_pending(self) -> bool:
+        """Is this computer's own result waiting for its CP2K verdict?"""
+        return any(isinstance(item, dict) and item.get("local")
+                   and item.get("verdict") is None
+                   for item in self.queue.items())
 
     def _local_verify_hold(self) -> bool:
         """Should a local offer wait for the chain verification? (under lock)
@@ -834,7 +851,9 @@ class TemplateService:
         appends one "submit" line (status, code, size). It never changes the
         answer and a metrics failure never fails the request.
         `local` marks the request of this computer's own worker (loopback):
-        such a result is prioritized and trusted without a second CP2K run.
+        such a result is prioritized in the queue, but it is verified with
+        CP2K by this master exactly like a remote result - there is no trusted
+        local verdict.
         """
         started = time.perf_counter()
         out = self._accept_impl(body, worker_id, local=local)
@@ -954,14 +973,15 @@ class TemplateService:
                                 "template_hash": key}
                     return {"status": "rejected", "problems": problems,
                             "code": rc.codes_of(problems)[0]}
-                if self.lazy_accept and not local:
+                if self.lazy_accept:
                     # Light acceptance: structural, floor/quota and novelty
                     # checks are done; the CP2K verdict is produced lazily in
                     # the background, so a busy slot/RAM never refuses a
                     # result. The pending cap and the acceptance quota are
                     # checked under the lock before the item enters the queue.
+                    # Local results take the same path: no trusted verdict.
                     return self._accept_lazy(template, result, mine, key,
-                                             worker_id)
+                                             worker_id, local=bool(local))
                 self._pending[key] = {
                     "n": int(template["n_atoms"]),
                     "dim": int(template["dim"]), "fingerprint": mine,
@@ -970,13 +990,9 @@ class TemplateService:
                         "fingerprint": mine, "template_hash": key,
                         "local": bool(local),
                         "verify": lambda: self.verifier(result)}
-            verdict = None
-            if plan.get("local"):
-                # Our own worker on this computer is trusted: the block is
-                # built from its complete CP2K result, no second run.
-                verdict = self._local_verdict(plan)
-            if verdict is None:
-                verdict = plan["verify"]()
+            # Every result, including this computer's own worker, is checked
+            # by the master's CP2K verifier: there is no trusted-local path.
+            verdict = plan["verify"]()
             return self._accept_commit(plan, verdict)
         finally:
             with self._lock:
@@ -988,7 +1004,7 @@ class TemplateService:
                    if isinstance(item, dict) and item.get("verdict") is None)
 
     def _accept_lazy(self, template: dict, result: dict, mine: dict,
-                     key: str, worker_id: str) -> dict:
+                     key: str, worker_id: str, *, local: bool = False) -> dict:
         """Queue one structurally valid result (called under the lock).
 
         The pending cap is checked before the quota so a busy verifier never
@@ -1008,7 +1024,7 @@ class TemplateService:
             return {"status": "rejected",
                     "problems": [rc.problem(rc.QUOTA, reason)],
                     "code": rc.QUOTA}
-        if not self.queue.add(template, result, mine, None, local=False):
+        if not self.queue.add(template, result, mine, None, local=bool(local)):
             if self.accept_quota_refund is not None:
                 try:
                     self.accept_quota_refund(str(worker_id), charged_at,
@@ -1026,124 +1042,6 @@ class TemplateService:
         self._verify_wake.set()
         return {"status": "queued", "template_hash": key,
                 "pending_verify": True}
-
-    # Tolerance for the isolated-atom map of the first computed block.
-    LOCAL_TOL_EV = 0.02
-
-    def _local_verdict(self, plan: dict) -> dict | None:
-        """Trusted verdict for THIS computer's own worker (loopback request).
-
-        The operator runs the master and the worker on one machine: a second
-        CP2K run would only repeat the run the worker just finished and can
-        keep the node busy for minutes (8 GB nodes even answer busy for lack
-        of RAM). The verdict is built from the worker's complete result
-        (energy, forces, gap, magnetic moment, physical observables) and the
-        uploaded state; the block is still validated by `verify_block` before
-        it is published. Returns None when the result lacks the full DFT data
-        (an old worker) - the caller then falls back to a CP2K verification.
-        """
-        result = plan.get("result") or {}
-        template = plan.get("template") or {}
-        try:
-            n_atoms = int(template.get("n_atoms") or 0)
-        except (TypeError, ValueError) as e:
-            log.event(f"[Templates] ! local verdict: bad n_atoms: "
-                      f"{type(e).__name__}: {e}",
-                      event="template.local_bad_n", level="warn")
-            return None
-        if n_atoms <= 0:
-            return None
-        forces = result.get("forces_ev_ang")
-        energy = result.get("energy_ev")
-        if (not isinstance(forces, list) or len(forces) != n_atoms
-                or not _is_finite_number(energy)):
-            return None
-        for row in forces:
-            if (not isinstance(row, list) or len(row) != 3
-                    or not all(_is_finite_number(x) for x in row)):
-                return None
-        out_dir = str(self.cfg.get("output_dir") or "")
-        sha = str(result.get("state_sha256") or "").lower()
-        path = state_files.incoming_path(out_dir, sha) if out_dir else None
-        if path is None:
-            return {"valid": False,
-                    "reason": "no state file uploaded for this result",
-                    "code": rc.BLOCK_STATE}
-        try:
-            checked_sha = chain_mod.sha256_file(path)
-        except OSError:
-            return {"valid": False,
-                    "reason": "the state file is unreadable",
-                    "code": rc.BLOCK_STATE}
-        if checked_sha != sha:
-            return {"valid": False,
-                    "reason": "the state file does not match its hash",
-                    "code": rc.BLOCK_STATE}
-        props = result.get("props")
-        if not isinstance(props, dict):
-            props = {}
-        gap = result.get("gap")
-        mag = result.get("mag")
-        eh = result.get("energy_hartree")
-        if not _is_finite_number(eh):
-            eh = float(energy) / float(consensus.HARTREE_TO_EV)
-        iso_map = None
-        e_iso = None
-        try:
-            cfg = dict(self.cfg)
-            if genesis_mod.first_computed(cfg):
-                iso_map, why = acceptance.check_isolated_atoms(
-                    cfg, result.get("e_isolated_atom"),
-                    tol=self.LOCAL_TOL_EV)
-                if why:
-                    return {"valid": False, "reason": why,
-                            "code": rc.DFT_BINDING}
-                e_iso = acceptance.mean_iso(
-                    iso_map, cfg.get("composition") or {})
-            else:
-                e_iso = acceptance.e_iso_from_chain(chain_mod, cfg)
-        except Exception as e:  # noqa: BLE001 - fall back to the CP2K check
-            log.event(f"[Templates] ! local verdict fell back to CP2K: "
-                      f"{type(e).__name__}: {e}",
-                      event="template.local_fallback", level="warn")
-            return None
-        e_bind = ((e_iso * n_atoms - float(energy)) / n_atoms
-                  if e_iso is not None else None)
-        scf = result.get("scf")
-        if not isinstance(scf, dict):
-            scf = {"converged": True, "steps": result.get("scf_steps")}
-        verdict = {
-            "valid": True,
-            "reason": "",
-            "elapsed": 0.0,
-            "geometry_verified": False,
-            "geometry_policy": "worker",
-            "energy_ev": float(energy),
-            "energy_hartree": float(eh),
-            "forces_ev_ang": forces,
-            "gap": gap if _is_finite_number(gap) else None,
-            "mag": mag if _is_finite_number(mag) else None,
-            "props": props,
-            "e_isolated_atom": e_iso,
-            "e_isolated_atom_map": iso_map,
-            "e_binding_per_atom": e_bind,
-            "state": {"submitted": {}, "sysinfo": {}, "scf": scf,
-                      "props": props,
-                      "restart": {"mentioned": False, "read_ok": True,
-                                  "fallback": False, "configured": False,
-                                  "warnings": []}},
-            "s_master": None,
-            "deep_checked": False,
-            "trusted_local": True,
-            "state_sha256": checked_sha,
-        }
-        log.event(f"[Templates] local worker verdict for "
-                  f"{str(template.get('template_hash'))[:12]}...: "
-                  f"trusted, no second CP2K run",
-                  event="template.local_trusted",
-                  template_hash=str(template.get("template_hash") or ""),
-                  n_atoms=n_atoms)
-        return verdict
 
     def _accept_begin(self, body, worker_id: str):
         """Phase 1 (under the lock): shape, cheap gates, preparing marker.

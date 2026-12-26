@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""The local worker's trust token: a secret of this machine, not of the wire.
+"""The local worker's identifying token: a secret of this machine, not of the wire.
 
-The master accepts its own worker's template result without a second CP2K run
-when the request arrives over loopback. Loopback alone is not enough when a
-same-host TCP forwarder without X-Forwarded-* headers (nginx without
-proxy_set_header, socat, an SSH tunnel, --network host) passes an external
-client: it would arrive from 127.0.0.1 too. The token file in
+The master recognises its own worker's request over loopback (queue priority
+and the local verification hold). It does NOT skip CP2K: every result, local
+or remote, is verified by the master's CP2K verifier. Loopback alone is not
+enough when a same-host TCP forwarder without X-Forwarded-* headers (nginx
+without proxy_set_header, socat, an SSH tunnel, --network host) passes an
+external client: it would arrive from 127.0.0.1 too. The token file in
 <results>/node/local_worker.token is readable only on this machine (0600); the
 worker sends it in X-Local-Token, which a forwarder cannot invent. A missing or
-wrong token simply means "remote": the result is verified with CP2K as usual.
+wrong token simply means "remote": the result is still verified with CP2K.
 """
 
 import hmac

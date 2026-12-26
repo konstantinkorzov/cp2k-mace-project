@@ -54,8 +54,9 @@ class TemplateContext:
         self.is_trusted = is_trusted
         self.client_ip = client_ip
         self.is_loopback = is_loopback
-        # The local worker's trust token (local_token.py). Empty disables the
-        # local trust completely: every result goes through CP2K.
+        # The local worker's identifying token (local_token.py): it marks the
+        # request as this computer's own worker for queue priority only. Every
+        # result, local included, goes through the master's CP2K verifier.
         self.local_token = str(local_token or "")
 
 
@@ -97,12 +98,13 @@ def _disabled() -> HTTPException:
 def _is_local(request) -> bool:
     """Is this request from this computer's own worker (loopback + token)?
 
-    Such a worker is trusted: its result is prioritized and accepted without
-    a second CP2K run. Loopback alone is not enough: a same-host forwarder
-    without proxy headers would make an external client look local, so the
-    worker must also present the secret of <results>/node/local_worker.token
-    in X-Local-Token (local_token.py). A proxy cannot read the file, a broken
-    probe or a missing token means no (fail closed).
+    Such a worker is only prioritized in the queue; its result is still
+    verified with CP2K by the master like any remote result. Loopback alone is
+    not enough: a same-host forwarder without proxy headers would make an
+    external client look local, so the worker must also present the secret of
+    <results>/node/local_worker.token in X-Local-Token (local_token.py). A
+    proxy cannot read the file, a broken probe or a missing token means no
+    (fail closed).
     """
     if _CTX is None or _CTX.is_loopback is None or request is None:
         return False
