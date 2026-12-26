@@ -13,6 +13,7 @@ No network, no CP2K. Run: python3 test/test_push_fork.py
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ import _v301_chain as v301  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
 from dftnet import chain  # noqa: E402
+from dftnet.master import blobs as blobs_mod  # noqa: E402
 from dftnet.master import forks, push  # noqa: E402
 from dftnet.master import sync as sync_mod  # noqa: E402
 from dftnet.master.http import chain_routes  # noqa: E402
@@ -600,11 +602,115 @@ def sender_tests():
           and "bad block" in res6.get("reason", ""), res6)
 
 
+def staged_blob_cleanup_tests(tmp):
+    """Staged state copies in blobs/ are removed unless the branch is applied."""
+    print("--- staged state blobs: cleanup on refusal, retry and apply ---")
+    stage = os.path.join(tmp, "stg_direct")
+    os.makedirs(os.path.join(stage, "states"), exist_ok=True)
+    state = b"staged-wfn-content" * 8
+    sha = hashlib.sha256(state).hexdigest()
+    with open(os.path.join(stage, "states", f"{sha}.wfn"), "wb") as f:
+        f.write(state)
+    element_dir = os.path.join(tmp, "stg_direct_el")
+    os.makedirs(element_dir, exist_ok=True)
+    published = []
+    fetch = push.staged_blob_fetcher(stage, element_dir, published)
+    path = fetch("push", sha, 2)
+    check("the staged fetcher publishes a copy and records its path",
+          path == os.path.join(element_dir, "blobs", f"{sha}.wfn")
+          and os.path.isfile(path)
+          and published == [f"blobs/{sha}.wfn"], (path, published))
+    published2 = []
+    fetch2 = push.staged_blob_fetcher(stage, element_dir, published2)
+    fetch2("push", sha, 2)
+    check("an already present blob is not recorded for cleanup",
+          published2 == [], published2)
+
+    def run_branch(name, result_for, finish):
+        local_dir = make_chain(tmp, name + "_local", [2, 2])
+        branch_dir = make_chain(tmp, name + "_branch", [4, 2, 2])
+        seen = []
+        done = threading.Event()
+
+        def fake_reorg(peer, ancestor, remote, *, fetch_block=None,
+                       fetch_blob=None):
+            for block in chain.list_blocks(branch_dir):
+                if int(block["seq"]) <= ancestor:
+                    continue
+                header = chain.read_header(block["path"])
+                sha = str(header["state_sha256"])
+                seen.append(sha)
+                fetch_blob(peer, sha, int(header["n_atoms"]))
+            done.set()
+            return dict(result_for)
+
+        sync = receiver(local_dir, run_fork_reorg=fake_reorg)
+        ans = sync.push_headers(header_payload(local_dir, branch_dir),
+                                "10.0.0.5")
+        for seq in (2, 3, 4):
+            block_bytes, state_bytes = block_and_state(branch_dir, seq, tmp)
+            sync.push_candidate_block(seq, ans["tip"],
+                                      push.build_bundle(block_bytes,
+                                                        state_bytes),
+                                      "10.0.0.5")
+        finish(done, sync, seen)
+        return local_dir, seen
+
+    def wait_done(done, sync, _seen):
+        check("the branch verification ran",
+              wait_for(lambda: done.is_set()
+                       and sync._fork_running is False))
+
+    def branch_only(local_dir, seen):
+        own = {str(chain.read_header(block["path"])["state_sha256"])
+               for block in chain.list_blocks(local_dir)}
+        return [sha for sha in seen if sha not in own]
+
+    local_r, seen_r = run_branch(
+        "stg_reject", {"accepted": 0, "errors": ["block 2: rejected"]},
+        wait_done)
+    blobs_r = chain.blobs_dir(local_r)
+    new_r = branch_only(local_r, seen_r)
+    check("a rejected branch leaves no staged state blob in blobs/",
+          bool(new_r) and all(not os.path.exists(os.path.join(blobs_r,
+                                                             s + ".wfn"))
+                              for s in new_r), (new_r, os.listdir(blobs_r)))
+    book = blobs_mod.app_blobs()
+    check("the staged blobs of a rejected branch are not pinned as used",
+          bool(new_r) and all(f"blobs/{s}.wfn" not in book.used
+                              for s in new_r), (new_r, list(book.used)))
+
+    def check_busy(done, sync, _seen):
+        wait_for(lambda: done.is_set() and sync._fork_running is False)
+        check("a busy branch keeps its staged upload for a retry",
+              done.is_set() and sync._fork_running is False
+              and os.path.isdir(sync._cand_root())
+              and len(os.listdir(sync._cand_root())) == 1,
+              sync._cand_root())
+
+    local_b, seen_b = run_branch(
+        "stg_busy", {"accepted": 0, "errors": [], "busy": True}, check_busy)
+    blobs_b = chain.blobs_dir(local_b)
+    new_b = branch_only(local_b, seen_b)
+    check("a busy branch drops its published state copies",
+          bool(new_b) and all(not os.path.exists(os.path.join(blobs_b,
+                                                             s + ".wfn"))
+                              for s in new_b), (new_b, os.listdir(blobs_b)))
+
+    local_a, seen_a = run_branch(
+        "stg_apply", {"accepted": 3, "errors": []}, wait_done)
+    blobs_a = chain.blobs_dir(local_a)
+    check("an applied branch keeps its state blobs",
+          seen_a and all(os.path.exists(os.path.join(blobs_a, s + ".wfn"))
+                         for s in seen_a), (seen_a, os.listdir(blobs_a)))
+
+
 def main():
     push.forks.app_forks().reset()
     tmp = tempfile.mkdtemp(prefix="push_fork_")
     try:
         receiver_tests(tmp)
+        staged_blob_cleanup_tests(tmp)
         sender_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

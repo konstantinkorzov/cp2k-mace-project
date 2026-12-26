@@ -39,6 +39,7 @@ from .. import chain as chain_mod
 from ..core import durable, log
 from ..protocol import consensus
 from ..protocol.hashing import block_id_of
+from . import blobs as blobs_mod
 from . import forks, peer_http
 from . import peers as peer_liveness
 
@@ -302,12 +303,15 @@ def staged_block_reader(stage: str):
     return _fetch_block
 
 
-def staged_blob_fetcher(stage: str, element_dir: str):
+def staged_blob_fetcher(stage: str, element_dir: str,
+                        published: list | None = None):
     """State fetcher for a pushed branch: copies a staged state into blobs/.
 
     The receiver verifies the sha256 again before publishing it to the normal
     blob directory; nothing is fetched over HTTP from the pusher (it may be
-    behind NAT).
+    behind NAT). Every file this call creates is appended to `published` (as
+    `blobs/<sha>.wfn`), so the caller can remove the copies again when the
+    branch is not applied instead of leaving them for the orphan sweep.
     """
     def _fetch_blob(_peer, sha, n_atoms=None):
         sha = str(sha or "")
@@ -334,6 +338,8 @@ def staged_blob_fetcher(stage: str, element_dir: str):
             if chain_mod.state_digest(part, limit) != sha:
                 raise ValueError("staged state sha256 does not match")
             durable.atomic_replace(part, dst)
+            if published is not None:
+                published.append(f"blobs/{sha}.wfn")
         except Exception as e:  # noqa: BLE001
             log.event(f"[Push] ! staged state {sha[:12]} was not published: {e}",
                       event="push.fork_state_failed", level="debug")
@@ -854,11 +860,47 @@ class PushSync:
         t.start()
         return True
 
+    def _drop_staged_blobs(self, published: list[str]) -> None:
+        """Remove staged branch states published into blobs/ but not applied.
+
+        `staged_blob_fetcher` has to publish the states into blobs/ because the
+        precheck (`state_problems`) and the CP2K pass read them by their
+        `state_path`. When the branch is refused, lighter or only kept for a
+        retry, those copies must not stay: they would either be pinned in
+        `used` by the branch verification or survive until the 1800 s orphan
+        sweep. Unmark and delete only files no other owner keeps.
+        """
+        if not published:
+            return
+        book = blobs_mod.app_blobs()
+        element_dir = str(self.cfg.get("output_dir") or "")
+        removed = 0
+        for rel in published:
+            book.mark_unused(rel)
+            with book.lock:
+                still_used = rel in book.used
+            if still_used:
+                continue
+            path = chain_mod.blob_path(element_dir, rel)
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError as e:
+                if os.path.exists(path):
+                    log.event(f"[Push] ! cannot remove staged state {rel}: {e}",
+                              event="push.fork_state_cleanup", level="debug")
+        if removed:
+            log.event(f"[Push] dropped {removed} staged state blob(s) of an "
+                      f"unapplied branch", event="push.fork_blobs_dropped",
+                      removed=removed)
+
     def _fork_reorg_worker(self, tip: str, stage: str, meta: dict) -> None:
         peer = str(meta.get("peer") or "push")
         ancestor = int(meta.get("ancestor") or 0)
         remote = int(meta.get("remote") or 0)
         keep = False
+        applied = False
+        published: list[str] = []
         try:
             if self.run_fork_reorg is None:
                 log.event(f"[Push] {peer}: fork branch {ancestor + 1}..{remote} "
@@ -867,10 +909,12 @@ class PushSync:
                 return
             fetch_block = staged_block_reader(stage)
             fetch_blob = staged_blob_fetcher(stage,
-                                             str(self.cfg["output_dir"]))
+                                             str(self.cfg["output_dir"]),
+                                             published)
             result = self.run_fork_reorg(
                 peer, ancestor, remote,
                 fetch_block=fetch_block, fetch_blob=fetch_blob) or {}
+            applied = bool(result.get("accepted"))
             keep = bool(result.get("busy") or result.get("budget_exceeded"))
             errors = result.get("errors") or []
             if not keep and any(": system:" in str(err) for err in errors):
@@ -893,6 +937,8 @@ class PushSync:
                       f"{peer}: {e}", event="push.fork_error", level="warn",
                       peer=peer)
         finally:
+            if not applied:
+                self._drop_staged_blobs(published)
             with self._fork_lock:
                 if keep:
                     now = time.time()

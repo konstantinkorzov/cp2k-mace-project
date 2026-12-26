@@ -136,8 +136,12 @@ arrives. Step 6 is the heavy CP2K check and is done lazily: the result enters
 the queue with no verdict yet, a background verifier runs CP2K in a
 verification slot, and a block is written only after the verdict PASS (a proven
 refusal drops the queued item). A busy slot or low RAM therefore never refuses
-the worker's result. Accepted results are re-checked against the fresh chain
-before assembly. The worker client transfers a result to another master in case
+the worker's result. The acceptance quota (per worker, IP and node, with the
+Sybil pool for new keys) is charged when the result enters the queue, not at
+the lazy CP2K run, and at most `LAZY_PENDING_MAX` (64) results may wait without
+a verdict: a further result is answered busy before any quota is spent, so a
+busy verifier cannot be used to grow the queue without bound. Accepted results
+are re-checked against the fresh chain before assembly. The worker client transfers a result to another master in case
 of a busy, unreachable, unauthorised or transiently refusing master without
 recomputation: the outbox retains the local state file, and each master
 receives its own upload (ticket and session).
@@ -215,7 +219,10 @@ chain pass the same work gate — a structural precheck of the whole branch
 without state blobs, byte binding, CP2K verification from the tip downward, and
 rollback to the ancestor only after a verified work win. A missing state blob is
 a peer fault: the peer is quarantined, faults are counted per branch (tip
-`block_id`), and after the limit the branch is rolled back or restored.
+`block_id`), and after the limit the branch is rolled back or restored. State
+files of a pushed branch that were copied into `blobs/` by the staged fetcher
+are removed again (and unpinned) when the branch is refused, lighter or kept
+only for a retry; only states referenced by the applied chain remain.
 
 **Wallet finality** is local policy rather than consensus: `dft_finality` in
 `src/wallet.json` (`block`/`warn`/`off`). A UTXO is final when the block that

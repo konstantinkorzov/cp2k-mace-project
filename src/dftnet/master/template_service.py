@@ -71,11 +71,19 @@ class TemplateService:
     # Lazy verification of light-accepted results: how long the background
     # thread waits before retrying a busy slot / RAM guard.
     VERIFY_RETRY_SEC = 30.0
+    # Light acceptance: how many results without a CP2K verdict may wait in
+    # the queue at once. A busy verifier slot must not let a flood of
+    # structurally valid results grow the queue file and its state files
+    # without bound. A full pending set answers busy, so an honest worker
+    # retries later instead of losing its quota token.
+    LAZY_PENDING_MAX = 64
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
                  multiplicity_fn=None, wake_verify=None,
-                 verify_done=None, lazy_accept: bool = False) -> None:
+                 verify_done=None, lazy_accept: bool = False,
+                 accept_quota=None, accept_quota_reason=None,
+                 accept_quota_refund=None, lazy_verifier=None) -> None:
         """Wire the service: one queue, one rule view, one verifier, one writer."""
         self.cfg = cfg
         self.queue = queue
@@ -109,6 +117,14 @@ class TemplateService:
         # Lazy acceptance: structural checks now, CP2K verdict in the
         # background (a busy slot/RAM never refuses the worker's result).
         self.lazy_accept = bool(lazy_accept)
+        # The acceptance quota of a light-accepted result is charged HERE, at
+        # queueing (the CP2K verdict later runs without a second charge in
+        # `lazy_verifier`): without it a flood of structurally valid results
+        # bypassed the hourly/Sybil limits while waiting for the verifier.
+        self.accept_quota = accept_quota
+        self.accept_quota_reason = accept_quota_reason
+        self.accept_quota_refund = accept_quota_refund
+        self.lazy_verifier = lazy_verifier
         self._verify_wake = threading.Event()
         self._verify_thread: threading.Thread | None = None
 
@@ -157,8 +173,9 @@ class TemplateService:
         template = item.get("template") or {}
         key = str(template.get("template_hash") or "")
         result = item.get("result") or {}
+        verifier = self.lazy_verifier or self.verifier
         try:
-            verdict = self.verifier(result)
+            verdict = verifier(result)
         except Exception as e:  # noqa: BLE001 - transport-like probe failure
             log.event(f"[Templates] ! lazy verification of {key[:12]}... "
                       f"failed: {type(e).__name__}: {e}",
@@ -941,18 +958,10 @@ class TemplateService:
                     # Light acceptance: structural, floor/quota and novelty
                     # checks are done; the CP2K verdict is produced lazily in
                     # the background, so a busy slot/RAM never refuses a
-                    # result. The queue holds its size slot until a block is
-                    # written (or a refused verdict drops it).
-                    if not self.queue.add(template, result, mine, None,
-                                          local=False):
-                        self._release(key)
-                        return {"status": "duplicate",
-                                "code": rc.TEMPLATE_DUPLICATE,
-                                "template_hash": key}
-                    self._release(key)
-                    self._verify_wake.set()
-                    return {"status": "queued", "template_hash": key,
-                            "pending_verify": True}
+                    # result. The pending cap and the acceptance quota are
+                    # checked under the lock before the item enters the queue.
+                    return self._accept_lazy(template, result, mine, key,
+                                             worker_id)
                 self._pending[key] = {
                     "n": int(template["n_atoms"]),
                     "dim": int(template["dim"]), "fingerprint": mine,
@@ -972,6 +981,51 @@ class TemplateService:
         finally:
             with self._lock:
                 self._preparing.discard(key)
+
+    def _lazy_pending_count(self) -> int:
+        """Queued results that still wait for a lazy CP2K verdict."""
+        return sum(1 for item in self.queue.items()
+                   if isinstance(item, dict) and item.get("verdict") is None)
+
+    def _accept_lazy(self, template: dict, result: dict, mine: dict,
+                     key: str, worker_id: str) -> dict:
+        """Queue one structurally valid result (called under the lock).
+
+        The pending cap is checked before the quota so a busy verifier never
+        burns a worker's hourly token. The quota is charged once here; a
+        duplicate detected at insertion returns the token. The CP2K verdict
+        runs later in `lazy_verifier` without charging again.
+        """
+        if self._lazy_pending_count() >= self.LAZY_PENDING_MAX:
+            return {"status": "busy",
+                    "reason": "too many results are waiting for verification"}
+        charged_at = time.time()
+        if self.accept_quota is not None and not self.accept_quota(
+                str(worker_id)):
+            reason = ("acceptance quota exhausted"
+                      if self.accept_quota_reason is None
+                      else str(self.accept_quota_reason() or "quota"))
+            return {"status": "rejected",
+                    "problems": [rc.problem(rc.QUOTA, reason)],
+                    "code": rc.QUOTA}
+        if not self.queue.add(template, result, mine, None, local=False):
+            if self.accept_quota_refund is not None:
+                try:
+                    self.accept_quota_refund(str(worker_id), charged_at,
+                                             time.time())
+                except Exception as e:  # noqa: BLE001 - keep the refusal
+                    log.event(f"[Templates] ! quota refund failed: "
+                              f"{type(e).__name__}: {e}",
+                              event="template.quota_refund_failed",
+                              level="warn")
+            self._release(key)
+            return {"status": "duplicate",
+                    "code": rc.TEMPLATE_DUPLICATE,
+                    "template_hash": key}
+        self._release(key)
+        self._verify_wake.set()
+        return {"status": "queued", "template_hash": key,
+                "pending_verify": True}
 
     # Tolerance for the isolated-atom map of the first computed block.
     LOCAL_TOL_EV = 0.02

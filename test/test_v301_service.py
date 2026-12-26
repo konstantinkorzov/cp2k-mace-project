@@ -464,6 +464,7 @@ def main():
         element_filter_tests()
         verifier_mode_tests()
         lazy_accept_tests()
+        lazy_quota_tests()
         malformed_template_tests()
         code_tests()
         reservation_cap_tests()
@@ -1118,6 +1119,66 @@ def lazy_accept_tests():
     check("the background verifier thread writes the block",
           bool(h4["assembled"]) and not svc4.queue.items(),
           h4["assembled"])
+
+
+def lazy_quota_tests():
+    """Light acceptance: the acceptance quota and the pending cap."""
+    print("--- light acceptance: quota and pending cap ---")
+    allow = [False]
+    charged = []
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-q", lazy_accept=True,
+                     accept_quota=lambda w: charged.append(w) or False,
+                     accept_quota_reason=lambda: "quota exhausted")
+    out = svc.accept(body_for(make(nonce=601)), "worker-q")
+    check("a light-accepted result is refused when the quota is exhausted",
+          out.get("status") == "rejected" and out.get("code") == rc.QUOTA
+          and not svc.queue.items() and not svc._preparing
+          and charged == ["worker-q"], (out, charged, svc._preparing))
+    check("the quota refusal carries the reason",
+          any("quota exhausted" in str(p) for p in out.get("problems") or ()),
+          out)
+    check("no CP2K run is started for a refused light result",
+          not h["verified"] and not h["assembled"], h)
+
+    charged2 = []
+    lazy_calls = []
+    allow[0] = True
+    svc2, h2 = service(verify=lambda one: {"valid": True},
+                       assemble=lambda item: "block-q2", lazy_accept=True,
+                       accept_quota=lambda w: charged2.append(w) or True,
+                       lazy_verifier=lambda one: lazy_calls.append(one)
+                       or {"valid": True})
+    out2 = svc2.accept(body_for(make(nonce=602)), "worker-q2")
+    check("a light-accepted result charges the quota once at queueing",
+          out2.get("status") == "queued" and charged2 == ["worker-q2"]
+          and len(svc2.queue) == 1, (out2, charged2))
+    check("the lazy CP2K verdict does not charge the quota a second time",
+          svc2._verify_pending_once() and len(lazy_calls) == 1
+          and not h2["verified"] and h2["assembled"], (lazy_calls, h2))
+
+    charged3 = []
+    svc3, h3 = service(
+        verify=lambda one: {"valid": False, "reason": "no",
+                            "code": rc.NOT_CONVERGED},
+        assemble=lambda item: "block-p", lazy_accept=True,
+        accept_quota=lambda w: charged3.append(w) or True)
+    svc3.LAZY_PENDING_MAX = 1
+    out3a = svc3.accept(body_for(make(nonce=603)), "worker-p")
+    out3b = svc3.accept(body_for(make(nonce=604)), "worker-p")
+    check("a full pending set answers busy instead of queueing",
+          out3a.get("status") == "queued" and out3b.get("status") == "busy"
+          and "waiting for verification" in str(out3b.get("reason")),
+          (out3a, out3b))
+    check("the pending cap refuses before charging the quota",
+          charged3 == ["worker-p"] and len(svc3.queue) == 1,
+          (charged3, len(svc3.queue)))
+    done = svc3._verify_pending_once()
+    out3c = svc3.accept(body_for(make(nonce=604)), "worker-p")
+    check("a finished lazy verdict frees a pending slot",
+          done and out3c.get("status") == "queued"
+          and len(svc3.queue) == 1 and charged3 == ["worker-p", "worker-p"],
+          (done, out3c, charged3, svc3.queue.items()))
 
 
 def element_filter_tests():

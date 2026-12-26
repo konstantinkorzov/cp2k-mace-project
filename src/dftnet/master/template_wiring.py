@@ -48,7 +48,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         quota_reason=quota.reason_text,
         quota_refund=getattr(quota, "refund", None))
 
-    def verify(result: dict) -> dict:
+    def verify_impl(result: dict, *, charge_quota: bool) -> dict:
         """CP2K check of a submitted template result (the master's own run)."""
         payload = dict(result)
         template = result["template"]
@@ -63,9 +63,18 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             int(task["n_atoms"]), cfg)
         try:
             with slots.take():
-                return verify_ctx(verify_cfg, task, payload, None, "ready")
+                return verify_ctx(verify_cfg, task, payload, None,
+                                  "ready" if charge_quota else None)
         except verification.Busy as busy:
             return {"valid": False, "busy": True, "reason": str(busy)}
+
+    def verify(result: dict) -> dict:
+        """CP2K check that also charges the acceptance quota (sync path)."""
+        return verify_impl(result, charge_quota=True)
+
+    def verify_lazy(result: dict) -> dict:
+        """CP2K check of a light-accepted result: quota charged at queueing."""
+        return verify_impl(result, charge_quota=False)
 
     def assemble(item: dict):
         """Turn one queued template result into a block (None on refusal)."""
@@ -100,11 +109,21 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
                       f"{type(e).__name__}: {e}",
                       event="template.local_token_failed", level="warn")
 
+    quota_ok = getattr(quota, "ok", None)
+    quota_reason = getattr(quota, "reason_text", None)
+    quota_refund = getattr(quota, "refund", None)
     _service = TemplateService(
         cfg=cfg, queue=make_queue(cfg), rules=rules, verifier=verify,
         assemble=assemble, charge=int(cfg.get("charge") or 0),
         multiplicity_fn=lambda n: acceptance.effective_multiplicity(n, cfg),
-        lazy_accept=True)
+        lazy_accept=True,
+        accept_quota=(None if quota_ok is None else
+                      (lambda worker_id: quota_ok(worker_id, "ready"))),
+        accept_quota_reason=quota_reason,
+        accept_quota_refund=(None if quota_refund is None else
+                             (lambda worker_id, since, until:
+                              quota_refund(worker_id, "ready", since, until))),
+        lazy_verifier=verify_lazy)
     _service.start_verify_worker()
     _CURRENT_SERVICE = _service
 
