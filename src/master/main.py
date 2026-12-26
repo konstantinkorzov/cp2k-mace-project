@@ -90,6 +90,7 @@ from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
 from dftnet.master import push as push_mod
 from dftnet.master import states as state_files
+from dftnet.master import verified_cache
 from dftnet.transport import selfinfo
 from dftnet.worker import cp2k as cp2k_runner
 
@@ -652,37 +653,9 @@ FRAMES = frames.app_writer(
 # MASTER NETWORK: chain synchronisation
 # =====================================================================
 PEER_TIMEOUT = 10
-PEER_TOL_ENERGY_EV = 0.02
-# Recomputation uses the same density/CP2K (order tighter than energy).
-PEER_TOL_GAP_EV = 0.01
-PEER_TOL_MAG_UB = 0.05
-PEER_TOL_DIPOLE_DEBYE = 0.01
-# Forces go into the MACE dataset straight from block dft.json, so they are
-# compared too: recomputation from the same wfn gives forces to ~1e-4 eV/Å,
-# the 0.02 tolerance catches tinting and tolerates machine differences.
-PEER_TOL_FORCE_EV_ANG = 0.02
-# Recomputed observables (ip/ea, charges, energy decomposition, max_force)
-# went into history unchecked before audit 14, H-03.
-PEER_TOL_PROP = {
-    "homo_lumo_gap_ev": (PEER_TOL_GAP_EV, "eV"),
-    "gap_alpha_ev": (PEER_TOL_GAP_EV, "eV"), "gap_beta_ev": (PEER_TOL_GAP_EV, "eV"),
-    "magnetic_moment": (PEER_TOL_MAG_UB, "μB"),
-    "ip_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
-    "ea_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
-    "homo_ev": (PEER_TOL_GAP_EV, "eV"),
-    "lumo_ev": (PEER_TOL_GAP_EV, "eV"),
-    "s2": (PEER_TOL_MAG_UB, "S2"),
-    "max_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
-    "rms_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
-    "dipole_total_debye": (PEER_TOL_DIPOLE_DEBYE, "D"),
-    "dipole_debye": (PEER_TOL_DIPOLE_DEBYE, "D"),
-    "mulliken_total_charge": (0.05, "e"),
-    "mulliken_total_spin": (0.05, "μB"),
-    "charges_mulliken": (0.05, "e"),
-    "spins_mulliken": (0.05, "μB"),
-    "energy_components_hartree": (0.001, "Ha"),
-    "energy_components_residual_hartree": (0.001, "Ha"),
-}
+from dftnet.master.verify_policy import (
+    PEER_TOL_ENERGY_EV, PEER_TOL_GAP_EV, PEER_TOL_MAG_UB,
+    PEER_TOL_DIPOLE_DEBYE, PEER_TOL_FORCE_EV_ANG, PEER_TOL_PROP)
 
 
 MAX_CATCHUP_ROUNDS = 10
@@ -757,7 +730,8 @@ def _peer_wiring(*, charge: bool = True, fetch_blob=None) -> peer_blocks.PeerBlo
         slot=VERIFY_SLOTS.take, cp2k_run=verification.master_verify_cp2k,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
         budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT,
-        dft_status=CONFIG.get("dft_status"))
+        dft_status=CONFIG.get("dft_status"),
+        verified_cache=verified_cache.app_cache())
     return wiring
 
 

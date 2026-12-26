@@ -277,6 +277,28 @@ def reward_address(worker_address):
     return worker_address
 
 
+def _remember_verified(cfg: dict, head: dict) -> None:
+    """Remember a block whose CP2K verdict this node accepted (verified cache).
+
+    Called after a block is written with status verified; the cache survives
+    later reorgs, so returning to the same branch does not need CP2K again.
+    The verifier fingerprint inside the cache makes old entries unusable after
+    a CP2K build/config/tolerance change.
+    """
+    block_id = str((head or {}).get("block_id") or "")
+    element_dir = str(cfg.get("output_dir") or "")
+    if not block_id or not element_dir or not cfg.get("cp2k_build"):
+        return
+    try:
+        from . import verified_cache
+        verified_cache.app_cache().remember(
+            element_dir, cfg, block_id, source="local")
+    except Exception as e:  # noqa: BLE001 - cache failure never fails the block
+        log.event(f"[Cache] ! cannot remember verified block "
+                  f"{block_id[:12]}...: {e}",
+                  event="verified_cache.remember_failed", level="warn")
+
+
 def _record_block(cfg: dict, chain_mod: Any, seq: int, n_atoms: int, *,
                   template_hash: str | None = None,
                   geom_version: int | None = None) -> None:
@@ -558,6 +580,7 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
     if path and status is not None:
         head = chain_mod.list_blocks(cfg["output_dir"])[-1]
         status.mark(head["seq"], head.get("block_id"), True, source="local")
+        _remember_verified(cfg, head)
     if info is not None:
         info["block"] = path
         info["seq"] = int(seq)
@@ -813,6 +836,7 @@ class BlockWriter:
             head = self.chain_mod.list_blocks(self.cfg["output_dir"])[-1]
             status.mark(head["seq"], head.get("block_id"), True,
                         source="local")
+            _remember_verified(self.cfg, head)
         return path
 
 

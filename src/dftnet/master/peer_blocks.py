@@ -57,6 +57,7 @@ class PeerBlockContext:
     tol_prop: dict
     tol_force_ev_ang: float
     dft_status: Any = None
+    verified_cache: Any = None
 
 
 def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
@@ -283,59 +284,94 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does
             # not converge and ANY peer block is rejected - a two-master network
             # never syncs. materialize_blob returns the uncompressed path.
-            try:
-                t_run = time.perf_counter()
-                res = acceptance.peer_recompute(
-                    cfg, chain_mod, dft, header, element_dir=element_dir,
-                    expected_n=n_atoms,
-                    verify=lambda coords, raw, run_cfg: ctx.peer_run(
-                        peer, seq, coords, raw, run_cfg))
-            except chain_mod.BlobTooBig as e:
-                ctx.bad_peer(peer, f"state blob: {e}")
-                return False, [f"state blob: {e}"]
-            except ctx.verify_busy as busy:
-                return False, [f"busy: {busy}"]
-            # Paper metrics: one restart of CP2K from the block's own state.
-            profile = header.get("cp2k_params")
-            solver = "OT"
-            if isinstance(profile, dict):
-                solver = str(profile.get("scf_solver") or "OT").upper()
-            scf_run = res.get("scf") if isinstance(res.get("scf"), dict) else {}
-            cp2k_sec = res.get("elapsed")
-            if isinstance(cp2k_sec, (int, float)):
-                cp2k_sec = round(float(cp2k_sec), 3)
-            metrics.record(element_dir, "verify.peer",
-                           scope=("peer" if write else "branch"), seq=seq,
-                           peer=str(peer), n_atoms=n_atoms,
-                           solver=solver, ok=bool(res.get("ok")),
-                           elapsed_sec=round(time.perf_counter() - t_run, 3),
-                           cp2k_sec=cp2k_sec,
-                           scf_steps=scf_run.get("steps", res.get("scf_steps")),
-                           scf_converged=scf_run.get("converged"),
-                           reason=(str(res.get("reason") or "")[:200] or None))
-            if not res.get("ok"):
-                if res.get("system"):
-                    # A killed CP2K (OOM/SIGKILL) or a timeout is the local
-                    # machine's failure: the peer sent a valid block and the
-                    # block is not judged yet. Do not quarantine; the caller
-                    # retries with backoff.
-                    return False, [f"system: {res.get('reason')}"]
-                ctx.bad_peer(peer, f"DFT check: {res.get('reason')}")
-                return False, [f"DFT check: {res.get('reason')}"]
+            cache = getattr(ctx, "verified_cache", None)
+            block_id = str(header.get("block_id") or "")
+            cached = False
+            if cache is not None and block_id:
+                try:
+                    cached = bool(cache.hit(
+                        element_dir, cfg, block_id,
+                        tol_prop=ctx.tol_prop,
+                        tol_force_ev_ang=ctx.tol_force_ev_ang))
+                except Exception as e:  # noqa: BLE001 - a cache miss is safe
+                    log.event(f"[Cache] ! verified cache read failed for "
+                              f"block {seq}: {e}",
+                              event="verified_cache.read_failed", level="warn",
+                              seq=seq)
+                    cached = False
+            if cached:
+                res = {"ok": True, "cached": True, "elapsed": 0.0}
+                log.event(f"[Peer] block {seq} from {peer}: CP2K result "
+                          f"reused from verified_cache ({block_id[:12]}...)",
+                          event="verify.cache_hit", peer=peer, seq=seq,
+                          block_id=block_id)
+            else:
+                try:
+                    t_run = time.perf_counter()
+                    res = acceptance.peer_recompute(
+                        cfg, chain_mod, dft, header, element_dir=element_dir,
+                        expected_n=n_atoms,
+                        verify=lambda coords, raw, run_cfg: ctx.peer_run(
+                            peer, seq, coords, raw, run_cfg))
+                except chain_mod.BlobTooBig as e:
+                    ctx.bad_peer(peer, f"state blob: {e}")
+                    return False, [f"state blob: {e}"]
+                except ctx.verify_busy as busy:
+                    return False, [f"busy: {busy}"]
+                # Paper metrics: one restart of CP2K from the block's own state.
+                profile = header.get("cp2k_params")
+                solver = "OT"
+                if isinstance(profile, dict):
+                    solver = str(profile.get("scf_solver") or "OT").upper()
+                scf_run = (res.get("scf") if isinstance(res.get("scf"), dict)
+                           else {})
+                cp2k_sec = res.get("elapsed")
+                if isinstance(cp2k_sec, (int, float)):
+                    cp2k_sec = round(float(cp2k_sec), 3)
+                metrics.record(element_dir, "verify.peer",
+                               scope=("peer" if write else "branch"), seq=seq,
+                               peer=str(peer), n_atoms=n_atoms,
+                               solver=solver, ok=bool(res.get("ok")),
+                               elapsed_sec=round(time.perf_counter() - t_run, 3),
+                               cp2k_sec=cp2k_sec,
+                               scf_steps=scf_run.get("steps", res.get("scf_steps")),
+                               scf_converged=scf_run.get("converged"),
+                               reason=(str(res.get("reason") or "")[:200] or None))
+                if not res.get("ok"):
+                    if res.get("system"):
+                        # A killed CP2K (OOM/SIGKILL) or a timeout is the local
+                        # machine's failure: the peer sent a valid block and the
+                        # block is not judged yet. Do not quarantine; the caller
+                        # retries with backoff.
+                        return False, [f"system: {res.get('reason')}"]
+                    ctx.bad_peer(peer, f"DFT check: {res.get('reason')}")
+                    return False, [f"DFT check: {res.get('reason')}"]
 
-            problems, bad = acceptance.recompute_mismatch(
-                dft, res,
-                e_iso=acceptance.e_iso_from_chain(chain_mod, cfg),
-                e_iso_by_element=cfg.get("e_isolated_atom_by_element"),
-                composition=header.get("composition") or cfg.get("composition"),
-                expected_n=n_atoms,
-                tol_energy_ev=consensus.peer_tol_energy_ev(n_atoms),
-                tol_prop=ctx.tol_prop,
-                tol_force_ev_ang=ctx.tol_force_ev_ang)
-            if problems:
-                if bad:
-                    ctx.bad_peer(peer, bad)
-                return False, problems
+                problems, bad = acceptance.recompute_mismatch(
+                    dft, res,
+                    e_iso=acceptance.e_iso_from_chain(chain_mod, cfg),
+                    e_iso_by_element=cfg.get("e_isolated_atom_by_element"),
+                    composition=(header.get("composition")
+                                 or cfg.get("composition")),
+                    expected_n=n_atoms,
+                    tol_energy_ev=consensus.peer_tol_energy_ev(n_atoms),
+                    tol_prop=ctx.tol_prop,
+                    tol_force_ev_ang=ctx.tol_force_ev_ang)
+                if problems:
+                    if bad:
+                        ctx.bad_peer(peer, bad)
+                    return False, problems
+                if cache is not None and block_id:
+                    try:
+                        cache.remember(
+                            element_dir, cfg, block_id, source=str(peer),
+                            tol_prop=ctx.tol_prop,
+                            tol_force_ev_ang=ctx.tol_force_ev_ang)
+                    except Exception as e:  # noqa: BLE001 - the block still stands
+                        log.event(f"[Cache] ! cannot remember block "
+                                  f"{block_id[:12]}...: {e}",
+                                  event="verified_cache.remember_failed",
+                                  level="warn", seq=seq)
 
             if not write:
                 # Verified, not written: the caller owns the bytes and the blob.
@@ -360,10 +396,15 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Master] ! frame export of block {seq}: {e}",
                           event="frames.export_failed", level="warn", seq=seq)
-            log.event(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
-                      f"(E={res['energy_ev']:.6f} eV), block written",
-                      event="peer.block_accepted", peer=peer, seq=seq,
-                      energy_ev=round(float(res["energy_ev"]), 6))
+            if res.get("cached"):
+                log.event(f"[Peer] OK block {seq} from {peer}: verified_cache "
+                          f"hit, block written",
+                          event="peer.block_cached", peer=peer, seq=seq)
+            else:
+                log.event(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
+                          f"(E={res['energy_ev']:.6f} eV), block written",
+                          event="peer.block_accepted", peer=peer, seq=seq,
+                          energy_ev=round(float(res["energy_ev"]), 6))
             return True, []
         finally:
             if created_blob and not accepted:
@@ -451,6 +492,7 @@ class PeerBlockWiring:
     timeout_sec: float
     dft_status: Any = None
     memory_probe: Callable[[], int | None] | None = None
+    verified_cache: Any = None
 
     def peer_run(self, peer: str, seq: int, coords, raw_wfn: str,
                  run_cfg: dict, *, charge: bool = True) -> dict:
@@ -489,7 +531,7 @@ class PeerBlockWiring:
             peer_run=functools.partial(self.peer_run, charge=charge),
             blobs=self.blobs, verify_busy=self.verify_busy,
             tol_prop=self.tol_prop, tol_force_ev_ang=self.tol_force_ev_ang,
-            dft_status=self.dft_status)
+            dft_status=self.dft_status, verified_cache=self.verified_cache)
 
     def accept(self, peer: str, seq: int, head: str,
                block_bytes: bytes, *, verify_dft: bool = True,
