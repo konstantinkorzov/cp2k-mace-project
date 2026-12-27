@@ -379,6 +379,18 @@ function main() {
             check('trusted masters render as a hosts list field',
                 /data-key="trusted_masters"[^>]*data-type="hosts"/.test(
                     (box && box.innerHTML) || ''));
+            const masterHtml = (box && box.innerHTML) || '';
+            for (const hidden of ['cp2k_profile', 'template_geometry_version',
+                'enable_templates', 'auto_snapshot', 'dim_policy',
+                'system.composition', 'system.name', 'port']) {
+                check('master settings hide internal field ' + hidden,
+                    !masterHtml.includes(`data-key="${hidden}"`));
+            }
+            check('operator fields remain: peers, trusted masters, timeouts',
+                ['peers', 'trusted_masters', 'verbose_cp2k',
+                 'cp2k_timeout_sec', 'task_timeout_sec']
+                    .every((k) => masterHtml.includes(`data-key="${k}"`)),
+                masterHtml.slice(0, 300));
         });
         const loadWorker = t.loadWorkerForm().then(() => {
             const wbox = good.document.getElementById('cfg-worker');

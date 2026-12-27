@@ -2704,11 +2704,15 @@ function fillWalletMasters() {
 
 /* ==================== settings (src/config.json) ==================== */
 
-// The system block is set by the element preset above; composite systems are
-// edited in config.json. These settings stay out of the master tab: the element
-// preset and the chain data define them.
-const HIDDEN_IN_MASTER = ['system', 'charge', 'multiplicity',
-  'coinbase_confirmations'];  // wallet policy - edited on the Wallet tab
+// Only operator-facing master settings are shown here. Everything else
+// (system composition, CP2K profile, geometry/template versions, dim policy,
+// legacy switches, snapshot accelerator, port duplicate of the launch form)
+// stays in src/config.json for advanced/CLI use. A whitelist keeps a new
+// technical config key from leaking into the panel.
+const MASTER_VISIBLE = new Set([
+  'language', 'peers', 'trusted_masters', 'verbose_cp2k',
+  'cp2k_timeout_sec', 'task_timeout_sec',
+]);
 const HIDDEN_CLUSTER = new Set();
 
 const CONFIG_META = {
@@ -2716,15 +2720,6 @@ const CONFIG_META = {
     label: 'Language',
     help: 'Panel and master language (en or ru). The choice is saved in ' +
       'config.json and in the browser cookie; a running master picks it up on restart.',
-  },
-  charge: {
-    label: 'Charge',
-    help: 'Total charge of the system (0 = neutral). It is part of the block header.',
-  },
-  multiplicity: {
-    label: 'Multiplicity',
-    help: 'Legacy field, ignored for template blocks: the consensus rule '
-      + 'derives multiplicity 2S+1 from composition, chemistry, charge and n.',
   },
   port: {
     label: 'Port',
@@ -2752,12 +2747,6 @@ const CONFIG_META = {
   task_timeout_sec: {
     label: 'Task timeout, s',
     help: 'Hard limit on holding a task by a worker, seconds. Must exceed the CP2K timeout.',
-  },
-  template_geometry_version: {
-    label: 'Template geometry version',
-  },
-  cp2k_profile: {
-    label: 'CP2K profile (JSON)',
   },
 };
 
@@ -3039,20 +3028,6 @@ function clusterSection(cluster, presetKey) {
   return html;
 }
 
-function systemSection(system) {
-  const value = (system && system.value) || system || {};
-  const helps = value.help || {};
-  let html = `<div class="cfg-section"><h3>${esc(t('System'))}</h3>`
-    + `<div class="muted">${esc(t('Changing the system starts another chain. For a simple element use the preset above; composite systems can be edited here.'))}</div>`;
-  for (const key of Object.keys(value)) {
-    if (key === 'help' || key === 'atom_diameter') continue;
-    html += configField(`system.${key}`, value[key],
-      (typeof helps === 'object' && helps[key]) || '');
-  }
-  html += '</div>';
-  return html;
-}
-
 function wirePreset(box, cfg) {
   const sel = box.querySelector('#cluster-preset');
   const msg = document.getElementById('cfg-master-msg');
@@ -3079,9 +3054,8 @@ function wirePreset(box, cfg) {
 }
 
 function renderConfig(box, cfg) {
-  const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k) && k !== 'cluster');
-  let html = `<div class="cfg-section"><div class="muted">${esc(t('Atom diameter, charge and multiplicity stay in src/config.json; the panel shows the other master settings. Worker execution settings live in src/worker.json (Worker tab).'))}</div></div>`;
-  if (cfg.system) html += systemSection(cfg.system);
+  const keys = Object.keys(cfg).filter((k) => MASTER_VISIBLE.has(k) && k !== 'cluster');
+  let html = `<div class="cfg-section"><div class="muted">${esc(t('Only operator parameters are shown. System composition, CP2K profile, geometry/template versions and other internal settings stay in src/config.json. Worker execution settings live in src/worker.json (Worker tab).'))}</div></div>`;
   html += keys.map((k) => configField(k, cfg[k])).join('');
   if (cfg.cluster) {
     const presetKey = effectivePreset(cfg.cluster);
