@@ -80,6 +80,7 @@ from dftnet.master import (
     state_quota,
     sync,
     template_wiring,
+    trusted_masters,
     tx_gossip,
     tx_pull,
     verification,
@@ -390,7 +391,8 @@ def _catch_up_quick(force: bool = False) -> dict:
         return sync.catch_up_chain(
             busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
             sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
-            max_rounds=MAX_CATCHUP_ROUNDS)
+            max_rounds=MAX_CATCHUP_ROUNDS,
+            is_trusted=lambda p: trusted_masters.is_trusted(CONFIG, p))
     except Exception as e:  # noqa: BLE001
         log.event(f"[Master] ! network catch-up: {e}",
                   event="sync.catchup_error", level="warn")
@@ -797,6 +799,70 @@ TX_PULL = tx_pull.Puller(
     submit=lambda tx: chain_routes.tx_submit(chain_routes.TxSubmit(tx=tx), None))  # type: ignore[arg-type]
 
 
+# Trusted-master CP2K claims for blocks already in this chain: the header is
+# served only with the block, so a block accepted from another peer stayed
+# unverified after the trusted master verified it. One background pass per
+# ping, newest unverified blocks first, bounded by the peer read budget.
+_TRUSTED_CLAIMS_LOCK = threading.Lock()
+_TRUSTED_CLAIMS_ACTIVE = threading.Event()
+_TRUSTED_CLAIMS_LAST = 0.0
+TRUSTED_CLAIMS_MIN_GAP = 5.0
+
+
+def _refresh_trusted_claims_once() -> dict:
+    status = CONFIG.get("dft_status")
+    if status is None:
+        return {"checked": 0, "marked": 0}
+    blocks = chain_mod.list_blocks(CONFIG["output_dir"])
+    total = {"checked": 0, "marked": 0}
+    for peer in list(CONFIG.get("peers") or []):
+        peer = peer_liveness.normalize(peer)
+        if not trusted_masters.is_trusted(CONFIG, peer):
+            continue
+        try:
+            res = sync.refresh_trusted_claims(
+                peer, cfg=CONFIG, blocks=blocks, status=status,
+                fetch_claim=lambda p, s: peer_http.fetch_block_claim(
+                    p, s, element=str(CONFIG.get("element") or "")))
+        except Exception as e:  # noqa: BLE001 - one peer must not stop the node
+            log.event(f"[Peer] {peer}: trusted claim refresh: "
+                      f"{peer_http.short_error(e)}",
+                      event="trusted.claims_error", level="warn", peer=peer)
+            continue
+        total["checked"] += int(res.get("checked") or 0)
+        total["marked"] += int(res.get("marked") or 0)
+    return total
+
+
+def _kick_trusted_claims(min_gap: float = TRUSTED_CLAIMS_MIN_GAP) -> bool:
+    """Start one claim refresh in the background (single-flight + throttle)."""
+    global _TRUSTED_CLAIMS_LAST
+    if not trusted_masters.normalise(CONFIG.get("trusted_masters")):
+        return False
+    if CONFIG.get("dft_status") is None:
+        return False
+    now = time.time()
+    with _TRUSTED_CLAIMS_LOCK:
+        if _TRUSTED_CLAIMS_ACTIVE.is_set():
+            return False
+        if now - _TRUSTED_CLAIMS_LAST < min_gap:
+            return False
+        _TRUSTED_CLAIMS_LAST = now
+        _TRUSTED_CLAIMS_ACTIVE.set()
+
+    def run() -> None:
+        try:
+            _refresh_trusted_claims_once()
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Peer] trusted claim refresh: {e}",
+                      event="trusted.claims_error", level="warn")
+        finally:
+            _TRUSTED_CLAIMS_ACTIVE.clear()
+
+    threading.Thread(target=run, daemon=True, name="trusted-claims").start()
+    return True
+
+
 # The periodic peer work (liveness, gossip, one catch-up thread) is
 # `dftnet.master.peerloop`: the entry point only says how to sync one peer and
 # who to quarantine.
@@ -804,7 +870,7 @@ PEER_LOOP = peerloop.app_loop(
     cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
     bad_peer=_bad_peer, persist_peers=_persist_peers,
     local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake(),  # type: ignore[has-type]
-    pull_tx=TX_PULL.kick)
+    pull_tx=TX_PULL.kick, trusted_claims=_kick_trusted_claims)
 
 
 # Push sync: send our blocks to peers that are behind (see dftnet.master.push).
@@ -919,7 +985,8 @@ admin_routes.use(admin_routes.AdminContext(
     catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
-        max_rounds=MAX_CATCHUP_ROUNDS),
+        max_rounds=MAX_CATCHUP_ROUNDS,
+        is_trusted=lambda p: trusted_masters.is_trusted(CONFIG, p)),
     tr=tr, trf=trf))
 
 

@@ -21,7 +21,13 @@ from ..protocol.block import parse_block_time, validate_header
 from ..protocol.hashing import dft_sha256, tx_root_of
 from . import blobs as blobs_mod
 from . import branch_backup, forks, frames, peer_budget, peer_http, reorg
+from . import trusted_masters as trusted_mod
 from .dft_status import RECENT_WINDOW
+
+# How many unverified blocks one trusted master is asked about per refresh.
+# A ping cycle runs every minute; 30 covers the whole task window at once and
+# stays well below the peer's per-minute read budget (120).
+TRUSTED_CLAIM_BATCH = 30
 
 # One unverified long branch at a time: a second branch kept in memory while
 # the first is being checked would spend the node's CP2K budget twice.
@@ -289,8 +295,59 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         return {"accepted": 0, "errors": [str(e)]}
 
 
+def refresh_trusted_claims(peer: str, *, cfg: dict, blocks: list[dict],
+                           status: Any, fetch_claim: Callable[[str, int], str],
+                           limit: int = TRUSTED_CLAIM_BATCH) -> dict:
+    """Re-read the CP2K claims of a trusted master for blocks we already hold.
+
+    X-CP2K-Verified travels with the block bytes, so it was seen only when the
+    block was downloaded from that peer. Catch-up picks ONE peer of the top
+    height and never runs again once the heights match: a block taken from a
+    peer that does not stamp the header stayed "structural only" even after a
+    trusted master verified the same block. Ask the trusted peer for the header
+    of the newest unverified blocks and accept the claim only for the exact
+    block_id we hold (a branch block gives another id and never matches).
+    """
+    out: dict = {"checked": 0, "marked": 0, "errors": []}
+    if status is None or not trusted_mod.is_trusted(cfg, peer):
+        return out
+    todo: list[tuple[int, str]] = []
+    for b in reversed(list(blocks or [])):
+        seq = int(b.get("seq") or 0)
+        bid = str(b.get("block_id") or "").strip().lower()
+        if seq <= 1 or len(bid) != 64:
+            continue
+        if status.is_verified(seq, bid):
+            continue
+        todo.append((seq, bid))
+        if len(todo) >= max(1, int(limit)):
+            break
+    source = f"trusted:{trusted_mod.host_of(peer)}"
+    for seq, bid in todo:
+        try:
+            claim = str(fetch_claim(peer, seq) or "").strip().lower()
+        except peer_http.PeerRateLimited as e:
+            out["errors"].append(f"block {seq}: {e}")
+            break
+        except Exception as e:  # noqa: BLE001 - one peer must not stop the node
+            out["errors"].append(f"block {seq}: {peer_http.short_error(e)}")
+            break
+        out["checked"] += 1
+        if claim == bid:
+            status.mark(seq, bid, True, source=source,
+                        reason="cp2k claim of a trusted master")
+            out["marked"] += 1
+    if out["marked"]:
+        log.event(f"[Peer] {peer}: {out['marked']} block(s) marked verified "
+                  f"by a trusted master's CP2K claim",
+                  event="trusted.claims", level="info", peer=peer,
+                  marked=out["marked"])
+    return out
+
+
 def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
-                   bad_cooldown: float, max_rounds: int, bad_peers=None) -> dict:
+                   bad_cooldown: float, max_rounds: int, bad_peers=None,
+                   is_trusted: Callable[[str], bool] | None = None) -> dict:
     """Catch up with the longest chain among peers, repeating while one is ahead.
 
     While catching up the master is busy: no new work is issued, so workers carry
@@ -308,7 +365,15 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
         if not heights:
             return {"ok": True, "height": local, "rounds": rounds,
                     "accepted": accepted}
-        peer, remote = max(heights, key=lambda x: x[1])
+        # Among peers at the same top height prefer a trusted master: its block
+        # answer carries the CP2K claim, so the synced blocks are verified
+        # without running CP2K here. The first peer in the list was chosen
+        # before and a peer that does not stamp the header (often first) hid
+        # the trusted master's verification.
+        remote = max(h for _p, h in heights)
+        at_top = [p for p, h in heights if h == remote]
+        peer = next((p for p in at_top
+                     if is_trusted is not None and is_trusted(p)), at_top[0])
         if remote <= local:
             return {"ok": True, "height": local, "rounds": rounds,
                     "accepted": accepted}

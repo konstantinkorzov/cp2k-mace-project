@@ -322,3 +322,38 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
             return BlockBytes(b"".join(chunks), cp2k_verified_id=claimed)
     except requests.RequestException:
         return None
+
+def fetch_block_claim(peer: str, seq: int, *, timeout: float = 10,
+                      element: str | None = None) -> str:
+    """The X-CP2K-Verified claim of a peer's copy of a block, without the body.
+
+    The claim travels only with /chain/block, so a block accepted earlier from
+    another peer never showed it. Read just the response headers with a one-byte
+    Range request: the body is not downloaded, the exact block_id is compared
+    against ours by the caller. Returns "" when the peer makes no claim.
+    """
+    try:
+        if not netpolicy.fetch_allowed(peer):
+            return ""
+        kw = {"params": {"element": str(element)}} if element else {}
+        headers = dict(selfinfo.port_headers() or {})
+        headers["Range"] = "bytes=0-0"
+        r = requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
+                         headers=headers, stream=True, allow_redirects=False,
+                         **kw)
+        try:
+            if r.status_code == 429:
+                raise PeerRateLimited(peer, retry_after_seconds(r))
+            if r.status_code not in (200, 206):
+                return ""
+            claimed = str(r.headers.get("X-CP2K-Verified") or "").strip().lower()
+        finally:
+            close = getattr(r, "close", None)
+            if callable(close):
+                close()
+        if len(claimed) != 64 or any(c not in "0123456789abcdef"
+                                     for c in claimed):
+            return ""
+        return claimed
+    except requests.RequestException:
+        return ""

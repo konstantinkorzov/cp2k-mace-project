@@ -73,7 +73,8 @@ class PeerLoop:
                  liveness: Any = None, bad_peers: Any = None,
                  local_height: Callable[[], int] | None = None,
                  wake_push: Callable[[], None] | None = None,
-                 pull_tx: Callable[[], None] | None = None) -> None:
+                 pull_tx: Callable[[], None] | None = None,
+                 trusted_claims: Callable[[], None] | None = None) -> None:
         self.cfg = cfg
         self.client = client
         self.secure = secure
@@ -90,6 +91,10 @@ class PeerLoop:
         # Mempool pull (dftnet.master.tx_pull): ping -> "what do you hold that
         # we do not?" Optional, so a liveness-only test needs no mempool.
         self.pull_tx = pull_tx
+        # Trusted-master CP2K claims for blocks we already hold: the claim is
+        # only served with the block bytes, so a block accepted from another
+        # peer never showed it. Optional, like the other background hooks.
+        self.trusted_claims = trusted_claims
         # Our own address may arrive from gossip in any form; the identity of
         # the peer (its signed hello) settles it. One sweep, then it is gone.
         self._self_checked = False
@@ -358,6 +363,13 @@ class PeerLoop:
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Peer] tx pull: {e}", event="peer.pull_error",
                           level="warn")
+        if ok and self.trusted_claims is not None:
+            # In the background too: header checks must not delay the ping.
+            try:
+                self.trusted_claims()
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Peer] trusted claims: {e}",
+                          event="trusted.claims_error", level="warn")
         if ahead:
             # A peer is ahead: the existing single-flight catch-up pulls it.
             self.start_sync("peer-height")

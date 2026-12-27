@@ -6,7 +6,9 @@ whose CP2K claim is trusted. A master stamps a block it verified with CP2K
 (`X-CP2K-Verified: <block_id>` on /chain/block, `verified=<block_id>` on push);
 the receiver marks that block verified without running CP2K only when the
 source IP is in its list and the claimed block id equals the block. A peer not
-in the list, or a block without the flag, is verified the usual way.
+in the list, or a block without the flag, is verified the usual way. Because
+the header travels with the block, a block accepted earlier from another peer
+is refreshed from a trusted master on the ping cycle.
 
 No network, no CP2K. Run: python3 test/test_trusted_masters.py
 """
@@ -27,7 +29,8 @@ import _v301_chain as v301  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
-from dftnet.master import dft_status, peer_blocks, peer_http, push  # noqa: E402
+from dftnet.master import (dft_status, peer_blocks, peer_http, peerloop,  # noqa: E402
+                           push, sync as sync_mod)
 from dftnet.master import blocks as block_assembly  # noqa: E402
 from dftnet.master import blobs as blobs_mod  # noqa: E402
 from dftnet.master import config_load, trusted_masters  # noqa: E402
@@ -63,6 +66,9 @@ class Resp:
 
     def __exit__(self, *_exc):
         return False
+
+    def close(self):
+        pass
 
     def iter_content(self, _size):
         yield self._body
@@ -400,6 +406,210 @@ def main():
                   res.get("ok") is True and wiring.calls
                   and wiring.calls[0][2].get("peer_verified") == ids[2],
                   (res, wiring.calls))
+        print("--- 8. fetch_block_claim reads the header, not the body ---")
+        bid = "c" * 64
+        peer_http.netpolicy.fetch_allowed = lambda _url: True
+        seen = {}
+
+        def fake_claim_get(url, **kw):
+            seen.update(kw)
+            return Resp(206, body=b"x", headers={"X-CP2K-Verified": bid})
+
+        peer_http.requests.get = fake_claim_get
+        claim = peer_http.fetch_block_claim(TRUSTED_URL, 7)
+        check("the claim comes from a one-byte Range request",
+              claim == bid and seen.get("headers", {}).get("Range")
+              == "bytes=0-0" and seen.get("stream") is True,
+              (claim, seen))
+        peer_http.requests.get = lambda url, **kw: Resp(
+            200, headers={"X-CP2K-Verified": "not-an-id"})
+        check("a malformed claim is ignored by the probe",
+              peer_http.fetch_block_claim(TRUSTED_URL, 7) == "")
+        peer_http.requests.get = lambda url, **kw: Resp(404)
+        check("a missing block means no claim",
+              peer_http.fetch_block_claim(TRUSTED_URL, 7) == "")
+        peer_http.requests.get = lambda url, **kw: Resp(429)
+        try:
+            peer_http.fetch_block_claim(TRUSTED_URL, 7)
+            rate_raised = False
+        except peer_http.PeerRateLimited:
+            rate_raised = True
+        check("a rate limit is reported, not swallowed", rate_raised)
+
+        print("--- 9. refresh_trusted_claims marks existing blocks ---")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "Cu")
+            blocks, by = make_chain(d, 3)
+            ids = {seq: str(b["block_id"]) for seq, b in by.items()}
+            cfg_t = {"trusted_masters": [TRUSTED_IP]}
+            st = dft_status.DftStatus(d)
+            st.mark(1, ids[1], True, source="local")
+
+            def all_claims(_peer, seq):
+                return ids.get(int(seq), "")
+
+            res = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks, status=st,
+                fetch_claim=all_claims)
+            check("matching claims mark the blocks without CP2K",
+                  res.get("checked") == 2 and res.get("marked") == 2
+                  and st.is_verified(2, ids[2]) is True
+                  and st.is_verified(3, ids[3]) is True
+                  and st.is_trusted(3, ids[3]) is True
+                  and st.cp2k_verified(3, ids[3]) is False,
+                  (res, st.get(2), st.get(3)))
+            check("the record names the trusted host",
+                  str((st.get(3) or {}).get("source"))
+                  == f"trusted:{TRUSTED_IP}", st.get(3))
+            again = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks, status=st,
+                fetch_claim=all_claims)
+            check("verified blocks are not asked about again",
+                  again.get("checked") == 0 and again.get("marked") == 0,
+                  again)
+
+            # wrong block id on one height: only the exact id is accepted
+            d2 = os.path.join(tmp, "Cu2")
+            blocks2, by2 = make_chain(d2, 3)
+            ids2 = {seq: str(b["block_id"]) for seq, b in by2.items()}
+            st2 = dft_status.DftStatus(d2)
+            st2.mark(1, ids2[1], True, source="local")
+
+            def partial_claims(_peer, seq):
+                if int(seq) == 2:
+                    return "f" * 64
+                return ids2.get(int(seq), "")
+
+            res2 = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks2, status=st2,
+                fetch_claim=partial_claims)
+            check("a claim for another block id is not taken",
+                  res2.get("checked") == 2 and res2.get("marked") == 1
+                  and st2.is_verified(2, ids2[2]) is False
+                  and st2.is_verified(3, ids2[3]) is True,
+                  (res2, st2.get(2), st2.get(3)))
+
+            # only the newest unverified blocks are checked in one pass
+            d3 = os.path.join(tmp, "Cu3")
+            blocks3, by3 = make_chain(d3, 4)
+            ids3 = {seq: str(b["block_id"]) for seq, b in by3.items()}
+            st3 = dft_status.DftStatus(d3)
+            st3.mark(1, ids3[1], True, source="local")
+            calls = []
+
+            def newest_first(_peer, seq):
+                calls.append(int(seq))
+                return ids3.get(int(seq), "")
+
+            res3 = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks3, status=st3,
+                fetch_claim=newest_first, limit=1)
+            check("a pass checks the newest unverified block first",
+                  res3.get("marked") == 1 and calls == [4]
+                  and st3.is_verified(4, ids3[4]) is True
+                  and st3.is_verified(3, ids3[3]) is False,
+                  (res3, calls, st3.get(4)))
+
+            # a peer outside the trust list is never asked
+            calls.clear()
+
+            def counting_claims(_peer, seq):
+                calls.append(int(seq))
+                return ids3.get(int(seq), "")
+
+            res4 = sync_mod.refresh_trusted_claims(
+                "http://10.0.0.9:8000", cfg=cfg_t, blocks=blocks3,
+                status=st3, fetch_claim=counting_claims)
+            check("only a trusted master's claim is checked",
+                  res4.get("checked") == 0 and res4.get("marked") == 0
+                  and calls == [], (res4, calls))
+
+            # a rate-limited peer stops the pass without losing matches
+            d4 = os.path.join(tmp, "Cu4")
+            blocks4, by4 = make_chain(d4, 2)
+            ids4 = {seq: str(b["block_id"]) for seq, b in by4.items()}
+            st4 = dft_status.DftStatus(d4)
+            st4.mark(1, ids4[1], True, source="local")
+
+            def limited(_peer, _seq):
+                raise peer_http.PeerRateLimited(TRUSTED_URL, 5.0)
+
+            res5 = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks4, status=st4,
+                fetch_claim=limited)
+            check("a 429 stops the pass quietly",
+                  res5.get("checked") == 0 and res5.get("marked") == 0
+                  and bool(res5.get("errors"))
+                  and st4.is_verified(2, ids4[2]) is False,
+                  (res5, st4.get(2)))
+
+        print("--- 10. catch_up_chain prefers a trusted master on a tie ---")
+        chosen = []
+
+        def fake_sync(peer):
+            chosen.append(peer)
+            return {"ok": True, "accepted": 1}
+
+        heights = [("http://10.0.0.200:8000", 5), (TRUSTED_URL, 5)]
+        out = sync_mod.catch_up_chain(
+            busy=SimpleNamespace(set=lambda: None, clear=lambda: None),
+            local_head=lambda: (2, "h" * 64),
+            peer_heights=lambda: list(heights),
+            sync_from_peer=fake_sync, bad_cooldown=300, max_rounds=1,
+            bad_peers=SimpleNamespace(mark=lambda *a: None, bad=lambda *a: False),
+            is_trusted=lambda p: p == TRUSTED_URL)
+        check("the trusted master is picked among equal top heights",
+              chosen == [TRUSTED_URL] and out.get("height") == 2,
+              (chosen, out))
+        chosen.clear()
+        sync_mod.catch_up_chain(
+            busy=SimpleNamespace(set=lambda: None, clear=lambda: None),
+            local_head=lambda: (2, "h" * 64),
+            peer_heights=lambda: list(heights),
+            sync_from_peer=fake_sync, bad_cooldown=300, max_rounds=1,
+            bad_peers=SimpleNamespace(mark=lambda *a: None, bad=lambda *a: False))
+        check("without a trust list the first top peer is kept",
+              chosen == ["http://10.0.0.200:8000"], chosen)
+
+        print("--- 11. the ping loop kicks the trusted claim refresh ---")
+        kicked = []
+        saved_get_pl = peer_http.get
+        try:
+            peer_http.get = lambda url, **kw: SimpleNamespace(
+                status_code=200, json=lambda: {"element": "Cu", "height": 1})
+
+            class _Liv:
+                def mark_ok(self, _u):
+                    pass
+
+                def mark_fail(self, _u):
+                    pass
+
+                def last_ok(self, _u):
+                    return 0.0
+
+                def is_alive(self, _u, _now, _sec, _fails):
+                    return True
+
+            loop = peerloop.PeerLoop(
+                {"peers": [TRUSTED_URL], "element": "Cu",
+                 "results_root": tempfile.gettempdir()},
+                client=lambda: None, secure=None,
+                sync_one=lambda _p: {"ok": True, "accepted": 0},
+                bad_peer=lambda *_a: None,
+                persist_peers=lambda _p: None,
+                liveness=_Liv(),
+                bad_peers=SimpleNamespace(bad=lambda *a: False,
+                                          mark=lambda *a: None),
+                local_height=lambda: 1,
+                trusted_claims=lambda: kicked.append("refresh"))
+            loop._self_checked = True
+            res = loop.ping_peers()
+            check("a successful ping triggers the trusted claim refresh",
+                  res.get("alive") == 1 and kicked == ["refresh"], (res, kicked))
+        finally:
+            peer_http.get = saved_get_pl
+
     finally:
         peer_http.requests.get = saved_get
         peer_http.netpolicy.fetch_allowed = saved_allowed
