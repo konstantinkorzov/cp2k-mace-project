@@ -52,6 +52,7 @@ from ..protocol.tx import (
     witness_public_key,
 )
 from ..protocol.wire import WireError
+from . import checkpoints as chain_checkpoints
 from . import index as chain_index
 from . import novelty, utxo_commit, utxo_trie
 from . import schedule as chain_schedule
@@ -699,6 +700,9 @@ def _verify_block(element_dir: str, block_path: str,
                                     time_window=time_window,
                                     now_sec=now_sec,
                                     allowed_bases=allowed_bases))
+    cp_problem = chain_checkpoints.mismatch_problem(header)
+    if cp_problem is not None:
+        problems.append(cp_problem)
     if expected_prev is not None and header.get("prev_id") != expected_prev:
         problems.append(rc.problem(rc.BLOCK_ID,
                                    "prev_id does not match the local chain head"))
@@ -861,6 +865,11 @@ def verify_chain(element_dir: str, system: str | None = None,
     # verify_chain is declared an independent tool, and index corruption must not
     # change the set of blocks checked (audit 10, L3).
     blocks = blocks_on_disk(element_dir)
+    # A pinned checkpoint whose block-hash chain 1..H matches makes the prefix
+    # trusted by its hashes: the .wfn files and the geometry redraw of those
+    # blocks are not needed. A mismatch trusts nothing.
+    cp_match = chain_checkpoints.verify_prefix(element_dir, blocks=blocks)
+    trusted_prefix = int(cp_match["height"]) if cp_match.get("matched") else 0
     problems = []
     utxo: dict = {}
     trie_state: utxo_trie.Trie | None = utxo_trie.Trie()
@@ -902,6 +911,11 @@ def verify_chain(element_dir: str, system: str | None = None,
         # verify_chain is the only repair tool after disk corruption
         # (audit 8, M1).
         try:
+            cp_problem = chain_checkpoints.mismatch_problem(header)
+            if cp_problem is not None:
+                problems.append(rc.problem(
+                    getattr(cp_problem, "code", rc.BLOCK_CHECKPOINT),
+                    f"{b['name']}: {cp_problem}"))
             problems.extend(_labelled(b["name"], validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 prev_time=prev_t,
@@ -992,7 +1006,9 @@ def verify_chain(element_dir: str, system: str | None = None,
                 # The same checks as at acceptance: the history repair tool must not be
                 # weaker than acceptance (audit 9, M1).
                 problems.extend(_labelled(b["name"],
-                                          _dft_problems(header, dft, deep=deep)))
+                                          _dft_problems(
+                                              header, dft,
+                                              deep=deep and int(b["seq"]) > trusted_prefix)))
                 if is_v301:
                     v301, mine = novelty.block_problems(
                         header, dft, counts=v301_counts,
@@ -1008,7 +1024,11 @@ def verify_chain(element_dir: str, system: str | None = None,
             rel = header.get("state_path")
             if isinstance(rel, str) and rel:
                 used_blobs.add(rel)
-            if not sha or not rel:
+            if b["seq"] <= trusted_prefix:
+                # checkpoint-trusted prefix: the hash chain is checked by
+                # verify_prefix; its .wfn files are not needed on this node.
+                pass
+            elif not sha or not rel:
                 problems.append(rc.problem(
                     rc.BLOCK_STATE,
                     f"{b['name']}: no state_sha256/state_path"))

@@ -25,6 +25,7 @@ import threading
 import time
 
 from .. import chain as chain_mod
+from ..chain import checkpoints as chain_checkpoints
 from ..core import log
 from . import branch_backup, verification
 from .dft_status import RECENT_WINDOW
@@ -188,6 +189,14 @@ class LazyVerifier:
         blocks = self._blocks_now()
         if not blocks:
             return
+        # A prefix that matches a pinned checkpoint is trusted by its block
+        # hashes: never spend CP2K on it.
+        try:
+            chain_checkpoints.apply_status(self.cfg["output_dir"], status,
+                                           blocks=blocks)
+        except Exception as e:  # noqa: BLE001 - checkpoint is an accelerator
+            log.event(f"[Checkpoint] ! lazy verifier: {e}",
+                      event="chain.checkpoint_error", level="warn")
         # Genesis has no DFT result; never spend CP2K on it.
         for b in blocks:
             if int(b["seq"]) == 1 and not status.is_verified(

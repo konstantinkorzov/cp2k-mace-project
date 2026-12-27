@@ -31,6 +31,7 @@ top-level facades). The FastAPI boundary resides inside the master layer as
 | Block write, rollback, balances | `dftnet/chain/blocks.py` |
 | UTXO views and queries | `dftnet/chain/{queries,files_views}.py` |
 | Chain verification | `dftnet/chain/verify.py` |
+| Checkpoints: pinned prefix verified by block hashes | `dftnet/chain/checkpoints.py` |
 | Block times and the atom-count schedule | `dftnet/chain/schedule.py` |
 | SQLite index: public API and block cache | `dftnet/chain/index.py` |
 | Index connection, schema, meta counters | `dftnet/chain/index_db.py` |

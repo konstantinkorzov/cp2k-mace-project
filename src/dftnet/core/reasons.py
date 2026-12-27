@@ -81,6 +81,7 @@ BLOCK_TX_COUNT = 4025         # transfers per block
 BLOCK_CHECK = 4026            # a block that could not be checked at all
 DFT_DIAMETER = 4027           # dft.json atom_diameter vs the header
 BLOCK_UTXO_ROOT = 4028        # utxo_root vs the set after the block
+BLOCK_CHECKPOINT = 4035       # block at a pinned checkpoint height differs
 
 # v30.1 job template
 TEMPLATE_SHAPE = 4029         # fields, size, dim, nonce, composition

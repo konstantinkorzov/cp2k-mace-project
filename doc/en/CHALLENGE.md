@@ -21,7 +21,9 @@ real funds.
 
 ## 2. Non-goals
 
-- No zk proofs and no checkpoints: the arbiter's evidence is still CP2K.
+- No zk proofs: the arbiter's evidence is still CP2K. A checkpoint only pins
+  a prefix of block hashes for new masters (local policy); it is not proof of a
+  DFT result.
 - No change to how a block is *computed*: the geometry, tolerances and
   `E_iso` rules stay exactly as they are.
 - No protection of non-DFT claims (UTXO, signatures): those are already checked

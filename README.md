@@ -790,6 +790,12 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   (`verify_max_concurrent`) checks the tail window (newest first), then random
   older blocks; the head and the last 30 must be verified before templates are
   offered. A proven unverifiable block rolls the unverified tail back.
+- **Checkpoints** (`dftnet/chain/checkpoints.py`) pin a `(height, block_id)`
+  prefix shipped with the software (local policy, not consensus: it never
+  enters a block or a hash). A new master checks every block hash and `prev_id`
+  link from block 1 up to the checkpoint height and, when all match, trusts the
+  prefix without CP2K and without its `.wfn` files. A block at a pinned height
+  with another id is refused.
 - **Transport** is encrypted off loopback: per-node X25519 key in
   `<results>/node/` (not derived from a wallet), X25519 → HKDF-SHA256 →
   AES-256-GCM with AAD and replay window. Keys are pinned on first contact

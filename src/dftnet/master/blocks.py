@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from .. import chain
+from ..chain import checkpoints as chain_checkpoints
 from ..core import durable, log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus
@@ -622,6 +623,10 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
             """
             if not status.is_verified(seq, header.get("block_id")):
                 return True
+            if status.is_trusted(seq, header.get("block_id")):
+                # A checkpoint-trusted prefix does not need the .wfn files of
+                # its blocks: their results are trusted by the hash chain.
+                return True
             demoted.append((int(seq), str(header.get("block_id") or ""), False,
                             "state file is missing - verification re-queued"))
             return True
@@ -635,6 +640,12 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
         log.event(f"[Master] {len(demoted)} block(s) claim a state file that is "
                   f"not on disk; their verification is re-queued",
                   event="chain.state_missing", level="warn", count=len(demoted))
+    if status is not None and result.get("ok"):
+        try:
+            chain_checkpoints.apply_status(cfg["output_dir"], status)
+        except Exception as e:  # noqa: BLE001 - trust is an accelerator, not a gate
+            log.event(f"[Checkpoint] ! could not apply the checkpoint: {e}",
+                      event="chain.checkpoint_error", level="warn")
     return result
 
 

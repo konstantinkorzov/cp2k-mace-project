@@ -115,6 +115,14 @@ finding.
     snapshot or proof is used only if it rebuilds to that root, and installing
     one is gated by a verified head or an explicit trust flag. Owner:
     `chain.utxo_trie`, `chain.utxo_commit`, `chain.verify`.
+12. **A checkpoint is a hash anchor, not a peer claim.** The checkpoint table
+    is a code constant (`chain.checkpoints`), never read from config, a peer or
+    the network. A prefix is trusted only after every block hash and `prev_id`
+    link from block 1 to the pinned height is recomputed and the block at that
+    height equals the pinned `block_id`; a block contradicting a pinned height
+    is refused (`BLOCK_CHECKPOINT`). The trust skips CP2K and `.wfn` files for
+    that prefix only; the active tail still needs CP2K before tasks are issued.
+    Owner: `chain.checkpoints`, `chain.verify`, `master.peer_blocks`.
 
 ## 5. Attack surfaces and verification tests
 

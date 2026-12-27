@@ -910,9 +910,13 @@ should treat the subsidy as a governance parameter.
 
 **Verification depth and finality.** Finality is local wallet policy
 (`dft_finality`), not a consensus checkpoint. A participant that needs strong
-finality waits until the ancestry is CP2K-verified on its own node. Protocol
-extensions could add periodic checkpoints, but the present design keeps
-verification permissionless.
+finality waits until the ancestry is CP2K-verified on its own node. The
+software ships a local checkpoint table (`dftnet/chain/checkpoints.py`): a
+`(height, block_id)` pair pins a prefix, and a new master that checks every
+block hash and `prev_id` link up to that height trusts the prefix without
+re-running CP2K or downloading its `.wfn` files. A block at a pinned height
+with another id is refused; checkpoints never enter a block or a hash and do
+not change the CP2K verdict on the active tail.
 
 **Parked designs.** Challenge/slashing for rewards remains a parked design.
 Fragment mode `v9` remains opt-in.

@@ -78,18 +78,22 @@ class DftStatus:
             self.blocks[key] = rec
             self._save()
 
-    def mark_many(self, items: list[tuple[int, str, bool, str]]) -> int:
+    def mark_many(self, items: list[tuple[int, str, bool, str]],
+                  source: str | None = None) -> int:
         """Apply several (seq, block_id, verified, reason) records, ONE save.
 
         The startup chain check can demote thousands of blocks whose .wfn is
         gone (a structurally synced chain, a stale verified record); saving the
-        whole map per block would be quadratic.
+        whole map per block would be quadratic. `source` marks the origin of
+        the whole batch (e.g. "checkpoint"); None keeps the old record shape.
         """
         with self.lock:
             for seq, block_id, verified, reason in items:
                 rec = {"block_id": str(block_id or ""),
                        "verified": bool(verified),
                        "checked_at": time.time()}
+                if source is not None:
+                    rec["source"] = str(source)
                 if reason:
                     rec["reason"] = str(reason)
                 self.blocks[str(int(seq))] = rec
@@ -148,6 +152,15 @@ class DftStatus:
             return True
         rec = self.get(seq)
         if not rec or not rec.get("verified"):
+            return False
+        return block_id is None or str(rec.get("block_id")) == str(block_id)
+
+    def is_trusted(self, seq: int, block_id: str | None = None) -> bool:
+        """Was this exact block trusted by a checkpoint (not by local CP2K)?"""
+        rec = self.get(seq)
+        if not rec or not rec.get("verified"):
+            return False
+        if str(rec.get("source") or "") != "checkpoint":
             return False
         return block_id is None or str(rec.get("block_id")) == str(block_id)
 

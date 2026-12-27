@@ -21,6 +21,7 @@ from .txbuild import *        # noqa: F401,F403
 from .queries import *        # noqa: F401,F403
 from .utxo_commit import *    # noqa: F401,F403
 from .verify import *         # noqa: F401,F403
+from .checkpoints import *    # noqa: F401,F403
 from .blocks import *         # noqa: F401,F403
 
 # Names that the star imports do not carry: consensus constants this module

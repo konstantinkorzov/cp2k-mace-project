@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .. import chain as chain_mod
+from ..chain import checkpoints as chain_checkpoints
 from ..core import log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus
@@ -107,6 +108,10 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             header, dft, _txs, _names = chain_mod.read_block(path)
         except Exception as e:  # noqa: BLE001
             return False, [f"block is unreadable: {e}"]
+
+        cp_problem = chain_checkpoints.mismatch_problem(header)
+        if cp_problem is not None:
+            return False, [cp_problem]
 
         sha = header.get("state_sha256")
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
@@ -238,6 +243,9 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 # The genesis has no DFT result: it is verified by construction.
                 ctx.dft_status.mark(seq, header.get("block_id"),
                                     int(seq) == 1, source=peer)
+            if (ctx.dft_status is not None
+                    and int(seq) >= chain_checkpoints.top_height()):
+                chain_checkpoints.apply_status(element_dir, ctx.dft_status)
             # The path is referenced by the chain even when the state file is
             # not here yet: used is the set of paths the local chain points at
             # and missing_used()/the GC rely on it. The lazy verifier downloads
@@ -391,6 +399,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             if ctx.dft_status is not None:
                 ctx.dft_status.mark(seq, header.get("block_id"), True,
                                     source=peer)
+                if int(seq) >= chain_checkpoints.top_height():
+                    chain_checkpoints.apply_status(element_dir, ctx.dft_status)
             try:
                 frames.export_from_chain(cfg, chain_mod, [seq])
             except Exception as e:  # noqa: BLE001
@@ -444,6 +454,9 @@ def store_peer_block(peer: str, seq: int, block_bytes: bytes, *,
         if problems:
             return problems
     ctx.blobs.mark_used(header.get("state_path"))
+    if (ctx.dft_status is not None
+            and int(seq) >= chain_checkpoints.top_height()):
+        chain_checkpoints.apply_status(element_dir, ctx.dft_status)
     try:
         frames.export_from_chain(cfg, chain_mod, [seq])
     except Exception as e:  # noqa: BLE001

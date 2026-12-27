@@ -31,6 +31,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Запись блока, откат, балансы | `dftnet/chain/blocks.py` |
 | UTXO-вью и запросы | `dftnet/chain/{queries,files_views}.py` |
 | Проверка цепочки | `dftnet/chain/verify.py` |
+| Контрольные точки: закреплённый префикс по хэшам блоков | `dftnet/chain/checkpoints.py` |
 | Времена блоков и расписание размера | `dftnet/chain/schedule.py` |
 | SQLite-индекс: публичный API и кэш блоков | `dftnet/chain/index.py` |
 | Соединение, схема, meta-счётчики | `dftnet/chain/index_db.py` |
