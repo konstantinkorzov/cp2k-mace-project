@@ -2710,7 +2710,7 @@ function fillWalletMasters() {
 // stays in src/config.json for advanced/CLI use. A whitelist keeps a new
 // technical config key from leaking into the panel.
 const MASTER_VISIBLE = new Set([
-  'language', 'peers', 'trusted_masters', 'verbose_cp2k',
+  'trusted_masters', 'verbose_cp2k',
   'cp2k_timeout_sec', 'task_timeout_sec',
 ]);
 const HIDDEN_CLUSTER = new Set();

@@ -382,12 +382,13 @@ function main() {
             const masterHtml = (box && box.innerHTML) || '';
             for (const hidden of ['cp2k_profile', 'template_geometry_version',
                 'enable_templates', 'auto_snapshot', 'dim_policy',
-                'system.composition', 'system.name', 'port']) {
+                'system.composition', 'system.name', 'port',
+                'language', 'peers']) {
                 check('master settings hide internal field ' + hidden,
                     !masterHtml.includes(`data-key="${hidden}"`));
             }
-            check('operator fields remain: peers, trusted masters, timeouts',
-                ['peers', 'trusted_masters', 'verbose_cp2k',
+            check('operator fields remain: trusted masters, timeouts',
+                ['trusted_masters', 'verbose_cp2k',
                  'cp2k_timeout_sec', 'task_timeout_sec']
                     .every((k) => masterHtml.includes(`data-key="${k}"`)),
                 masterHtml.slice(0, 300));
