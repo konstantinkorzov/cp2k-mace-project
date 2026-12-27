@@ -204,6 +204,12 @@ function main() {
             reqSrc.includes("'/api/explorer/search'"));
         check('the explorer calls the API with the query',
             html.includes("api('/api/explorer/search'"));
+        check('the panel forces a GitHub update check on page load',
+            /checkUpdate\(true\)\;/.test(html)
+            && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));
+        check('the update check endpoint accepts force',
+            reqSrc.includes('update.check(force)')
+            && reqSrc.includes("req.query.force"));
         check('the worker card has the Reset task button',
             html.includes('data-reset=') && html.includes("t('Reset task')"));
         check('the worker tab has the element filter select',

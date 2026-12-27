@@ -138,6 +138,32 @@ async function main() {
     await update.check(true);
     check('force runs git again', calls.length > before);
 
+    console.log('--- 2b. concurrent refreshes share one git check ---');
+    let releaseFetch;
+    const gate = new Promise((resolve) => { releaseFetch = resolve; });
+    let fetchCount = 0;
+    update._inject(async (args) => {
+        const key = args.join(' ');
+        if (key.includes('fetch')) {
+            fetchCount += 1;
+            await gate;
+        }
+        if (key.includes('rev-parse --abbrev-ref HEAD')) return { ok: true, out: 'main', err: '' };
+        if (key.includes('rev-parse --short HEAD')) return { ok: true, out: 'aaaa111', err: '' };
+        if (key.includes('fetch')) return { ok: true, out: '', err: '' };
+        if (key.includes('rev-parse --short origin/main')) return { ok: true, out: 'bbbb222', err: '' };
+        if (key.includes('rev-list --count')) return { ok: true, out: '1', err: '' };
+        if (key.includes('log --format')) return { ok: true, out: 'bbb222 one', err: '' };
+        return { ok: false, out: '', err: 'unexpected git call: ' + key };
+    });
+    const p1 = update.check(true);
+    const p2 = update.check(true);
+    releaseFetch();
+    const [a1, a2] = await Promise.all([p1, p2]);
+    check('two forced checks at once run one git fetch',
+        fetchCount === 1 && a1.behind === 1 && a2 === a1,
+        [fetchCount, a1, a2]);
+
     console.log('--- 3. a failure hides the button, it does not throw ---');
     update._inject(fakeGit([
         ['rev-parse --abbrev-ref HEAD', { ok: true, out: 'main', err: '' }],

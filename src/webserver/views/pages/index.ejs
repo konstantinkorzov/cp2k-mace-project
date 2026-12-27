@@ -841,16 +841,20 @@ async function refreshOverview() {
 
 /* ==================== a new version ==================== */
 
-// The panel asks the git remote every few minutes (the call is cached on the
-// server for 10 min); the button appears only when the branch is behind.
+// Every page load asks GitHub right away (force bypasses the server's 10 min
+// cache); the periodic poll reuses that cache between reloads. The button
+// appears only when the branch is behind.
 let updateState = null;
 let updateReload = null;
 let updateToken = 0;
 
-async function checkUpdate() {
+async function checkUpdate(force) {
   const btn = $('#btn-update');
   if (!btn) return;
-  const data = await api('/api/update/check');
+  const url = force
+    ? '/api/update/check?force=1&t=' + Date.now()
+    : '/api/update/check';
+  const data = await api(url);
   // The server also refuses the run when the update is disabled
   // (WEBUI_ALLOW_UPDATE=0); hiding the button keeps the panel from
   // advertising an action it cannot start.
@@ -941,7 +945,7 @@ if ($('#btn-update')) {
   $('#btn-update').addEventListener('click', openUpdatePrompt);
   $('#up-ok').addEventListener('click', runUpdate);
   $('#up-cancel').addEventListener('click', closeUpdatePrompt);
-  setTimeout(checkUpdate, 4000);
+  checkUpdate(true);
   setInterval(checkUpdate, 10 * 60 * 1000);
 }
 

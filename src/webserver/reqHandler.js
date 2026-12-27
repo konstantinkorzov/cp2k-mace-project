@@ -1126,7 +1126,9 @@ async function onVerified(req, res) {
 // every role and the panel, and starts the panel again.
 async function onUpdateCheck(req, res) {
     try {
-        res.json(Object.assign({ ok: true }, await update.check()));
+        const raw = String((req.query && req.query.force) || '').toLowerCase();
+        const force = raw === '1' || raw === 'true' || raw === 'yes';
+        res.json(Object.assign({ ok: true }, await update.check(force)));
     } catch (e) {
         bad(res, 500, String(e));
     }

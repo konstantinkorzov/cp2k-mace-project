@@ -23,6 +23,8 @@ const LOG_FILE = path.join(ROOT, 'logs', 'update.log');
 const CACHE_MS = 10 * 60 * 1000;
 
 let cache = { at: 0, value: null };
+// Concurrent forced checks (two tabs refreshed together) share one git run.
+let inflight = null;
 // The update currently launched by this panel process (memory only): the
 // script writes its outcome to LOG_FILE, status() reads the new bytes.
 let run = null;
@@ -182,6 +184,12 @@ async function check(force = false) {
     if (!force && cache.value && Date.now() - cache.at < CACHE_MS) {
         return cache.value;
     }
+    if (inflight) return inflight;
+    inflight = checkNow().finally(() => { inflight = null; });
+    return inflight;
+}
+
+async function checkNow() {
     const value = { ok: false, behind: 0, branch: null, local: null,
                     remote: null, commits: [], reason: '', tag: null,
                     allow_run: enabled() };
