@@ -20,6 +20,7 @@ from ..core.paths import project_root
 from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
 from . import dft_status as dft_status_mod
+from . import trusted_masters as trusted_mod
 
 
 def _require(cfg, keys):
@@ -190,6 +191,8 @@ def load(cfg, results_root: str, *, tr):
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master] WARN {tr('could not read')} {cfg['peers_file']}: {e}",
                       event="config.peers_unreadable", level="warn")
+    # Operator trust list: master IPs whose CP2K claim is accepted locally.
+    cfg["trusted_masters"] = trusted_mod.normalise(cfg.get("trusted_masters"))
     cfg["failed_ids_file"] = os.path.join(
         element_dir, f"{cfg['element']}_failed_ids.txt")
     cfg["verified_ids_file"] = os.path.join(

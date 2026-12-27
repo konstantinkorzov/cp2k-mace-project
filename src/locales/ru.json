@@ -672,5 +672,8 @@
   "No transactions found for this address.": "Для этого адреса транзакций нет.",
   "No transactions in this block.": "В этом блоке нет транзакций.",
   "Raw transaction JSON": "JSON транзакции",
-  "Coinbase": "Coinbase"
+  "Coinbase": "Coinbase",
+  "Trusted masters (IPs)": "Доверенные мастера (IP)",
+  "one IP per line": "по одному IP в строке",
+  "IP addresses (or host names) of masters whose CP2K verification claim is trusted: a block they stamp as CP2K-verified is marked verified on this node without running CP2K. Local policy, not consensus; empty by default. Example: [\"94.249.197.247\", \"5.175.217.57\"].": "IP-адреса (или имена хостов) мастеров, которым доверяется заявление о проверке CP2K: блок с их отметкой «проверено CP2K» помечается на этом узле проверенным без запуска CP2K. Локальная политика, не консенсус; по умолчанию пусто. Пример: [\"94.249.197.247\", \"5.175.217.57\"]."
 }

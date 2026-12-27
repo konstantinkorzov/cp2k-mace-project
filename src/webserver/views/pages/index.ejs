@@ -2736,6 +2736,10 @@ const CONFIG_META = {
       '["192.168.1.10:8000"] (http:// is added automatically; a full URL is ' +
       'accepted too). Also --peer and MASTER_PEERS.',
   },
+  trusted_masters: {
+    label: 'Trusted masters (IPs)',
+    help: 'IP addresses (or host names) of masters whose CP2K verification claim is trusted: a block they stamp as CP2K-verified is marked verified on this node without running CP2K. Local policy, not consensus; empty by default. Example: ["94.249.197.247", "5.175.217.57"].',
+  },
   verbose_cp2k: {
     label: 'Verbose CP2K log',
     help: 'Print key CP2K output lines of the master in real time. The worker ' +
@@ -2990,6 +2994,10 @@ function configField(path, entry, fallbackHelp) {
       + `<option value="en" ${value === 'en' ? 'selected' : ''}>${esc(t('English'))}</option>`
       + `<option value="ru" ${value === 'ru' ? 'selected' : ''}>${esc(t('Russian'))}</option>`
       + '</select>';
+  } else if (path === 'trusted_masters') {
+    const list = Array.isArray(value) ? value
+      : (typeof value === 'string' ? value.split(/[\s,;]+/) : []);
+    control = `<textarea data-key="${esc(path)}" data-type="hosts" placeholder="${esc(t('one IP per line'))}">${esc(list.join('\n'))}</textarea>`;
   } else if (path === 'cluster.execution.print_level') {
     control = `<select data-key="${esc(path)}" data-type="string">`
       + ['LOW', 'DEBUG'].map((v) =>
@@ -3124,6 +3132,8 @@ async function saveConfigForm(which) {
         msg.innerHTML = `<span class="err">${esc(path)}: ${t('a number is required')}</span>`;
         return;
       }
+    } else if (type === 'hosts') {
+      value = el.value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
     } else if (type === 'json') {
       try {
         value = JSON.parse(el.value);

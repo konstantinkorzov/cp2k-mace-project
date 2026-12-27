@@ -444,6 +444,7 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
 | `multiplicity` | legacy field, ignored for template blocks: consensus derives multiplicity `2S+1` from composition, chemistry, charge and `n` (`protocol/spin.py`) |
 | `port` | master HTTP port when `--port` is not given; the panel uses it as the default port |
 | `peers` | other master URLs, e.g. `["http://127.0.0.1:8001"]`; default: `http://94.249.197.247:8000`, `http://5.175.217.57:8000` (bootstrap peers of the live network); also `--peer` and `MASTER_PEERS` |
+| `trusted_masters` | IP addresses (or host names) of masters whose CP2K verification claim is trusted: blocks they mark as CP2K-verified are marked verified here without a local CP2K run. Local policy, not consensus; empty by default; editable in the panel |
 | `verbose_cp2k` | print key CP2K lines of the **master** in real time (the worker has its own `verbose_cp2k`) |
 | `cp2k_timeout_sec` | timeout of one master verification run, seconds (not consensus) |
 | `task_timeout_sec` | hard limit on holding a task/template by a worker, seconds; must exceed `cp2k_timeout_sec`; normally a task returns after 3 minutes without a heartbeat |
@@ -796,6 +797,12 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   link from block 1 up to the checkpoint height and, when all match, trusts the
   prefix without CP2K and without its `.wfn` files. A block at a pinned height
   with another id is refused.
+- **Trusted masters** (`config.json -> trusted_masters`, editable in the panel):
+  IPs of masters whose CP2K claim is trusted locally. A master stamps a block
+  it verified with CP2K (`X-CP2K-Verified: <block_id>` on `/chain/block`,
+  `verified=<block_id>` on push); a receiver that lists the source IP marks the
+  block verified without running CP2K. Empty by default; local policy, not
+  consensus.
 - **Transport** is encrypted off loopback: per-node X25519 key in
   `<results>/node/` (not derived from a wallet), X25519 → HKDF-SHA256 →
   AES-256-GCM with AAD and replay window. Keys are pinned on first contact

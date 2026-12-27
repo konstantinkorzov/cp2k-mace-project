@@ -20,6 +20,17 @@ from ..transport import selfinfo
 RATE_LIMIT_BACKOFF_SEC = 1.0
 
 
+class BlockBytes(bytes):
+    """Downloaded block bytes plus the sender's CP2K claim (block_id or "")."""
+
+    cp2k_verified_id: str = ""
+
+    def __new__(cls, data: bytes, cp2k_verified_id: str = ""):
+        obj = super().__new__(cls, data)
+        obj.cp2k_verified_id = str(cp2k_verified_id or "")
+        return obj
+
+
 class PeerRateLimited(Exception):
     """A peer answered HTTP 429: a temporary limit, not a missing block.
 
@@ -298,12 +309,16 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
             declared = r.headers.get("Content-Length")
             if declared and declared.isdigit() and int(declared) > limit_bytes:
                 return None
+            claimed = str(r.headers.get("X-CP2K-Verified") or "").strip().lower()
+            if len(claimed) != 64 or any(c not in "0123456789abcdef"
+                                         for c in claimed):
+                claimed = ""
             chunks, total = [], 0
             for chunk in r.iter_content(1 << 20):
                 total += len(chunk)
                 if total > limit_bytes:
                     return None
                 chunks.append(chunk)
-            return b"".join(chunks)
+            return BlockBytes(b"".join(chunks), cp2k_verified_id=claimed)
     except requests.RequestException:
         return None

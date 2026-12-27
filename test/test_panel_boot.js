@@ -376,6 +376,9 @@ function main() {
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];
             check('the master settings render fields', fields.length > 0,
                 fields.length + ' fields');
+            check('trusted masters render as a hosts list field',
+                /data-key="trusted_masters"[^>]*data-type="hosts"/.test(
+                    (box && box.innerHTML) || ''));
         });
         const loadWorker = t.loadWorkerForm().then(() => {
             const wbox = good.document.getElementById('cfg-worker');

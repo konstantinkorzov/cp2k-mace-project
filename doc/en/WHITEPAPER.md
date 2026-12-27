@@ -916,7 +916,10 @@ software ships a local checkpoint table (`dftnet/chain/checkpoints.py`): a
 block hash and `prev_id` link up to that height trusts the prefix without
 re-running CP2K or downloading its `.wfn` files. A block at a pinned height
 with another id is refused; checkpoints never enter a block or a hash and do
-not change the CP2K verdict on the active tail.
+not change the CP2K verdict on the active tail. Operators may additionally
+list trusted master IPs (`trusted_masters`): a block from a listed master that
+carries its CP2K verification flag is marked verified locally without a CP2K
+run - an explicit local policy, empty by default and never consensus data.
 
 **Parked designs.** Challenge/slashing for rewards remains a parked design.
 Fragment mode `v9` remains opt-in.

@@ -338,6 +338,7 @@ def step_offline_tests():
                           ("test_rate_limit_sync.py", 60),
                           ("test_wallet_send_masters.py", 60),
                           ("test_checkpoints.py", 60),
+                          ("test_trusted_masters.py", 60),
                           ("test_local_config_overlay.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):

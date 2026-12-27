@@ -68,6 +68,10 @@
     ],
     "help": "URLs of other masters for chain sync, e.g. ['http://127.0.0.1:8001']. By default the public bootstrap masters http://94.249.197.247:8000 and http://5.175.217.57:8000 are listed, so a fresh node joins the live network on its first start. Also --peer and MASTER_PEERS; results/peers.json is merged on top."
   },
+  "trusted_masters": {
+    "value": [],
+    "help": "IP addresses (or host names) of masters whose CP2K verification claim is trusted: a block they stamp as CP2K-verified is marked verified on this node without running CP2K. Local policy, not consensus; empty by default. Example: [\"94.249.197.247\", \"5.175.217.57\"]."
+  },
   "verbose_cp2k": {
     "value": true,
     "help": "Print key CP2K output lines of the MASTER in real time. The worker has its own src/worker.json -> verbose_cp2k."

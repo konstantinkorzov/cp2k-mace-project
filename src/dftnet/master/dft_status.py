@@ -156,13 +156,28 @@ class DftStatus:
         return block_id is None or str(rec.get("block_id")) == str(block_id)
 
     def is_trusted(self, seq: int, block_id: str | None = None) -> bool:
-        """Was this exact block trusted by a checkpoint (not by local CP2K)?"""
+        """Was this block trusted without local CP2K (checkpoint or trusted master)?"""
         rec = self.get(seq)
         if not rec or not rec.get("verified"):
             return False
-        if str(rec.get("source") or "") != "checkpoint":
+        src = str(rec.get("source") or "")
+        if not (src == "checkpoint" or src.startswith("trusted:")):
             return False
         return block_id is None or str(rec.get("block_id")) == str(block_id)
+
+    def cp2k_verified(self, seq: int, block_id: str | None = None) -> bool:
+        """Was this exact block verified by CP2K here (not a checkpoint/trust)?"""
+        # No status file: the legacy chain was accepted by code that ran CP2K
+        # on every block - treat it as verified for the claim.
+        if not self.exists:
+            return True
+        rec = self.get(seq)
+        if not rec or not rec.get("verified"):
+            return False
+        if block_id is not None and str(rec.get("block_id")) != str(block_id):
+            return False
+        src = str(rec.get("source") or "")
+        return not (src == "checkpoint" or src.startswith("trusted:"))
 
     def source(self, seq: int) -> str | None:
         """The peer that supplied this block, for the lazy state download."""

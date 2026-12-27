@@ -376,7 +376,16 @@ def chain_block(seq: int, request: Request = None,  # type: ignore[assignment]
                     "block", _CTX.client_ip(request), size):
                 raise HTTPException(status_code=429,
                                     detail=_CTX.tr("too many chain bytes per minute"))
-            return FileResponse(b["path"], media_type="application/zip", filename=b["name"])
+            headers = {}
+            status = (_CTX.cfg.get("dft_status")
+                      if isinstance(_CTX.cfg, dict) else None)
+            bid = str(b.get("block_id") or "")
+            if (status is not None and bid
+                    and hasattr(status, "cp2k_verified")
+                    and status.cp2k_verified(seq, bid)):
+                headers["X-CP2K-Verified"] = bid
+            return FileResponse(b["path"], media_type="application/zip",
+                                filename=b["name"], headers=headers or None)
     raise HTTPException(status_code=404, detail="block not found")
 
 
@@ -417,7 +426,7 @@ def chain_blob(sha: str, request: Request = None,  # type: ignore[assignment]
 
 
 @app.post("/chain/push")
-async def chain_push(seq: int = 0, height: int = 0,
+async def chain_push(seq: int = 0, height: int = 0, verified: str = "",
                      request: Request = None):  # type: ignore[assignment]
     """A peer pushes one block together with its state (see master.push).
 
@@ -454,7 +463,8 @@ async def chain_push(seq: int = 0, height: int = 0,
     if _CTX.push_block is None:
         raise HTTPException(status_code=503, detail="push is not configured")
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_CTX.push_block, seq, body, client, height)
+    return await run_in_threadpool(_CTX.push_block, seq, body, client, height,
+                                   verified)
 
 
 @app.post("/chain/push/headers")

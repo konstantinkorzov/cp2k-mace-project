@@ -961,7 +961,7 @@ class PushSync:
                     self._fork_tip = None
 
     def push_block(self, seq: int, body: bytes, client_ip: str,
-                   height: int = 0) -> dict:
+                   height: int = 0, verified: str = "") -> dict:
         """One pushed block: the same verification as a pulled one, plus state.
 
         `height` is the sender's tip. While seq < height, more blocks are
@@ -1044,7 +1044,8 @@ class PushSync:
         self.busy.set()
         try:
             ok, problems = wiring.accept(peer, seq, head, block_bytes,
-                                         verify_dft=False)
+                                         verify_dft=False,
+                                         peer_verified=verified)
         except self.verify_busy:
             _drop_push_state()
             return {"ok": False, "height": local,
@@ -1170,7 +1171,8 @@ class PushSync:
                         get_height=lambda p, _i=info: _i,
                         bundle=lambda s: self._bundle(blocks.get(s)),
                         post_bundle=lambda p, s, d: self._post(
-                            p, s, d, client, height=local))
+                            p, s, d, client, height=local,
+                            verified=self._verified_claim(s)))
                 except Exception as e:  # noqa: BLE001
                     res = {"ok": False, "pushed": 0,
                            "reason": peer_http.short_error(e)}
@@ -1278,11 +1280,30 @@ class PushSync:
         r.raise_for_status()
         return r.json() or {}
 
+    def _verified_claim(self, seq: int) -> str:
+        """The block id this node has CP2K-verified at `seq` ("" otherwise)."""
+        status = self.cfg.get("dft_status")
+        if status is None:
+            return ""
+        try:
+            found = chain_mod.index.block_by_seq(self.cfg["output_dir"],
+                                                 int(seq))
+        except Exception as e:  # noqa: BLE001 - no claim, normal verification
+            log.event(f"[Push] ! verification claim lookup for block {seq}: {e}",
+                      event="push.claim_failed", level="debug", seq=seq)
+            return ""
+        bid = str((found or {}).get("block_id") or "")
+        if not bid or not status.cp2k_verified(int(seq), bid):
+            return ""
+        return bid
+
     def _post(self, peer: str, seq: int, data: bytes, client,
-              height: int = 0) -> dict:
+              height: int = 0, verified: str = "") -> dict:
         url = f"{peer}/chain/push?seq={int(seq)}"
         if height:
             url += f"&height={int(height)}"
+        if verified:
+            url += f"&verified={verified}"
         r = client.post(url, data=data, timeout=self.timeout)
         if r.status_code != 200:
             return {"ok": False, "reason": f"HTTP {r.status_code}: {r.text[:120]}"}

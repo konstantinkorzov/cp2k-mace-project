@@ -28,6 +28,7 @@ modifying an acceptance rule, an HTTP route or a resource limit.
 |---|---|---|
 | worker → master (`/get-template`, `/submit-template-result`, `/submit-state`) | untrusted client holding a key | may misreport observables, replay messages, submit malformed data, or repeatedly withdraw and resubmit |
 | peer → master (`/chain/*`, `/chain/announce`) | untrusted node | may announce a longer chain, serve corrupted blocks, redirect requests or send excessive-compression archives (zip bombs) |
+| operator-trusted master (`trusted_masters`) | a master IP the operator listed locally | its CP2K claim (`X-CP2K-Verified` / push `verified=<block_id>`) skips local CP2K for blocks from that IP; a wrong or compromised trusted master can poison the chain/data without a local check. Empty by default; local policy, never consensus |
 | master → peer (outbound synchronisation, gossip) | untrusted address | an address obtained through gossip may point to cloud metadata services, localhost services or the admin API |
 | panel/CLI → master (`/admin/*`) | operator, sometimes over a LAN | the token may leak; a proxy in front of loopback is not local |
 | master → CP2K (child process) | local subprocess | the input is constructed locally; the state file is external and must be parsed safely |
@@ -123,6 +124,15 @@ finding.
     is refused (`BLOCK_CHECKPOINT`). The trust skips CP2K and `.wfn` files for
     that prefix only; the active tail still needs CP2K before tasks are issued.
     Owner: `chain.checkpoints`, `chain.verify`, `master.peer_blocks`.
+13. **A trusted master is an explicit local exception.** `trusted_masters` is
+    an operator setting (empty by default), matched by the sender's IP. A block
+    is marked verified without CP2K only when the sender's message carries the
+    matching `block_id` claim (`X-CP2K-Verified` / push `verified`) and the
+    source IP is listed; the block still passes every structural, transaction,
+    UTXO and novelty check, and a checkpoint/trusted block is never re-advertised
+    as CP2K-verified. The flag itself is not signed: trusting an address is
+    trusting the network path to it. Owner: `master.trusted_masters`,
+    `master.peer_blocks`, `master.push`, `master.http.chain_routes`.
 
 ## 5. Attack surfaces and verification tests
 

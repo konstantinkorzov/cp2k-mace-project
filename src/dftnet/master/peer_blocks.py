@@ -29,6 +29,7 @@ from ..protocol.hashing import dft_sha256, tx_root_of, txid_of
 from . import acceptance, frames
 from . import blocks as block_assembly
 from . import memory as memory_mod
+from . import trusted_masters as trusted_mod
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                       forkid: str | None = None,
                       structure_checked: bool = False,
                       verify_dft: bool = True,
-                      mark_status: bool = True) -> tuple[bool, list[str]]:
+                      mark_status: bool = True,
+                      peer_verified: str = "") -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
@@ -112,6 +114,15 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         cp_problem = chain_checkpoints.mismatch_problem(header)
         if cp_problem is not None:
             return False, [cp_problem]
+
+        matched_id = str(header.get("block_id") or "").strip().lower()
+        claim_id = str(peer_verified
+                       or getattr(block_bytes, "cp2k_verified_id", "")
+                       or "").strip().lower()
+        trusted_host = trusted_mod.host_of(peer)
+        trusted_claim = bool(
+            claim_id and claim_id == matched_id
+            and trusted_mod.is_trusted(cfg, peer))
 
         sha = header.get("state_sha256")
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
@@ -239,10 +250,15 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
             if problems:
                 return False, problems
+            trusted_now = bool(trusted_claim and int(seq) != 1)
             if ctx.dft_status is not None and mark_status:
                 # The genesis has no DFT result: it is verified by construction.
-                ctx.dft_status.mark(seq, header.get("block_id"),
-                                    int(seq) == 1, source=peer)
+                ctx.dft_status.mark(
+                    seq, header.get("block_id"),
+                    int(seq) == 1 or trusted_now,
+                    source=(f"trusted:{trusted_host}" if trusted_now else peer),
+                    reason=("cp2k claim of a trusted master"
+                            if trusted_now else None))
             if (ctx.dft_status is not None
                     and int(seq) >= chain_checkpoints.top_height()):
                 chain_checkpoints.apply_status(element_dir, ctx.dft_status)
@@ -256,9 +272,15 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Master] ! frame export of block {seq}: {e}",
                           event="frames.export_failed", level="warn", seq=seq)
-            log.event(f"[Peer] block {seq} from {peer}: structural only, "
-                      f"DFT pending", event="peer.block_structural", peer=peer,
-                      seq=seq)
+            if trusted_now:
+                log.event(f"[Peer] block {seq} from trusted master "
+                          f"{trusted_host}: CP2K claim accepted, marked verified "
+                          f"without local CP2K", event="peer.block_trusted",
+                          level="info", peer=peer, seq=seq, host=trusted_host)
+            else:
+                log.event(f"[Peer] block {seq} from {peer}: structural only, "
+                          f"DFT pending", event="peer.block_structural",
+                          peer=peer, seq=seq)
             return True, []
 
         blob_path = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
@@ -549,17 +571,22 @@ class PeerBlockWiring:
     def accept(self, peer: str, seq: int, head: str,
                block_bytes: bytes, *, verify_dft: bool = True,
                charge: bool = True, write: bool = True,
-               mark_status: bool = True) -> tuple[bool, list[str]]:
+               mark_status: bool = True,
+               peer_verified: str = "") -> tuple[bool, list[str]]:
         """The single-block path: verify, then write.
 
         `write=False` verifies a block that is ALREADY on disk (the lazy
         verifier) without moving anything: the old `write` refusal never applied
         to it, and marking the status is exactly the point of that check.
+        `peer_verified` carries the sender's CP2K claim block id when the block
+        arrived through a message (push); a pulled block carries it as an
+        attribute on its bytes.
         """
         return accept_peer_block(
             peer, seq, head, block_bytes,
             ctx=self.ctx(charge=charge), verify_dft=verify_dft,
-            write=write, mark_status=mark_status)
+            write=write, mark_status=mark_status,
+            peer_verified=peer_verified)
 
     def check_branch_block(self, peer: str, seq: int, head: str,
                            block_bytes: bytes,
