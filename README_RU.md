@@ -806,12 +806,14 @@ python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
   `/chain/block-meta/{seq}` отдаёт `{seq, block_id, cp2k_verified, size,
   sha256}` без скачивания zip; `/chain/header/{seq}` тоже содержит
   `cp2k_verified`. Зашифрованный ответ несёт карту заголовков `h`, поэтому
-  `SecureResponse.headers` видит `X-CP2K-Verified`. Блоки и их заголовки
-  публичны: `/chain/header/N`, `/chain/block/N`, `/chain/block-meta/N` читаются
-  по plaintext с любого адреса (кошелёк синхронизирует цепь без шифрования), но
-  вне sealed-канала `X-CP2K-Verified` вырезается и `cp2k_verified` в JSON —
-  false. При `require_secure_reads` (по умолчанию true) 426 от не-loopback
-  клиентов получают только mempool-маршруты `/tx/mempool` и `/tx/by-id`.
+  `SecureResponse.headers` видит `X-CP2K-Verified`. Блоки, заголовки и мемпул
+  публичны: `/chain/header/N`, `/chain/block/N`, `/chain/block-meta/N`,
+  `/tx/mempool`, `/tx/by-id/TXID` читаются по plaintext с любого адреса —
+  кошелёк синхронизирует цепь и видит pending-транзакции без шифрования. Вне
+  sealed-канала `X-CP2K-Verified` вырезается, а `cp2k_verified` в JSON — false.
+  `require_secure_reads` по умолчанию **false**; `true` — опциональное
+  ужесточение: 426 от не-loopback клиентов на mempool-маршруты `/tx/mempool`
+  и `/tx/by-id`.
 - **Транспорт** шифруется вне loopback: ключ узла X25519 в `<results>/node/` (не
   из кошелька), X25519 → HKDF-SHA256 → AES-256-GCM с AAD и окном replay. Ключи
   пинятся при первом контакте (TOFU); пересозданные пиры перепиниваются явно.

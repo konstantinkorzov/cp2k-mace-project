@@ -758,12 +758,13 @@ repro (файл:строка плюс команда или скрипт).
   содержит `cp2k_verified`; новый `GET /chain/block-meta/{seq}` возвращает
   `{seq, block_id, cp2k_verified, size, sha256}` без скачивания zip. Флаг CP2K
   показывается только внутри sealed-канала (`secure_channel`), plaintext-ответы
-  вырезают `X-CP2K-Verified` (`cp2k_verified` — false). Блоки и заголовки
-  публичны: `/chain/header`, `/chain/block*` читаются по plaintext с любого
-  адреса, чтобы кошелёк мог синхронизировать цепь; 426 вне loopback без
-  шифрования получают только mempool-маршруты `/tx/mempool`, `/tx/by-id`,
-  если `require_secure_reads=false` не задан (config/env
-  `MASTER_REQUIRE_SECURE_READS`). `config.json -> secure_clients` (или
+  вырезают `X-CP2K-Verified` (`cp2k_verified` — false). Блоки, заголовки и
+  мемпул публичны: `/chain/header`, `/chain/block*`, `/tx/mempool`,
+  `/tx/by-id` читаются по plaintext с любого адреса, чтобы кошелёк мог
+  синхронизировать цепь и видеть pending-транзакции; `require_secure_reads`
+  (по умолчанию false, config/env `MASTER_REQUIRE_SECURE_READS`) —
+  опциональное ужесточение: при true mempool-маршруты получают 426 вне
+  loopback без шифрования. `config.json -> secure_clients` (или
   `MASTER_SECURE_CLIENTS`) перечисляет статические X25519-ключи панели/
   обменника: они известные отправители replay-guard, допускаются только к
   read-only GET-whitelist (`/secure/hello`, `/chain/height`,

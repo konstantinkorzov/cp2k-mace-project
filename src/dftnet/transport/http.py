@@ -95,8 +95,10 @@ SECURE_REQUIRED_PREFIXES = (
 # /chain/block/N from any master). The CP2K verification claim is not leaked:
 # outside a sealed channel plain_send strips X-CP2K-Verified and the JSON
 # `cp2k_verified` flag is false (see chain_routes._cp2k_verified).
-# Only the mempool lookups stay closed to plaintext non-loopback clients unless
-# the migration flag (config -> require_secure_reads) is off.
+# The mempool lookups are public too: a wallet shows pending transactions over
+# plaintext. Closing them is an opt-in hardening (config -> require_secure_reads,
+# default false; env MASTER_REQUIRE_SECURE_READS): when it is on, non-loopback
+# plaintext reads of these prefixes get 426.
 SECURE_REQUIRED_READ_PREFIXES = (
     "/tx/mempool", "/tx/by-id",
 )

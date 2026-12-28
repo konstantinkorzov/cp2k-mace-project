@@ -2,9 +2,9 @@
 """Secure channel for the wallet/exchange panel -> master.
 
 Covers: sealed response headers + X-CP2K-Verified, GET /chain/block inside the
-envelope, cp2k_verified/block-meta, public plaintext block reads with header
-stripping and the 426 closure of the mempool routes, 401/426 not wrapped,
-exchange client key whitelist/budget, limits and node key
+envelope, cp2k_verified/block-meta, public plaintext block and mempool reads
+with header stripping, the opt-in 426 closure of the mempool routes,
+401/426 not wrapped, exchange client key whitelist/budget, limits and node key
 publication. No network, no CP2K.
 
     python3 test/test_secure_exchange.py
@@ -254,10 +254,11 @@ def main():
                   rr.status_code == 200 and rr.content.startswith(b"PK\x03\x04")
                   and "x-cp2k-verified" not in rr.headers,
                   (rr.status_code, dict(rr.headers)))
-            # The mempool routes stay closed to plaintext non-loopback clients.
+            # With require_reads on (opt-in hardening) the mempool routes stay
+            # closed to plaintext non-loopback clients.
             for path in ("/tx/mempool", "/tx/by-id/" + "b" * 64):
                 rr = http.get("http://127.0.0.1:8000" + path)
-                check("plaintext external " + path + " is 426",
+                check("opt-in require_reads: plaintext " + path + " is 426",
                       rr.status_code == 426, rr.status_code)
             check("plaintext external /chain/height still works",
                   http.get("http://127.0.0.1:8000/chain/height").status_code == 200)
@@ -304,6 +305,12 @@ def main():
             check("require_reads=false keeps old plaintext reads working",
                   rr.status_code == 200 and "x-cp2k-verified" not in rr.headers,
                   rr.status_code)
+            # Default policy (require_secure_reads=false): a wallet also sees
+            # the mempool over plaintext.
+            for path in ("/tx/mempool", "/tx/by-id/" + "b" * 64):
+                rr = ro.get("http://127.0.0.1:8000" + path)
+                check("default policy: plaintext " + path + " is readable",
+                      rr.status_code == 200, rr.status_code)
 
             print("--- 4. 401/426 are not wrapped in an envelope ---")
             mw401 = transport_http.SecureASGIMiddleware(
@@ -472,6 +479,9 @@ def main():
                              encoding="utf-8"))
         check("config.json has secure_clients and require_secure_reads",
               "secure_clients" in doc and "require_secure_reads" in doc)
+        entry = doc.get("require_secure_reads") or {}
+        check("config.json require_secure_reads is off by default (public mempool)",
+              entry.get("value") is False, entry.get("value"))
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config.load(os.path.join(ROOT, "src", "config.json"))
             cfg["secure_clients"] = "A" * 64 + ", " + "b" * 64 + ", bad"
@@ -482,6 +492,10 @@ def main():
                   loaded.get("secure_clients"))
             check("require_secure_reads accepts false text",
                   loaded.get("require_secure_reads") is False)
+            cfg["require_secure_reads"] = "true"
+            loaded_on = config_load.load(cfg, tmp, tr=lambda s: s)
+            check("require_secure_reads can still be opted in",
+                  loaded_on.get("require_secure_reads") is True)
             # The admin route persists through persist_value: the key must
             # survive a restart (overlay reload) and vanish on return to [].
             overlay = os.path.join(tmp, "config.local.json")

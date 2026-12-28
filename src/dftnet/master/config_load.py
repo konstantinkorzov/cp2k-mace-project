@@ -220,10 +220,11 @@ def load(cfg, results_root: str, *, tr):
                       event="config.peers_unreadable", level="warn")
     # Operator trust list: master IPs whose CP2K claim is accepted locally.
     cfg["trusted_masters"] = trusted_mod.normalise(cfg.get("trusted_masters"))
-    # Secure envelope clients (panel/exchanger X25519 keys) and the migration
-    # flag that closes plaintext money reads to non-loopback clients.
+    # Secure envelope clients (panel/exchanger X25519 keys) and the opt-in
+    # flag that closes plaintext mempool reads to non-loopback clients
+    # (blocks and headers stay public for wallets; false by default).
     cfg["secure_clients"] = normalize_client_keys(cfg.get("secure_clients"))
-    raw_reads = cfg.get("require_secure_reads", True)
+    raw_reads = cfg.get("require_secure_reads", False)
     if isinstance(raw_reads, str):
         raw_reads = raw_reads.strip().lower() not in ("0", "false", "no", "off", "")
     cfg["require_secure_reads"] = bool(raw_reads)

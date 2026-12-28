@@ -77,8 +77,8 @@
     "help": "X25519 public keys (64 hex) of panels/exchangers allowed to call the master over the encrypted envelope channel. A listed key may call only the read-only routes (/secure/hello, /chain/height, /chain/header/N, /chain/block-meta/N, /chain/block/N, /chain/blob/SHA, /tx/mempool, /tx/by-id/TXID, /utxo/snapshot, /utxo/proof, /peers), uses the known-sender share of the replay guard and gets its own byte budget instead of the per-IP limit (the panel may be behind NAT). The key is the client's static X25519 public key from its /secure/hello; it is NOT a wallet key. Empty by default."
   },
   "require_secure_reads": {
-    "value": true,
-    "help": "Refuse non-loopback plaintext reads of the mempool routes (/tx/mempool, /tx/by-id) without an encrypted envelope (HTTP 426). Blocks and headers are public and stay readable in plaintext so wallets can sync; the CP2K verification flag is never returned in plaintext (X-CP2K-Verified is stripped, cp2k_verified is false outside a sealed channel). Keep false only during a rolling upgrade of old peers/clients that still use plaintext for the mempool."
+    "value": false,
+    "help": "Opt-in: refuse non-loopback plaintext reads of the mempool routes (/tx/mempool, /tx/by-id) without an encrypted envelope (HTTP 426). Off by default: blocks, their headers and the mempool are public data, so a wallet syncs the chain and sees pending transactions over plaintext; X-CP2K-Verified is stripped and cp2k_verified is false outside a sealed channel. Set true to force the sealed channel for mempool lookups."
   },
   "verbose_cp2k": {
     "value": true,

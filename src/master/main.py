@@ -337,13 +337,13 @@ def _secure_client_keys() -> list[str]:
 
 
 def _require_secure_reads() -> bool:
-    """Close plaintext money reads (config flag; env can force off/on)."""
+    """Opt-in: close plaintext mempool reads (config flag; env forces off/on)."""
     env = os.environ.get("MASTER_REQUIRE_SECURE_READS", "").strip().lower()
     if env in ("0", "false", "no", "off"):
         return False
     if env in ("1", "true", "yes", "on"):
         return True
-    return bool(CONFIG.get("require_secure_reads", True)) if isinstance(CONFIG, dict) else True
+    return bool(CONFIG.get("require_secure_reads", False)) if isinstance(CONFIG, dict) else False
 
 
 # Transport counts as connected only if cryptography exists AND the

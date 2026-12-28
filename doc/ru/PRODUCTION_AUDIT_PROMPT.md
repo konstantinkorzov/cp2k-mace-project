@@ -423,10 +423,11 @@ production всё это должно выполняться одновреме�
   проверенной работы.
 - Защищённый канал панели/обменника (`443b110`): карта заголовков `h` в ответе
   и `SecureResponse.headers`; `X-CP2K-Verified`/`cp2k_verified` только внутри
-  AES-GCM; блоки и заголовки (`/chain/header`, `/chain/block*`) — публичные
-  plaintext-чтения (кошелёк синхронизируется без шифрования), а mempool-маршруты
-  `/tx/mempool`, `/tx/by-id` дают 426 вне loopback, если `require_secure_reads`
-  не выключен;
+  AES-GCM; блоки, заголовки и мемпул (`/chain/header`, `/chain/block*`,
+  `/tx/mempool`, `/tx/by-id`) — публичные plaintext-чтения (кошелёк
+  синхронизируется и видит pending-транзакции без шифрования);
+  `require_secure_reads` (по умолчанию false) — опциональное ужесточение,
+  закрывающее mempool-маршруты вне loopback кодом 426;
   ключи `secure_clients` X25519: whitelist (только read-only GET), известный
   отправитель replay-guard, per-key бюджеты байт/маршрутов (не общие NAT-IP
   бакеты), `401/426` не в конверте, бинарный zip в base64 в пределах
