@@ -185,6 +185,12 @@ def template_status(post, template: dict) -> dict:
     return _ask(post, "/template-status", body)
 
 
+def result_status(post, template_hash: str) -> dict:
+    """Ask a master for the final/pending state of one submitted result."""
+    return _ask(post, "/template-result-status",
+                {"template_hash": str(template_hash or "")})
+
+
 def submit_result(post, record: dict, masters=None) -> dict:
     """Submit one finished result (only the fields the protocol knows).
 

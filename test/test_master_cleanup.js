@@ -94,8 +94,9 @@ function main() {
     check('peers_candidates.json loses it',
         JSON.stringify(read(path.join(results, 'peers_candidates.json'))) === JSON.stringify([ALIVE]));
     const mt = read(path.join(results, 'master_trust.json'));
-    check('master_trust.json loses every port of the host',
-        !mt[DEAD] && !mt['http://213.189.219.243:9000'] && mt[ALIVE] === 'b', mt);
+    check('master_trust.json loses only the dead endpoint (port stays)',
+        !mt[DEAD] && mt['http://213.189.219.243:9000'] === 'p'
+        && mt[ALIVE] === 'b', mt);
     const wt = read(path.join(results, 'worker_trust.json'));
     check('worker_trust.json loses the pin',
         !wt[DEAD] && wt[ALIVE] === 'b', wt);
@@ -129,6 +130,45 @@ function main() {
     check('a second pass changes nothing', res2.changed.length === 0, res2.changed);
     check('an empty address changes nothing',
         cleanup.forget('', { root: tmp, resultsRoot: results }).changed.length === 0);
+
+    console.log('--- 2a. port-scoped matching and loopback protection ---');
+    const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), 'mc3_'));
+    const res3 = path.join(tmp3, 'results');
+    const cfg3 = path.join(tmp3, 'src', 'config.json');
+    const ov3 = path.join(res3, 'config.local.json');
+    write(cfg3, {
+        peers: { value: ['http://10.0.0.5:8000', 'http://10.0.0.5:9000'], help: 'x' },
+        trusted_masters: { value: ['10.0.0.5'], help: 'x' },
+    });
+    write(ov3, {});
+    write(path.join(res3, 'peers.json'),
+        ['http://10.0.0.5:8000', 'http://10.0.0.5:9000']);
+    write(path.join(res3, 'master_trust.json'),
+        { 'http://10.0.0.5:8000': 'live', 'http://10.0.0.5:9000': 'dead' });
+    const p3 = cleanup.forget('http://10.0.0.5:9000', {
+        root: tmp3, resultsRoot: res3, configPath: cfg3, overlayPath: ov3 });
+    check('a dead :9000 does not remove the live :8000 peer',
+        JSON.stringify(read(path.join(res3, 'peers.json')))
+        === JSON.stringify(['http://10.0.0.5:8000']), p3);
+    check('the live port TOFU pin and bare trusted host stay',
+        read(path.join(res3, 'master_trust.json'))['http://10.0.0.5:8000'] === 'live'
+        && !('http://10.0.0.5:9000' in read(path.join(res3, 'master_trust.json')))
+        && !('trusted_masters' in read(ov3))
+        && JSON.stringify(read(cfg3).trusted_masters.value)
+        === JSON.stringify(['10.0.0.5']),
+        read(ov3));
+    check('the overlay removes only the dead port from peers',
+        JSON.stringify(read(ov3).peers)
+        === JSON.stringify(['http://10.0.0.5:8000']), read(ov3));
+    write(path.join(res3, 'peers.json'),
+        ['http://127.0.0.1:8000', 'http://127.0.0.1:9']);
+    write(ov3, { peers: ['http://127.0.0.1:8000', 'http://127.0.0.1:9'] });
+    const lres = cleanup.forget('http://127.0.0.1:9', {
+        root: tmp3, resultsRoot: res3, configPath: cfg3, overlayPath: ov3 });
+    check('loopback addresses are never auto-removed',
+        lres.skipped === 'loopback' && read(ov3).peers.length === 2
+        && read(path.join(res3, 'peers.json')).length === 2,
+        (lres, read(ov3)));
 
     console.log('--- 2b. orphan TOFU pins are pruned, loopback/private kept ---');
     const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mc2_'));

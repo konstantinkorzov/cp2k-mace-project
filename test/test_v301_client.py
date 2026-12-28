@@ -552,6 +552,53 @@ def run(tmp):
     check("template_geometry_problems returns a problem, not a RuntimeError",
           bool(probs), probs)
 
+    print("--- A-3: a light-accepted queued result keeps the outbox ---")
+    key = str(template.get("template_hash") or "")
+    h = Harness(template, answer={"status": "queued", "pending_verify": True,
+                                  "template_hash": key},
+                state_path=state)
+    status_now = {"answer": {"status": "queued", "template_hash": key,
+                             "pending_verify": True}}
+    asked = []
+
+    def result_status(asked_key):
+        asked.append(asked_key)
+        return dict(status_now["answer"])
+
+    client = h.client(result_status=result_status)
+    out = client.run_once()
+    check("queued+pending_verify keeps the outbox and does not recompute",
+          out.get("status") == "queued" and out.get("kept") is True
+          and len(client.outbox) == 1 and len(h.computed) == 1,
+          (out, len(client.outbox), len(h.computed)))
+    status_now["answer"] = {"status": "verifying", "template_hash": key}
+    out = client.run_once()
+    check("verifying keeps polling without re-uploading or recomputing",
+          out.get("status") == "queued" and len(client.outbox) == 1
+          and len(h.computed) == 1 and asked and asked[-1] == key,
+          (out, asked, len(h.uploaded)))
+    status_now["answer"] = {"status": "written", "template_hash": key,
+                            "block": "block-x", "final": True}
+    out = client.run_once()
+    check("written settles only after the block exists",
+          out.get("status") == "written" and len(client.outbox) == 0
+          and len(h.computed) == 1, (out, len(client.outbox)))
+
+    h2 = Harness(make(nonce=306), answer={"status": "queued",
+                                          "pending_verify": True},
+                 state_path=state)
+    drop_now = {"answer": {"status": "queued", "pending_verify": True}}
+    client2 = h2.client(result_status=lambda _k: dict(drop_now["answer"]))
+    client2.run_once()
+    check("a second pending result is still kept",
+          len(client2.outbox) == 1 and len(h2.computed) == 1)
+    drop_now["answer"] = {"status": "dropped", "code": 4031,
+                          "reason": "base left the window", "final": True}
+    out = client2.run_once()
+    check("a final dropped status is reported and settles the outbox",
+          out.get("status") == "dropped" and len(client2.outbox) == 0
+          and len(h2.computed) == 1, (out, len(client2.outbox)))
+
 
 if __name__ == "__main__":
     sys.exit(main())

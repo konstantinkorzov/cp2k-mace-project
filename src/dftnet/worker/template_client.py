@@ -68,7 +68,10 @@ def _enrich_result(record: dict) -> dict:
     return out
 
 
-SETTLED = ("queued", "duplicate")
+# `queued` WITH pending_verify=True is not final: the master light-accepted
+# the result and still owes the lazy CP2K verdict. Keep the outbox and poll
+# /template-result-status until written / finally dropped / rejected.
+SETTLED = ("duplicate", "written", "confirmed")
 # Answers that keep the result: another cycle (and another master) may take it.
 KEEP = ("unreachable", "busy", "auth")
 # A proved-invalid result: every master would refuse it for the same reason
@@ -190,7 +193,8 @@ class TemplateClient:
                  submit, outbox: Outbox | None = None, masters=None,
                  profile_check=None, pending: PendingJob | None = None,
                  check_relevance=None, set_cfg=None,
-                 element_filter: str | None = None) -> None:
+                 element_filter: str | None = None,
+                 result_status=None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
         # Operator filter: take only templates of this element into work
@@ -204,6 +208,9 @@ class TemplateClient:
         # Asked before a saved job is resumed: the chain may have moved while
         # the worker was down and nobody would accept the paid result.
         self.check_relevance = check_relevance
+        # Optional: template_hash -> final/pending state from the master.
+        self.result_status = result_status
+        self._awaiting: dict[str, str] = {}
         # Restore the physics that came with a saved offer (the runner's cfg).
         self.set_cfg = set_cfg
         self.fetch = _as_list(fetch)
@@ -547,6 +554,22 @@ class TemplateClient:
         sha = record.get("state_sha256")
         return sha if isinstance(sha, str) and len(sha) == 64 else ""
 
+    def _result_status_of(self, template_hash: str) -> dict:
+        if self.result_status is None:
+            return {"status": "unknown"}
+        try:
+            out = self.result_status(str(template_hash))
+        except Exception as e:  # noqa: BLE001 - a status probe is best effort
+            return {"status": "unreachable",
+                    "reason": f"{type(e).__name__}: {e}"}
+        return out if isinstance(out, dict) else {"status": "unknown"}
+
+    def _settle_result(self, template_hash: str) -> None:
+        self.outbox.pop(template_hash)
+        self._forget_upload(template_hash)
+        self._awaiting.pop(template_hash, None)
+        self._refusals.pop(template_hash, None)
+
     def _submit(self, record: dict) -> dict:
         """Hand one result to the masters in order, each with its own upload.
 
@@ -558,6 +581,36 @@ class TemplateClient:
         template_hash = str((record.get("template") or {}).get("template_hash")
                             or "")
         record = _enrich_result(record)
+        # A light-accepted result waits for the lazy CP2K verdict/block: poll
+        # the master status by template_hash instead of dropping the paid work.
+        if template_hash in self._awaiting:
+            st = self._result_status_of(template_hash)
+            status = str(st.get("status") or "unknown")
+            master = self._awaiting.get(template_hash, "")
+            if status in ("written", "confirmed"):
+                self._settle_result(template_hash)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"{status}", event="template.result_settled",
+                          outcome=status, master=master)
+                return dict(st, status=status, template_hash=template_hash,
+                            master=master)
+            if status in ("dropped", "rejected") or st.get("final") is True:
+                self._settle_result(template_hash)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"dropped: {st.get('reason') or status}",
+                          event="template.result_dropped", level="warn",
+                          code=st.get("code"), master=master)
+                return dict(st, status=status or "dropped",
+                            template_hash=template_hash, master=master)
+            if status in ("queued", "verifying", "pending"):
+                return dict(st, status="queued", pending_verify=True,
+                            template_hash=template_hash, master=master,
+                            kept=True)
+            if status in ("auth", "busy", "unreachable"):
+                return dict(st, status=status, template_hash=template_hash,
+                            master=master, kept=True)
+            # Unknown / unsupported status: fall back to a normal submit.
+            self._awaiting.pop(template_hash, None)
         path = record.get("state_path")
         if path and not os.path.exists(str(path)):
             self.outbox.pop(template_hash)
@@ -582,13 +635,28 @@ class TemplateClient:
             answer = self._call(submit, dict(record, state_sha256=sha))
             status = answer.get("status")
             answer = dict(answer, master=master)
-            if status in SETTLED:
-                self.outbox.pop(template_hash)
-                self._forget_upload(template_hash)
-                self._refusals.pop(template_hash, None)
+            if status == "queued" and answer.get("pending_verify") is True:
+                # Light acceptance: the master queued the result and will run
+                # CP2K/assemble later. Keep the outbox and poll the status.
+                self._awaiting[template_hash] = master
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"queued for verification on {master}",
+                          event="template.result_pending", level="info",
+                          template_hash=template_hash, master=master)
+                return dict(answer, kept=True)
+            if status in SETTLED or status == "queued":
+                self._settle_result(template_hash)
                 log.event(f"[Worker] template {template_hash[:12]}... is "
                           f"{status}", event="template.result_settled",
                           outcome=status, master=master)
+                return answer
+            if answer.get("final") is True:
+                self._settle_result(template_hash)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"{status or 'final'}: "
+                          f"{answer.get('reason') or ''}",
+                          event="template.result_dropped", level="warn",
+                          code=answer.get("code"), master=master)
                 return answer
             if status in KEEP:
                 last = answer

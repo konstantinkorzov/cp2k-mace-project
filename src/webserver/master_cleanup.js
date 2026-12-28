@@ -7,9 +7,11 @@
  * address book (known_masters.js) and from the other files that still name it:
  * peers.json, peers_candidates.json, master_trust.json, worker_trust.json,
  * config.local.json (peers, trusted_masters), panel_processes.json and
- * peer_downtime.json. Matching is by host, so http://ip:8000 and ip:8000 are
- * the same address. The tracked release config.json is never edited; an
- * override in the local overlay is written instead.
+ * peer_downtime.json. Matching is by normalized endpoint (scheme://host:port):
+ * http://ip:8000 and ip:8000 are the same address, while a dead :9000 never
+ * removes a live :8000 or its TOFU pin. Loopback (127.*, ::1, localhost) is
+ * never removed automatically. The tracked release config.json is never
+ * edited; an override in the local overlay is written instead.
  */
 
 const fs = require('fs');
@@ -29,6 +31,48 @@ function hostOf(raw) {
     } catch (e) {
         return s.replace(/^\[|\]$/g, '').split(/[:/]/)[0].toLowerCase();
     }
+}
+
+function urlEndpoint(raw) {
+    let s = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!s) return '';
+    if (s.startsWith('push:')) s = s.slice(5).trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s;
+    try {
+        const u = new URL(s);
+        const scheme = u.protocol.toLowerCase();
+        const port = u.port || (scheme === 'https:' ? '443' : '80');
+        return `${scheme}//${u.hostname}:${port}`;
+    } catch (e) {
+        return s.replace(/\/+$/, '');
+    }
+}
+
+function sameEndpoint(a, b) {
+    const ea = urlEndpoint(a);
+    return Boolean(ea) && ea === urlEndpoint(b);
+}
+
+function isLoopbackUrl(raw) {
+    const ep = urlEndpoint(raw);
+    try {
+        const host = new URL(ep).hostname.replace(/^\[|\]$/g, '');
+        return host === 'localhost' || host === '::1' || host === '0.0.0.0'
+            || host.startsWith('127.') || host.startsWith('::ffff:127.');
+    } catch (e) {
+        return false;
+    }
+}
+
+function trustedMatches(entry, target) {
+    const raw = String(entry || '').trim();
+    if (!raw) return false;
+    if (raw.includes('://') || raw.includes(':')) return sameEndpoint(raw, target);
+    if (hostOf(raw) !== hostOf(target)) return false;
+    const ep = urlEndpoint(target);
+    let port = '';
+    try { port = new URL(ep).port || ''; } catch (e) { port = ''; }
+    return ['80', '443', '8000'].includes(port);
 }
 
 function readAny(file) {
@@ -67,11 +111,15 @@ function forget(urls, opts = {}) {
     const configPath = opts.configPath || path.join(root, 'src', 'config.json');
     const overlayPath = opts.overlayPath
         || path.join(resultsRoot, 'config.local.json');
-    const list = (Array.isArray(urls) ? urls : [urls]).map(hostOf).filter(Boolean);
-    const hosts = new Set(list);
-    const out = { hosts: [...hosts], changed: [] };
-    if (!hosts.size) return out;
-    const gone = (value) => hosts.has(hostOf(value));
+    const rawList = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+    const targets = rawList.filter((u) => !isLoopbackUrl(u));
+    const out = { hosts: [...new Set(targets.map(hostOf).filter(Boolean))],
+                  changed: [] };
+    if (!targets.length) {
+        if (rawList.length) out.skipped = 'loopback';
+        return out;
+    }
+    const gone = (value) => targets.some((t) => sameEndpoint(value, t));
     const file = (name) => path.join(resultsRoot, name);
 
     // Plain lists of URLs.
@@ -168,7 +216,8 @@ function forget(urls, opts = {}) {
     const effTrust = Object.prototype.hasOwnProperty.call(overlay, 'trusted_masters')
         ? toList(overlay.trusted_masters).map(hostOf).filter(Boolean)
         : baseTrust;
-    const keptTrust = effTrust.filter((h) => !hosts.has(h));
+    const keptTrust = effTrust.filter(
+        (h) => !targets.some((t) => trustedMatches(h, t)));
     if (keptTrust.length !== effTrust.length) {
         if (cfgOverlay.deepEqual(keptTrust, baseTrust)) {
             delete overlay.trusted_masters;

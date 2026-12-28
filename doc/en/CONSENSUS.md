@@ -226,7 +226,12 @@ only for a retry; only states referenced by the applied chain remain.
 
 **Wallet finality** is local policy rather than consensus: `dft_finality` in
 `src/wallet.json` (`block`/`warn`/`off`). A UTXO is final when the block that
-created it and the ancestry to the genesis are contiguously CP2K-verified on
-this node (`dft_status.json`); above that point it is `awaiting_dft`, and under
-the `block` policy such coins are neither credited nor spent. The consensus UTXO
-set is unchanged.
+created it and the ancestry to the genesis are contiguously verified on this
+node (`dft_status.json`, `verified=true`); above that point it is `awaiting_dft`,
+and under the `block` policy such coins are neither credited nor spent. The
+consensus UTXO set is unchanged. Finality follows the local `verified` decision
+and includes explicit local trust decisions: a prefix trusted by checkpoint
+hashes (`source="checkpoint"`) and an operator-trusted master's claim
+(`source="trusted:<ip>"`). This is intentionally broader than
+`DftStatus.cp2k_verified()`, which reports only blocks recomputed by CP2K on
+this node and is what the external `X-CP2K-Verified` claim advertises.

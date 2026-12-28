@@ -111,7 +111,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         except Exception as e:  # noqa: BLE001
             return False, [f"block is unreadable: {e}"]
 
-        cp_problem = chain_checkpoints.mismatch_problem(header)
+        cp_problem = chain_checkpoints.mismatch_problem(
+            header, forkid=expected_id or chain_mod.forkid(element_dir))
         if cp_problem is not None:
             return False, [cp_problem]
 

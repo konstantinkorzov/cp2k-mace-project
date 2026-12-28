@@ -28,6 +28,7 @@ from .template_client import Outbox, TemplateClient
 
 BACKOFF_MIN_SEC = 5.0
 BACKOFF_MAX_SEC = 300.0
+PENDING_POLL_SEC = 5.0        # how often to poll a light-accepted result
 BUSY_OR_UNREACHABLE = ("unreachable", "busy")
 
 
@@ -75,7 +76,31 @@ class TemplateRunner:
             upload_state=list(uploads), submit=submits, outbox=outbox,
             masters=masters, profile_check=profile_check, pending=pending,
             check_relevance=relevance, set_cfg=self._set_cfg,
-            element_filter=self.element_filter)
+            element_filter=self.element_filter,
+            result_status=self._result_status)
+
+    def _result_status(self, template_hash: str) -> dict:
+        """Ask the masters for the state of a light-accepted result."""
+        best: dict = {"status": "unknown"}
+        for post in self.posts:
+            try:
+                ans = wire.result_status(post, template_hash)
+            except Exception as e:  # noqa: BLE001 - try the next master
+                log.event(f"[Worker] result status probe failed: "
+                          f"{type(e).__name__}: {e}",
+                          event="template.result_status_probe_failed",
+                          level="debug")
+                continue
+            if not isinstance(ans, dict):
+                continue
+            st = str(ans.get("status") or "")
+            if st in ("written", "confirmed", "dropped", "rejected") \
+                    or ans.get("final") is True:
+                return ans
+            if st in ("queued", "verifying", "pending") \
+                    and best.get("status") == "unknown":
+                best = ans
+        return best
 
     def _set_cfg(self, cfg: dict) -> None:
         """Adopt the physics saved with a resumed job (the offer's cfg)."""
@@ -167,6 +192,11 @@ class TemplateRunner:
                           "reason": f"{type(e).__name__}: {e}"}
             answers.append(answer)
             status = answer.get("status")
+            if status == "queued" and answer.get("kept"):
+                # Light-accepted: wait for the lazy verdict without spinning.
+                sleep(max(PENDING_POLL_SEC, self._retry_hint(answer)))
+                delay = BACKOFF_MIN_SEC
+                continue
             if status in ("queued", "duplicate", "auth"):
                 delay = BACKOFF_MIN_SEC
                 continue

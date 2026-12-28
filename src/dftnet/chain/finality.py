@@ -56,6 +56,15 @@ def verified_prefix(blocks: list[dict], status: dict | None) -> int:
     record counts only for the exact `block_id` of the current chain: a record
     left by a reorged block never verifies its replacement. The first gap
     stops the prefix; later verified blocks do not jump over it (ancestry).
+
+    Finality follows the local `verified` decision of `dft_status.json`: a
+    check-pointed prefix (`source="checkpoint"`) and an operator-trusted
+    master's CP2K claim (`source="trusted:<ip>"`) both record verified=True
+    as explicit local trust decisions and therefore count as final for the
+    wallet. This is intentionally broader than `DftStatus.cp2k_verified()`,
+    which only reports blocks this node recomputed itself (and is what the
+    external X-CP2K-Verified claim advertises). See CONSENSUS.md "Wallet
+    finality".
     """
     if not blocks:
         return 0

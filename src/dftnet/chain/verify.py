@@ -700,7 +700,9 @@ def _verify_block(element_dir: str, block_path: str,
                                     time_window=time_window,
                                     now_sec=now_sec,
                                     allowed_bases=allowed_bases))
-    cp_problem = chain_checkpoints.mismatch_problem(header)
+    chain_fid = forkid or chain_checkpoints.forkid_of(
+        element_dir, first if isinstance(first, list) else None)
+    cp_problem = chain_checkpoints.mismatch_problem(header, forkid=chain_fid)
     if cp_problem is not None:
         problems.append(cp_problem)
     if expected_prev is not None and header.get("prev_id") != expected_prev:
@@ -870,6 +872,7 @@ def verify_chain(element_dir: str, system: str | None = None,
     # blocks are not needed. A mismatch trusts nothing.
     cp_match = chain_checkpoints.verify_prefix(element_dir, blocks=blocks)
     trusted_prefix = int(cp_match["height"]) if cp_match.get("matched") else 0
+    early_forkid = chain_checkpoints.forkid_of(blocks=blocks)
     problems = []
     utxo: dict = {}
     trie_state: utxo_trie.Trie | None = utxo_trie.Trie()
@@ -911,7 +914,8 @@ def verify_chain(element_dir: str, system: str | None = None,
         # verify_chain is the only repair tool after disk corruption
         # (audit 8, M1).
         try:
-            cp_problem = chain_checkpoints.mismatch_problem(header)
+            cp_problem = chain_checkpoints.mismatch_problem(
+                header, forkid=chain_forkid or early_forkid)
             if cp_problem is not None:
                 problems.append(rc.problem(
                     getattr(cp_problem, "code", rc.BLOCK_CHECKPOINT),

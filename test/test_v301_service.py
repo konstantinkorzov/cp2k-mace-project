@@ -464,6 +464,7 @@ def main():
         element_filter_tests()
         verifier_mode_tests()
         lazy_accept_tests()
+        lazy_outcome_tests()
         lazy_quota_tests()
         malformed_template_tests()
         code_tests()
@@ -1135,6 +1136,62 @@ def lazy_accept_tests():
     check("the background verifier thread writes the block",
           bool(h4["assembled"]) and not svc4.queue.items(),
           h4["assembled"])
+
+
+def lazy_outcome_tests():
+    """A-3: result_status answers queued/written/dropped by template_hash."""
+    print("--- A-3: result status of light-accepted results ---")
+    calls = {"n": 0}
+
+    def verify(one):
+        calls["n"] += 1
+        return {"valid": True, "energy_ev": -1.0}
+
+    svc, h = service(verify=verify, assemble=lambda item: "block-a",
+                     lazy_accept=True)
+    t = make(nonce=401)
+    body = body_for(t)
+    key = str(t["template_hash"])
+    out = svc.accept(body, "w")
+    check("a light-accepted result is queued with pending_verify",
+          out.get("status") == "queued"
+          and out.get("pending_verify") is True, out)
+    st = svc.result_status(key)
+    check("result_status reports queued/pending before CP2K",
+          st.get("status") == "queued" and st.get("pending_verify") is True, st)
+    again = svc.accept(body, "w")
+    check("a resubmitted pending result is queued, not a settled duplicate",
+          again.get("status") == "queued"
+          and again.get("pending_verify") is True, again)
+    check("the lazy pass verifies and writes the block",
+          svc._verify_pending_once() and len(h["verified"]) == 1
+          and bool(h["assembled"]), (h["verified"], h["assembled"]))
+    st = svc.result_status(key)
+    check("result_status reports written with the block",
+          st.get("status") == "written" and st.get("final") is True
+          and bool(st.get("block")), st)
+
+    # A queued result dropped by a moved chain window has an explicit outcome.
+    svc2, h2 = service(verify=lambda one: {"valid": True},
+                       assemble=lambda item: "block-b",
+                       lazy_accept=True)
+    t2 = make(nonce=402)
+    key2 = str(t2["template_hash"])
+    out2 = svc2.accept(body_for(t2), "w")
+    check("the second result is queued", out2.get("status") == "queued"
+          and out2.get("pending_verify") is True, out2)
+    h2["rules"]["allowed_bases"] = set()   # the chain moved past the base
+    svc2._verify_pending_once()
+    st2 = svc2.result_status(key2)
+    check("a dropped result is reported with reason and code, not silence",
+          st2.get("status") == "dropped" and st2.get("final") is True
+          and st2.get("code") and st2.get("reason"), st2)
+    again2 = svc2.accept(body_for(t2), "w")
+    check("a resubmitted dropped result returns the final outcome",
+          again2.get("status") == "dropped"
+          and again2.get("final") is True, again2)
+    check("the dropped result did not pay a second CP2K run",
+          len(h2["verified"]) <= 1, h2["verified"])
 
 
 def lazy_quota_tests():

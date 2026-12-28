@@ -69,6 +69,16 @@ def main():
           finality.verified_prefix(blocks, status))
     check("genesis is verified by the rule even without a record",
           finality.verified_prefix(blocks, {}) == 1)
+    # A-4: wallet finality follows the local verified decision, including
+    # explicit local trust decisions (checkpoint prefix / trusted master).
+    trusted_status = {
+        "1": {"block_id": "b1", "verified": True, "source": "checkpoint"},
+        "2": {"block_id": "b2", "verified": True, "source": "trusted:10.0.0.5"},
+        "3": {"block_id": "b3", "verified": True, "source": "checkpoint"},
+    }
+    check("checkpoint/trusted records count as local finality",
+          finality.verified_prefix(blocks, trusted_status) == 3,
+          finality.verified_prefix(blocks, trusted_status))
     check("no status file leaves only genesis final",
           finality.verified_prefix(blocks, None) == 1)
     wrong = {

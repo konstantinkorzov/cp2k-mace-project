@@ -19,26 +19,37 @@ from ..core import reasons as rc
 from ..protocol.hashing import ZERO_HASH, block_id_of
 from . import queries, store
 
-# (height, block_id) pairs of the v32 Cu chain. Block 416 was agreed by every
-# master when it was written; block_id commits to prev_id and every header
-# field, so matching it commits to the whole prefix 1..416. Add a new pair when
-# the network agrees on a later prefix; remove nothing (a checkpoint is final).
-CHECKPOINTS: tuple[tuple[int, str], ...] = (
-    (416, "1123c53f5e4354827a0eb0b3a090d9473ee492adf403431138c1b5b3d50a65a9"),
+# Checkpoints are bound to a chain identity (the forkid = block_id of block
+# 1). A row is either (forkid, height, block_id) - scoped to that chain - or
+# the legacy (height, block_id) form, which applies to any chain (tests and
+# manual tooling). The built-in row belongs to the v32 Cu chain; block 416 was
+# agreed by every master when it was written and its block_id commits to
+# prev_id and every header field, so matching it commits to the whole prefix
+# 1..416. Add a new row when the network agrees on a later prefix; remove
+# nothing (a checkpoint is final).
+V32_CU_FORKID = "13c66b5891d0ff8aaa4a8f319bd9aeb6233267fdfa53ab3590b6f228673940e7"
+CHECKPOINTS: tuple[tuple[Any, ...], ...] = (
+    (V32_CU_FORKID, 416,
+     "1123c53f5e4354827a0eb0b3a090d9473ee492adf403431138c1b5b3d50a65a9"),
 )
 
 
-def table(checkpoints: Any = None) -> tuple[tuple[int, str], ...]:
-    """Normalised (height, block_id) pairs, highest height first."""
+def _entries(checkpoints: Any = None) -> tuple[tuple[str | None, int, str], ...]:
+    """Normalised rows as (forkid or None, height, block_id), highest first."""
     raw = CHECKPOINTS if checkpoints is None else checkpoints
     if isinstance(raw, dict):
         items = list(raw.items())
     else:
         items = list(raw or [])
-    out: set[tuple[int, str]] = set()
+    out: set[tuple[str | None, int, str]] = set()
     for item in items:
         try:
-            height, block_id = item
+            if len(item) == 3:
+                forkid, height, block_id = item
+                forkid = str(forkid or "").strip().lower() or None
+            else:
+                height, block_id = item
+                forkid = None
             height = int(height)
         except (TypeError, ValueError):
             log.event(f"[Checkpoint] ignoring a malformed row: {item!r}",
@@ -46,36 +57,89 @@ def table(checkpoints: Any = None) -> tuple[tuple[int, str], ...]:
             continue
         bid = str(block_id or "").strip().lower()
         if height >= 1 and len(bid) == 64:
-            out.add((height, bid))
-    return tuple(sorted(out, key=lambda pair: pair[0], reverse=True))
+            out.add((forkid, height, bid))
+    return tuple(sorted(out, key=lambda row: row[1], reverse=True))
+
+
+def _for_chain(checkpoints: Any, forkid: str | None
+               ) -> tuple[tuple[str | None, int, str], ...]:
+    """Rows that apply to `forkid`: unscoped rows and rows of this chain.
+
+    A scoped row never applies when the chain identity is unknown or differs:
+    a checkpoint of the Cu chain must not reject the legitimate block 416 of
+    another element/network.
+    """
+    rows = _entries(checkpoints)
+    if forkid is None:
+        return tuple(r for r in rows if r[0] is None)
+    fid = str(forkid).strip().lower()
+    return tuple(r for r in rows if r[0] is None or r[0] == fid)
+
+
+def forkid_of(element_dir: str | None = None,
+              blocks: list[dict] | None = None) -> str | None:
+    """The chain identity: the block_id of block 1 (None if not found)."""
+    try:
+        rows = blocks if blocks is not None else queries.list_blocks(element_dir)
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Checkpoint] forkid probe failed: {e}",
+                  event="chain.checkpoint_forkid_failed", level="debug")
+        return None
+    for b in rows or []:
+        try:
+            if int(b.get("seq")) != 1:
+                continue
+            header = store.read_header(str(b.get("path") or ""))
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Checkpoint] forkid header is unreadable: {e}",
+                      event="chain.checkpoint_forkid_failed", level="debug")
+            return None
+        bid = str(header.get("block_id") or "").strip().lower()
+        return bid if len(bid) == 64 else None
+    return None
+
+
+def table(checkpoints: Any = None) -> tuple[tuple[int, str], ...]:
+    """Normalised (height, block_id) pairs, highest height first (any fork)."""
+    seen: set[tuple[int, str]] = set()
+    for _fork, height, bid in _entries(checkpoints):
+        seen.add((height, bid))
+    return tuple(sorted(seen, key=lambda pair: pair[0], reverse=True))
 
 
 def top_height(checkpoints: Any = None) -> int:
     """Highest pinned checkpoint height (0 when there is no table)."""
-    entries = table(checkpoints)
-    return entries[0][0] if entries else 0
+    entries = _entries(checkpoints)
+    return entries[0][1] if entries else 0
 
 
-def pinned(seq: int, checkpoints: Any = None) -> str | None:
+def pinned(seq: int, checkpoints: Any = None,
+           forkid: str | None = None) -> str | None:
     """The pinned block_id at exact height `seq` (None if not a checkpoint)."""
     try:
         seq = int(seq)
     except (TypeError, ValueError):
         return None
-    for height, block_id in table(checkpoints):
+    for _f, height, block_id in _for_chain(checkpoints, forkid):
         if height == seq:
             return block_id
     return None
 
 
-def mismatch_problem(header: dict, checkpoints: Any = None) -> str | None:
-    """A coded problem when a header contradicts a pinned height, else None."""
+def mismatch_problem(header: dict, checkpoints: Any = None,
+                     forkid: str | None = None) -> str | None:
+    """A coded problem when a header contradicts a pinned height, else None.
+
+    `forkid` scopes the check to this chain; callers that know the chain pass
+    it (block 1 id / chain.forkid). A scoped checkpoint does not apply when
+    forkid is None.
+    """
     if not isinstance(header, dict):
         return None
     seq = header.get("seq")
     if type(seq) is not int:
         return None
-    want = pinned(seq, checkpoints)
+    want = pinned(seq, checkpoints, forkid=forkid)
     if want is None:
         return None
     got = str(header.get("block_id") or "").strip().lower()
@@ -98,12 +162,15 @@ def verify_prefix(element_dir: str, blocks: list[dict] | None = None,
     another branch fails after one header read.
     Returns {"matched", "height", "block_id", "checked", "reason"}.
     """
-    entries = table(checkpoints)
-    if not entries:
-        return {"matched": False, "height": 0, "block_id": "", "checked": 0,
-                "reason": "no checkpoints configured"}
     if blocks is None:
         blocks = queries.list_blocks(element_dir)
+    forkid = forkid_of(blocks=blocks)
+    entries = _for_chain(checkpoints, forkid)
+    if not entries:
+        total = _entries(checkpoints)
+        return {"matched": False, "height": 0, "block_id": "", "checked": 0,
+                "reason": ("no checkpoints configured" if not total
+                           else "no checkpoint for this chain")}
     by_seq: dict[int, dict] = {}
     for b in blocks:
         try:
@@ -113,7 +180,7 @@ def verify_prefix(element_dir: str, blocks: list[dict] | None = None,
                       event="chain.checkpoint_bad_block", level="debug")
             continue
     head = max(by_seq) if by_seq else 0
-    for height, want in entries:
+    for _fork, height, want in entries:
         if height > head:
             continue
         top_b = by_seq.get(height) or {}
@@ -183,11 +250,17 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
     Safe to call repeatedly: once the top checkpoint is recorded trusted with
     the pinned id, it returns without reading blocks.
     """
-    entries = table(checkpoints)
-    if status is None or not entries:
+    if status is None:
         return {"matched": False, "height": 0, "marked": 0,
                 "reason": "no status or checkpoints"}
-    top_h, top_id = entries[0]
+    if blocks is None:
+        blocks = queries.list_blocks(element_dir)
+    forkid = forkid_of(blocks=blocks)
+    entries = _for_chain(checkpoints, forkid)
+    if not entries:
+        return {"matched": False, "height": 0, "marked": 0,
+                "reason": "no status or checkpoints"}
+    top_h, top_id = entries[0][1], entries[0][2]
     try:
         rec = status.get(top_h)
     except Exception:  # noqa: BLE001 - a broken status is simply not trusted
@@ -197,9 +270,7 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
             and str(rec.get("source") or "") == "checkpoint"):
         return {"matched": True, "height": top_h, "block_id": top_id,
                 "marked": 0, "reason": "already trusted"}
-    if blocks is None:
-        blocks = queries.list_blocks(element_dir)
-    match = verify_prefix(element_dir, blocks=blocks, checkpoints=entries)
+    match = verify_prefix(element_dir, blocks=blocks, checkpoints=checkpoints)
     if not match.get("matched"):
         return {"matched": False, "height": 0, "block_id": "", "marked": 0,
                 "reason": match.get("reason")}
@@ -215,9 +286,12 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
             cur = status.get(seq) or {}
         except Exception:  # noqa: BLE001
             cur = {}
+        # Any already verified record of THIS exact block is kept as is: a
+        # local CP2K run or a peer verification must not lose its source and
+        # `cp2k_verified()` claim just because the prefix matches a checkpoint
+        # (audit 2026-12-28, A-1).
         if (cur.get("verified")
-                and str(cur.get("block_id") or "").strip().lower() == bid
-                and str(cur.get("source") or "") == "checkpoint"):
+                and str(cur.get("block_id") or "").strip().lower() == bid):
             continue
         updates.append((seq, bid, True, "checkpoint trusted prefix"))
     if updates:

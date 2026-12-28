@@ -72,6 +72,11 @@ class TemplateService:
     # without bound. A full pending set answers busy, so an honest worker
     # retries later instead of losing its quota token.
     LAZY_PENDING_MAX = 64
+    # Final outcomes of light-accepted results (bounded memory): a worker that
+    # kept its outbox asks /template-result-status by template_hash instead of
+    # resubmitting and guessing.
+    RESULT_OUTCOME_MAX = 2048
+    RESULT_OUTCOME_TTL_SEC = 24 * 3600
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
@@ -120,6 +125,7 @@ class TemplateService:
         self.accept_quota_reason = accept_quota_reason
         self.accept_quota_refund = accept_quota_refund
         self.lazy_verifier = lazy_verifier
+        self._outcomes: dict[str, dict] = {}
         self._verify_wake = threading.Event()
         self._verify_thread: threading.Thread | None = None
 
@@ -196,11 +202,15 @@ class TemplateService:
                 return True
             if not verdict.get("valid"):
                 self.queue.pop(key)
+                reason = str(verdict.get("reason") or "invalid")
+                code = verdict.get("code") or rc.INVALID_PAYLOAD
+                self._remember_outcome(key, "rejected", code=code,
+                                       reason=reason, final=True)
                 log.event(f"[Templates] queued result {key[:12]}... refused "
                           f"by CP2K: "
-                          f"{verdict.get('reason') or 'invalid'}",
+                          f"{reason}",
                           event="template.queued_verify_failed", level="warn",
-                          code=verdict.get("code"))
+                          code=code)
                 return True
             self.queue.set_verdict(key, verdict)
             pumped: list = []
@@ -998,6 +1008,67 @@ class TemplateService:
             with self._lock:
                 self._preparing.discard(key)
 
+    def _remember_outcome(self, key: str, status: str, **fields) -> None:
+        """Keep the final state of one accepted result by template_hash."""
+        key = str(key or "")
+        if not key:
+            return
+        with self._lock:
+            rec = {"status": str(status), "template_hash": key, "at": time.time()}
+            for k, v in fields.items():
+                if v is not None:
+                    rec[k] = v
+            self._outcomes[key] = rec
+            if len(self._outcomes) > self.RESULT_OUTCOME_MAX:
+                cutoff = time.time() - self.RESULT_OUTCOME_TTL_SEC
+                for k in [k for k, v in self._outcomes.items()
+                          if float(v.get("at") or 0) < cutoff]:
+                    self._outcomes.pop(k, None)
+                while len(self._outcomes) > self.RESULT_OUTCOME_MAX:
+                    oldest = min(self._outcomes,
+                                 key=lambda k: float(self._outcomes[k].get("at") or 0))
+                    self._outcomes.pop(oldest, None)
+
+    def _queued_item(self, key: str) -> dict | None:
+        for item in self.queue.items():
+            if not isinstance(item, dict):
+                continue
+            tpl = item.get("template") or {}
+            if str(tpl.get("template_hash") or "") == str(key):
+                return item
+        return None
+
+    def _prior_result_answer(self, key: str) -> dict | None:
+        """Already queued / finally rejected result of this template_hash."""
+        item = self._queued_item(key)
+        if item is not None:
+            return {"status": "queued", "template_hash": key,
+                    "pending_verify": item.get("verdict") is None}
+        rec = self._outcomes.get(str(key))
+        if rec and rec.get("status") in ("rejected", "dropped"):
+            out = {k: v for k, v in rec.items() if k != "at"}
+            out["final"] = True
+            return out
+        return None
+
+    def result_status(self, template_hash: str) -> dict:
+        """Where is a submitted result? queued / verifying / written / dropped."""
+        key = str(template_hash or "").strip().lower()
+        if not key or len(key) > 128:
+            return {"status": "unknown", "template_hash": key}
+        with self._lock:
+            rec = self._outcomes.get(key)
+            if rec:
+                return {k: v for k, v in rec.items() if k != "at"}
+            item = self._queued_item(key)
+            if item is not None:
+                verdict = item.get("verdict")
+                return {"status": "queued", "template_hash": key,
+                        "pending_verify": verdict is None}
+            if key in self._pending or key in self._preparing:
+                return {"status": "verifying", "template_hash": key}
+        return {"status": "unknown", "template_hash": key}
+
     def _lazy_pending_count(self) -> int:
         """Queued results that still wait for a lazy CP2K verdict."""
         return sum(1 for item in self.queue.items()
@@ -1035,6 +1106,10 @@ class TemplateService:
                               event="template.quota_refund_failed",
                               level="warn")
             self._release(key)
+            item = self._queued_item(key)
+            if item is not None:
+                return {"status": "queued", "template_hash": key,
+                        "pending_verify": item.get("verdict") is None}
             return {"status": "duplicate",
                     "code": rc.TEMPLATE_DUPLICATE,
                     "template_hash": key}
@@ -1078,6 +1153,9 @@ class TemplateService:
             return ({"status": "rejected", "problems": shape,
                      "code": rc.codes_of(shape)[0]}, None)
         key = str(template.get("template_hash") or "")
+        prior = self._prior_result_answer(key)
+        if prior is not None:
+            return (prior, None)
         if key in self._pending or key in self._preparing:
             # The same result is being verified right now: keep this copy,
             # do not pay for a second CP2K run.
@@ -1147,7 +1225,7 @@ class TemplateService:
             return self.rules() or {}
 
         first = _snapshot()
-        return templates_mod.assemble_ready(
+        out = templates_mod.assemble_ready(
             self.queue,
             counts_fn=lambda: (self.rules() or {}).get("counts") or {},
             floor_n=int(first.get("floor_n") or 2),
@@ -1159,6 +1237,24 @@ class TemplateService:
             charge=self.charge,
             multiplicity_fn=self._multiplicity,
             assemble=self.assemble)
+        for row in out or []:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("template_hash") or "")
+            st = str(row.get("status") or "")
+            if st == "written":
+                self._remember_outcome(key, "written", block=row.get("block"),
+                                       final=True)
+            elif st == "dropped":
+                probs = row.get("problems") or []
+                try:
+                    code = int(rc.codes_of(probs)[0]) if probs else rc.INVALID_PAYLOAD
+                except Exception:  # noqa: BLE001
+                    code = rc.INVALID_PAYLOAD
+                reason = str(probs[0]) if probs else "result was dropped"
+                self._remember_outcome(key, "dropped", code=code,
+                                       reason=reason, final=True)
+        return out
 
 
 def queue_path(cfg: dict) -> str:

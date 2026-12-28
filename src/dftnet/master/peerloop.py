@@ -217,7 +217,14 @@ class PeerLoop:
         first = self._note_down(norm, now)
         elapsed = float(now) - float(first)
         level = int(levels.get(norm, 0)) + 1
-        if elapsed >= float(PEER_DOWN_REMOVE_SEC):
+        from urllib.parse import urlsplit as _urlsplit
+        try:
+            _h = (_urlsplit(norm).hostname or "").lower()
+        except ValueError:
+            _h = ""
+        _loopback = (_h == "localhost" or _h in ("::1", "0.0.0.0")
+                     or _h.startswith("127.") or _h.startswith("::ffff:127."))
+        if elapsed >= float(PEER_DOWN_REMOVE_SEC) and not _loopback:
             levels.pop(norm, None)
             self._fails_map().pop(norm, None)
             self._removed().add(norm)

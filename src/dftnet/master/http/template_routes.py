@@ -272,6 +272,51 @@ async def get_template(request: Request, worker_id: str | None = None,
     })
 
 
+@app.post("/template-result-status")
+async def template_result_status(request: Request, worker_id: str | None = None,
+                                 session: str | None = None):
+    """Light status of a submitted result by template_hash.
+
+    Answers queued / verifying / written / dropped / rejected (final) or
+    unknown, so a worker can keep its outbox until the block is actually
+    written (light acceptance answers `queued` before the lazy CP2K verdict).
+    """
+    if _CTX is None or not _CTX.enabled:
+        raise _disabled()
+    _auth_or_401(worker_id, session)
+    _CTX.rate_limit("template-result-status", str(worker_id), _CTX.rate_sec)
+    try:
+        raw = await read_body_limited(
+            request, TEMPLATE_STATUS_BODY_MAX_BYTES, 10.0)
+    except BodyTimeout:
+        raise _CTX.http_error(408, "body read timeout")
+    except BodyTooLarge:
+        raise _CTX.http_error(413, "the request is larger than the limit")
+    try:
+        body = _strict_loads(raw) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        raise _CTX.http_error(400, "the body is not JSON")
+    if not isinstance(body, dict):
+        raise _CTX.http_error(400, "the body is not an object")
+    template_hash = body.get("template_hash")
+    if (not isinstance(template_hash, str) or not template_hash
+            or len(template_hash) > 128):
+        raise _CTX.http_error(400, {
+            "status": "rejected", "code": rc.TEMPLATE_SHAPE,
+            "reason": "template-result-status needs template_hash"})
+    check = getattr(_CTX.service, "result_status", None)
+    if check is None:
+        raise _disabled()
+    try:
+        return await _in_thread(check, template_hash)
+    except Exception as e:  # noqa: BLE001 - a probe must not become HTTP 500
+        log.event(f"[Master] ! template result status crashed: "
+                  f"{type(e).__name__}: {e}",
+                  event="template.result_status_failed", level="error")
+        raise _CTX.http_error(
+            503, "the master could not check the result status") from e
+
+
 @app.post("/template-status")
 async def template_status(request: Request, worker_id: str | None = None,
                           session: str | None = None):

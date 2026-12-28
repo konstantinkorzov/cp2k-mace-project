@@ -77,9 +77,9 @@ def main():
         check("peers_candidates.json loses the dead host",
               cands == [ALIVE], cands)
         mt = read(os.path.join(results, "master_trust.json"))
-        check("master_trust.json loses every port of the dead host",
-              DEAD not in mt and "http://213.189.219.243:9000" not in mt
-              and ALIVE in mt, mt)
+        check("master_trust.json loses only the dead endpoint (port stays)",
+              DEAD not in mt and mt.get("http://213.189.219.243:9000")
+              == "port-variant" and ALIVE in mt, mt)
         wt = read(os.path.join(results, "worker_trust.json"))
         check("worker_trust.json loses the dead pin",
               DEAD not in wt and ALIVE in wt, wt)
@@ -124,6 +124,53 @@ def main():
         # An empty input is harmless.
         check("an empty url changes nothing",
               peer_cleanup.forget_peer("", cfg).get("changed") == [])
+
+        # A-5: a dead port must not take a live peer or a bare trusted host
+        # with it; loopback is never auto-removed.
+        with tempfile.TemporaryDirectory() as tmp2:
+            res2 = os.path.join(tmp2, "results")
+            os.makedirs(res2)
+            c2 = os.path.join(tmp2, "src", "config.json")
+            o2 = os.path.join(res2, "config.local.json")
+            write(c2, {
+                "peers": {"value": ["http://10.0.0.5:8000",
+                                    "http://10.0.0.5:9000"], "help": "x"},
+                "trusted_masters": {"value": ["10.0.0.5"], "help": "x"},
+            })
+            write(o2, {})
+            write(os.path.join(res2, "peers.json"),
+                  ["http://10.0.0.5:8000", "http://10.0.0.5:9000"])
+            write(os.path.join(res2, "master_trust.json"), {
+                "http://10.0.0.5:8000": "live",
+                "http://10.0.0.5:9000": "dead"})
+            write(os.path.join(res2, "panel_processes.json"), [
+                {"masters": ["http://10.0.0.5:8000", "http://10.0.0.5:9000"]}])
+            cfg2 = {"results_root": res2, "output_dir": os.path.join(res2, "Cu")}
+            peer_cleanup.forget_peer(
+                "http://10.0.0.5:9000", cfg2,
+                config_path=c2, overlay_path=o2)
+            check("a dead :9000 keeps the live :8000 peer",
+                  "http://10.0.0.5:8000" in read(
+                      os.path.join(res2, "peers.json")), read(
+                      os.path.join(res2, "peers.json")))
+            mt2 = read(os.path.join(res2, "master_trust.json"))
+            check("the live port TOFU pin and bare trusted host stay",
+                  mt2.get("http://10.0.0.5:8000") == "live"
+                  and "http://10.0.0.5:9000" not in mt2
+                  and "trusted_masters" not in read(o2), (mt2, read(o2)))
+            check("the overlay removes only the dead port from peers",
+                  read(o2).get("peers") == ["http://10.0.0.5:8000"],
+                  read(o2))
+            write(os.path.join(res2, "peers.json"),
+                  ["http://127.0.0.1:8000", "http://127.0.0.1:9"])
+            write(o2, {"peers": ["http://127.0.0.1:8000",
+                                 "http://127.0.0.1:9"]})
+            lres = peer_cleanup.forget_peer(
+                "http://127.0.0.1:9", cfg2, config_path=c2, overlay_path=o2)
+            check("loopback addresses are never auto-removed",
+                  lres.get("skipped") == "loopback"
+                  and lres.get("changed") == []
+                  and len(read(o2)["peers"]) == 2, lres)
 
     print(f"\nTOTAL={TOTAL} FAILED={FAILED}")
     return 0 if FAILED == 0 else 1

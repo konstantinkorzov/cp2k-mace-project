@@ -180,9 +180,14 @@ def main():
                                                        tr=lambda s: s)
             check("the chain is intact", res.get("ok") is True,
                   res.get("problems", [])[:3])
-            check("the prefix without .wfn is checkpoint-trusted",
-                  status.is_trusted(2, ids[2])
-                  and status.is_trusted(3, ids[3]),
+            # A-1: the CP2K-verified records keep their source (a matching
+            # checkpoint no longer rewrites them into source=checkpoint).
+            check("the CP2K-verified prefix keeps its provenance",
+                  status.is_verified(2, ids[2])
+                  and status.is_verified(3, ids[3])
+                  and str((status.get(2) or {}).get("source")) == "peer"
+                  and status.is_trusted(2, ids[2]) is False
+                  and status.cp2k_verified(2, ids[2]) is True,
                   [status.get(s) for s in (2, 3)])
             check("a block above the checkpoint is still demoted",
                   status.is_verified(4, ids[4]) is False
@@ -190,9 +195,9 @@ def main():
                   in str((status.get(4) or {}).get("reason")), status.get(4))
             res2 = block_assembly.check_chain_integrity(cfg, chain,
                                                         tr=lambda s: s)
-            check("a restart keeps the trusted prefix (no demotion)",
+            check("a restart keeps the verified prefix (no demotion)",
                   res2.get("ok") is True
-                  and status.is_trusted(2, ids[2]),
+                  and status.is_verified(2, ids[2]),
                   (res2.get("problems", [])[:2], status.get(2)))
 
             checkpoints.CHECKPOINTS = ((3, "0" * 64),)
@@ -247,7 +252,8 @@ def main():
                       ok is True, why)
                 head = ids[seq]
             check("the accepted prefix 1..3 is checkpoint-trusted",
-                  all(status.is_trusted(s, ids[s]) for s in (1, 2, 3)),
+                  status.is_verified(1, ids[1])
+                  and all(status.is_trusted(s, ids[s]) for s in (2, 3)),
                   [status.get(s) for s in (1, 2, 3)])
             check("no CP2K run was spent on the trusted prefix", calls == [],
                   calls)
@@ -308,6 +314,79 @@ def main():
                   and rc.has_code(vb.get("problems") or [],
                                   rc.BLOCK_CHECKPOINT),
                   vb.get("problems", [])[:3])
+        print("--- 7. audit A-1: a checkpoint keeps CP2K provenance ---")
+        with tempfile.TemporaryDirectory() as tmp:
+            el = os.path.join(tmp, "Cu")
+            blocks, by_seq = make_chain(el, 4)
+            ids = {s: str(b["block_id"]) for s, b in by_seq.items()}
+            status = dft_status.DftStatus(el)
+            for s in (1, 2, 3):
+                status.mark(s, ids[s], True, source="peer:8000")
+            out = checkpoints.apply_status(el, status,
+                                           checkpoints=((3, ids[3]),))
+            check("apply_status marks nothing over verified CP2K records",
+                  out.get("matched") is True and out.get("marked") == 0, out)
+            check("the CP2K source and cp2k_verified stay intact",
+                  all(str((status.get(s) or {}).get("source")) == "peer:8000"
+                      and status.cp2k_verified(s, ids[s]) is True
+                      for s in (2, 3)), [status.get(s) for s in (2, 3)])
+            try:
+                os.remove(status.path)
+            except OSError:
+                pass
+            status2 = dft_status.DftStatus(el)
+            out2 = checkpoints.apply_status(el, status2,
+                                            checkpoints=((3, ids[3]),))
+            check("unverified missing blocks are still marked by a checkpoint",
+                  out2.get("marked") == 3
+                  and all(status2.is_trusted(s, ids[s]) for s in (1, 2, 3)),
+                  (out2, [status2.get(s) for s in (1, 2, 3)]))
+
+        print("--- 8. audit A-2: a checkpoint is scoped to its chain ---")
+        with tempfile.TemporaryDirectory() as tmp:
+            el_cu = os.path.join(tmp, "Cu")
+            el_fe = os.path.join(tmp, "Fe")
+            blocks_cu, by_cu = make_chain(el_cu, 4)
+            v301.write_genesis(el_fe, name="Fe")
+            for seq in range(2, 5):
+                v301.append_block(el_fe, worker=ADDRESS, assembler=ADDRESS,
+                                  name="Fe", n=2 if seq == 2 else 3, dim=3,
+                                  nonce=seq, energy=-1.0 - seq)
+            blocks_fe = chain.list_blocks(el_fe)
+            by_fe = {int(b["seq"]): b for b in blocks_fe}
+            id_cu = str(by_cu[3]["block_id"])
+            fork_cu = str(by_cu[1]["block_id"])
+            fork_fe = str(by_fe[1]["block_id"])
+            check("the two fixture chains have different forkids",
+                  fork_cu != fork_fe, (fork_cu, fork_fe))
+            scoped = ((fork_cu, 3, id_cu),)
+            from dftnet.chain.store import read_header
+            hdr_fe = read_header(by_fe[3]["path"])
+            check("the Cu checkpoint rejects a Cu block with another id",
+                  checkpoints.mismatch_problem(
+                      {"seq": 3, "block_id": "d" * 64}, scoped,
+                      forkid=fork_cu) is not None)
+            check("a chain of another element is not rejected",
+                  checkpoints.mismatch_problem(
+                      hdr_fe, scoped, forkid=fork_fe) is None
+                  and checkpoints.mismatch_problem(
+                      hdr_fe, scoped) is None,
+                  hdr_fe.get("block_id"))
+            out_fe = checkpoints.verify_prefix(el_fe, checkpoints=scoped)
+            check("verify_prefix of another chain finds no checkpoint",
+                  out_fe.get("matched") is False
+                  and "no checkpoint for this chain" in out_fe.get("reason", ""),
+                  out_fe)
+            out_cu = checkpoints.verify_prefix(el_cu, checkpoints=scoped)
+            check("verify_prefix of the pinned chain still matches",
+                  out_cu.get("matched") is True, out_cu)
+            st_fe = dft_status.DftStatus(el_fe)
+            out_apply = checkpoints.apply_status(el_fe, st_fe,
+                                                 checkpoints=scoped)
+            check("apply_status of another chain marks nothing",
+                  out_apply.get("matched") is False
+                  and out_apply.get("marked") == 0, out_apply)
+
     finally:
         checkpoints.CHECKPOINTS = saved_cp
 
