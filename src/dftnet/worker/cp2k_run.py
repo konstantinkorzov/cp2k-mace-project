@@ -377,6 +377,44 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
             threading.Thread(target=_watch_cancel, daemon=True,
                              name="cp2k-cancel").start()
 
+        # Pause: the MACE pipeline (and only it, cfg["pause_file"]) can stop
+        # and resume the child with SIGSTOP/SIGCONT while its flag file exists.
+        # The paused time is not counted against the timeout: a pause of any
+        # length must not turn into a TIMEOUT kill after resume.
+        paused = {"total": 0.0}
+        pause_file = cfg.get("pause_file")
+        if pause_file:
+            def _watch_pause():
+                paused_at = None
+                while proc.poll() is None:
+                    want = os.path.exists(str(pause_file))
+                    if want and paused_at is None:
+                        try:
+                            os.kill(proc.pid, signal.SIGSTOP)
+                        except OSError as e:
+                            _emit(cfg, f"    ! WARN: could not pause CP2K: {e}")
+                            return
+                        paused_at = time.time()
+                        _emit(cfg, "    | paused: CP2K is stopped by the panel")
+                    elif not want and paused_at is not None:
+                        paused["total"] += time.time() - paused_at
+                        try:
+                            os.kill(proc.pid, signal.SIGCONT)
+                        except OSError as e:
+                            _emit(cfg, f"    ! WARN: could not resume CP2K: {e}")
+                        paused_at = None
+                        _emit(cfg, "    | resumed: CP2K continues from the "
+                                   f"same state ({int(paused['total'])} s paused)")
+                    time.sleep(0.5)
+                if paused_at is not None:
+                    paused["total"] += time.time() - paused_at
+            threading.Thread(target=_watch_pause, daemon=True,
+                             name="cp2k-pause").start()
+
+        def _active_elapsed() -> float:
+            """Wall time since the start minus the time CP2K was paused."""
+            return time.time() - start_time - paused["total"]
+
         start_time = time.time()
         last_print = start_time
         scf_header_shown = False
@@ -453,12 +491,13 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                         _kill_and_reap(proc)
                         return (True, -1)
 
-                if time.time() - last_print > 60:
-                    elapsed = int(time.time() - start_time)
+                active_now = time.time() - paused["total"]
+                if active_now - last_print > 60:
+                    elapsed = int(active_now - start_time)
                     _emit(cfg, f"    | ... (silent for {elapsed} s, CP2K is running)")
-                    last_print = time.time()
+                    last_print = active_now
 
-                if timeout is not None and (time.time() - start_time) > timeout:
+                if timeout is not None and _active_elapsed() > timeout:
                     _emit(cfg, f"    ! TIMEOUT ({timeout} s) - killing CP2K")
                     if kill_info is not None:
                         kill_info["timeout"] = True

@@ -484,6 +484,7 @@
         <div class="actions">
           <button class="btn" id="btn-mace-start"><%= T("Start MACE") %></button>
           <button class="btn danger" id="btn-mace-stop" hidden><%= T("Stop MACE") %></button>
+          <button class="btn secondary" id="btn-mace-pause" hidden><%= T("Pause MACE") %></button>
           <span id="mace-msg" class="muted"></span>
         </div>
         <div class="actions" style="margin-top:8px">
@@ -491,6 +492,23 @@
              rel="noopener" hidden><%= T("Open structures") %></a>
           <span class="muted" id="mace-report-note"></span>
         </div>
+      </div>
+      <div class="card" id="mace-final-card">
+        <h2><%= T("Final CP2K runs") %></h2>
+        <p class="muted" style="margin-top:-4px">
+          <%= T("Single point + gap pass on the relaxed MACE minima, per size. A failed run can be retried: the retry tries the solver ladder (FULL_ALL preconditioner, CG, smearing preparation, consensus again) from the wavefunction the failed run left.") %>
+        </p>
+        <table class="tbl" id="mace-final-table">
+          <thead><tr>
+            <th>n</th>
+            <th><%= T("Status") %></th>
+            <th style="width:1%"></th>
+          </tr></thead>
+          <tbody id="mace-final-body">
+            <tr><td colspan="3" class="muted"><%= T("no checkpoint yet") %></td></tr>
+          </tbody>
+        </table>
+        <div class="muted" id="mace-final-note" style="margin-top:6px"></div>
       </div>
     </div>
     <div>
@@ -639,6 +657,11 @@ function applyRunLocks(state) {
   if (maceStop) {
     maceStop.hidden = !mace;
     maceStop.disabled = !mace;
+  }
+  const macePause = document.getElementById('btn-mace-pause');
+  if (macePause) {
+    macePause.hidden = !mace;
+    macePause.disabled = !mace;
   }
 
   // One master at a time: Element, Port and the whole Settings block are part
@@ -794,7 +817,7 @@ $$('nav.tabs button').forEach((btn) => {
     if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshMasterNodeKey(); refreshWorkerTrust(); refreshMasterCp2k(); }
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
-    if (activeTab === 'mace') refreshMaceReport();
+    if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
   });
 });
 
@@ -1193,6 +1216,7 @@ function renderMace(all) {
   const box = $('#mace-log-select');
   if (!box) return;
   // the MACE log selector is built in refreshLogSelects
+  if (activeTab === 'mace') refreshMaceFinal();
 }
 
 // The report is written by the pipeline into its output directory; the panel
@@ -1215,6 +1239,93 @@ async function refreshMaceReport() {
     link.href = '#';
     note.textContent = t('no report yet');
   }
+}
+
+/* ---- final CP2K runs: progress table, pause, retry ---- */
+
+let maceFinalState = null;
+
+function maceFmtDuration(sec) {
+  if (sec == null || !isFinite(sec)) return '';
+  const s = Math.max(0, Math.round(Number(sec)));
+  if (s < 60) return s + ' ' + t('s');
+  if (s < 3600) return Math.round(s / 60) + ' ' + t('min');
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return h + ' ' + t('h') + (m ? ' ' + m + ' ' + t('min') : '');
+}
+
+const MACE_STATUS_LABEL = {
+  done: ['ok', 'completed'],
+  failed: ['err', 'error'],
+  running: ['warn', 'running'],
+  retrying: ['warn', 'retrying'],
+  interrupted: ['warn', 'interrupted'],
+  pending: ['off', 'pending'],
+};
+
+function renderMaceFinal(data) {
+  const body = $('#mace-final-body');
+  const note = $('#mace-final-note');
+  if (!body) return;
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="3" class="muted">${esc(t('no final CP2K runs yet'))}</td></tr>`;
+  } else {
+    body.innerHTML = rows.map((row) => {
+      const st = MACE_STATUS_LABEL[row.status] || ['off', row.status || '?'];
+      let label = t(st[1]);
+      if (row.status === 'running' || row.status === 'retrying') {
+        if (row.rung) label += ' · ' + t('rung') + ' ' + row.rung;
+        if (row.started_at) {
+          label += ' · ' + maceFmtDuration(Date.now() / 1000 - Number(row.started_at));
+        }
+      } else if ((row.status === 'done' || row.status === 'failed')
+                 && row.elapsed_sec != null) {
+        label += ' · ' + maceFmtDuration(row.elapsed_sec);
+      }
+      if ((row.status === 'failed' || row.status === 'interrupted') && row.rung) {
+        label += ' · ' + row.rung;
+      }
+      const title = row.error ? esc(String(row.error)) : '';
+      const retry = row.retryable
+        ? `<button class="btn secondary" style="padding:3px 10px;font-size:12px" data-mace-retry="${Number(row.n)}">${esc(t('Retry'))}</button>`
+        : '';
+      return `<tr data-mace-n="${Number(row.n)}">
+        <td class="num">${Number(row.n)}</td>
+        <td><span class="pill ${st[0]}"${title ? ` title="${title}"` : ''}>${esc(label)}</span>`
+        + (title ? `<div class="muted" style="font-size:11px;margin-top:2px">${title}</div>` : '')
+        + `</td><td>${retry}</td></tr>`;
+    }).join('');
+  }
+  if (note) {
+    const parts = [];
+    if (data.stage) parts.push(t('stage') + ': ' + data.stage);
+    if (data.paused) parts.push(t('paused by the operator'));
+    if (data.current && data.current.n) {
+      parts.push(t('now') + ': n=' + Number(data.current.n)
+        + (data.current.rung ? ' (' + String(data.current.rung) + ')' : ''));
+    }
+    if (data.complete) parts.push(t('pipeline complete'));
+    if (data.updated_at) {
+      try { parts.push(t('updated: ') + new Date(data.updated_at * 1000).toLocaleString()); } catch (e) { /* date only */ }
+    }
+    note.textContent = parts.join(' · ');
+  }
+  const pauseBtn = $('#btn-mace-pause');
+  if (pauseBtn) pauseBtn.textContent = t(data.paused ? 'Resume MACE' : 'Pause MACE');
+}
+
+async function refreshMaceFinal() {
+  const body = $('#mace-final-body');
+  if (!body) return;
+  const element = $('#mace-element') ? $('#mace-element').value : '';
+  const dir = $('#mace-out') ? $('#mace-out').value.trim() : '';
+  const data = await api('/api/mace/final?element=' + encodeURIComponent(element || '')
+    + '&dir=' + encodeURIComponent(dir || ''));
+  if (!data || !data.ok) return;
+  maceFinalState = data;
+  renderMaceFinal(data);
 }
 
 /* ==================== logs ==================== */
@@ -1407,7 +1518,9 @@ setInterval(() => {
   if (activeTab === 'mace') pollLog('mace');
 }, 1500);
 
-setInterval(() => { if (activeTab === 'mace') refreshMaceReport(); }, 5000);
+setInterval(() => {
+  if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
+}, 5000);
 
 setInterval(refreshOverview, 4000);
 
@@ -2032,7 +2145,9 @@ setInterval(() => { if (activeTab === 'master') refreshMasterCp2k(); }, 5000);
 
 /* ==================== MACE ==================== */
 
-if ($('#mace-out')) $('#mace-out').addEventListener('change', refreshMaceReport);
+if ($('#mace-out')) $('#mace-out').addEventListener('change', () => {
+  refreshMaceReport(); refreshMaceFinal();
+});
 
 $('#btn-mace-start').addEventListener('click', async () => {
   const btn = $('#btn-mace-start');
@@ -2064,6 +2179,7 @@ $('#btn-mace-start').addEventListener('click', async () => {
     $('#mace-msg').innerHTML = `<span class="ok">${t('started')} (${esc(r.process.id)})</span>`;
     refreshOverview();
     setTimeout(refreshMaceReport, 1500);
+    setTimeout(refreshMaceFinal, 1200);
   } else {
     btn.disabled = Boolean(RUN_LOCKS.mace);
     const msg = /already running/.test(String(r.error || ''))
@@ -2086,7 +2202,52 @@ $('#btn-mace-stop').addEventListener('click', async () => {
     $('#mace-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
   }
   refreshOverview();
+  setTimeout(refreshMaceFinal, 800);
 });
+
+$('#btn-mace-pause').addEventListener('click', async () => {
+  const btn = $('#btn-mace-pause');
+  const want = !(maceFinalState && maceFinalState.paused);
+  const element = $('#mace-element').value || null;
+  const outDir = $('#mace-out').value.trim() || null;
+  btn.disabled = true;
+  const r = await api('/api/mace/pause', { element, outputDir: outDir, paused: want });
+  btn.disabled = false;
+  if (r && r.ok) {
+    $('#mace-msg').innerHTML = `<span class="muted">${esc(t(r.paused ? 'MACE is paused' : 'MACE is resumed'))}</span>`;
+    refreshMaceFinal();
+  } else {
+    $('#mace-msg').innerHTML = `<span class="err">${esc((r && r.error) || t('pause failed'))}</span>`;
+  }
+});
+
+const maceFinalBody = $('#mace-final-body');
+if (maceFinalBody) {
+  maceFinalBody.addEventListener('click', async (ev) => {
+    const target = (ev && ev.target && ev.target.closest)
+      ? ev.target.closest('[data-mace-retry]') : null;
+    if (!target) return;
+    const n = Number(target.getAttribute('data-mace-retry'));
+    if (!n) return;
+    if (!confirm(t('Retry the failed final CP2K run for n={n}? The solver ladder will be tried in turn (may take a long time).', { n }))) return;
+    const element = $('#mace-element').value || null;
+    const outDir = $('#mace-out').value.trim() || null;
+    target.disabled = true;
+    const r = await api('/api/mace/retry', { element, outputDir: outDir, n });
+    if (r && r.ok) {
+      const list = (r.sizes || [n]).join(', ');
+      const msg = r.queued
+        ? t('retry queued for the running pipeline: n={n}', { n: list })
+        : t('retry started: n={n}', { n: list });
+      $('#mace-msg').innerHTML = `<span class="ok">${esc(msg)}</span>`;
+      refreshOverview();
+      setTimeout(refreshMaceFinal, 1200);
+    } else {
+      target.disabled = false;
+      $('#mace-msg').innerHTML = `<span class="err">${esc((r && r.error) || t('retry failed'))}</span>`;
+    }
+  });
+}
 
 /* ==================== wallet ==================== */
 

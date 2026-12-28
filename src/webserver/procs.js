@@ -624,6 +624,168 @@ function macePlan(opts = {}) {
     }
 }
 
+/** The element and output directory a MACE request of the panel refers to. */
+function maceTarget(opts = {}) {
+    let element = String(opts.element || '').trim();
+    if (!element) {
+        try {
+            element = String(JSON.parse(fs.readFileSync(
+                path.join(ROOT, 'mace_pipeline', 'config.json'), 'utf8'
+            )).element || 'Cu');
+        } catch (e) { element = 'Cu'; }
+    }
+    const safe = String(element).replace(/[^A-Za-z0-9_.-]/g, '_') || 'system';
+    let outputDir = null;
+    try {
+        outputDir = maceOutputDir({ outputDir: opts.outputDir });
+    } catch (e) {
+        throw new Error('the directory must be inside the project');
+    }
+    return { element, safe, outputDir };
+}
+
+function macePauseFile(target) {
+    return path.join(target.outputDir, `mace_pause_${target.safe}.flag`);
+}
+
+function maceRetryFile(target) {
+    return path.join(target.outputDir, `mace_retry_${target.safe}.json`);
+}
+
+/** Pause/resume the pipeline: one flag file, the pipeline and CP2K obey it. */
+function maceSetPause(opts = {}) {
+    const target = maceTarget(opts);
+    const file = macePauseFile(target);
+    if (opts.paused) {
+        fs.mkdirSync(target.outputDir, { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ paused: true, at: Date.now() / 1000 }));
+    } else {
+        try { fs.unlinkSync(file); } catch (e) { /* already resumed */ }
+    }
+    return { ok: true, paused: fs.existsSync(file), element: target.element };
+}
+
+/** Progress table of the final CP2K runs, read from the checkpoint. */
+function maceFinal(opts = {}) {
+    const target = maceTarget(opts);
+    const running = Boolean(maceRunning());
+    const paused = fs.existsSync(macePauseFile(target));
+    const stateFile = path.join(target.outputDir, `mace_state_${target.safe}.json`);
+    const out = {
+        ok: true, element: target.element, running, paused,
+        complete: false, stage: null, current: null, rows: [], updated_at: null,
+    };
+    let st;
+    try {
+        st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    } catch (e) {
+        return out;
+    }
+    if (!st || typeof st !== 'object') return out;
+    const results = st.results || {};
+    const prog = st.final_progress || {};
+    const dataMax = parseInt(st.data_max, 10) || 0;
+    const current = st.current && typeof st.current === 'object' ? st.current : null;
+    out.complete = Boolean(st.complete);
+    out.stage = st.stage || null;
+    out.updated_at = st.updated_at || null;
+    if (current) {
+        out.current = {
+            n: Number(current.n) || null,
+            rung: current.rung ? String(current.rung) : null,
+            retry: Boolean(current.retry),
+            started_at: current.started_at || null,
+        };
+    }
+    const sizes = Object.keys(results).map(Number)
+        .filter((n) => Number.isInteger(n) && n > 0)
+        .sort((a, b) => a - b);
+    for (const n of sizes) {
+        if (dataMax && n > dataMax) continue;
+        const row = results[n] || results[String(n)] || {};
+        const fin = row.final && typeof row.final === 'object' ? row.final : null;
+        const live = prog[String(n)] && typeof prog[String(n)] === 'object'
+            ? prog[String(n)] : {};
+        let status = 'pending';
+        let elapsed = null;
+        let startedAt = null;
+        let error = null;
+        let rung = live.rung ? String(live.rung) : null;
+        let attempts = parseInt(live.attempts, 10) || 0;
+        let history = Array.isArray(live.attempts_log) ? live.attempts_log
+            : (fin && Array.isArray(fin.retry_history) ? fin.retry_history : []);
+        if (fin) {
+            status = fin.ok ? 'done' : 'failed';
+            elapsed = typeof fin.elapsed_sec === 'number' ? fin.elapsed_sec : null;
+            error = fin.ok ? null : String(fin.error || '');
+            rung = fin.rung ? String(fin.rung) : rung;
+            if (!attempts && Array.isArray(fin.retry_history)) {
+                attempts = fin.retry_history.length;
+            }
+        }
+        if (current && Number(current.n) === n) {
+            startedAt = current.started_at || live.started_at || null;
+            rung = current.rung ? String(current.rung) : rung;
+            if (!running) {
+                // The checkpoint remembers a run whose process is gone: the
+                // next Start continues it from the wavefunction it left.
+                status = 'interrupted';
+                error = null;
+            } else {
+                status = current.retry ? 'retrying' : 'running';
+                error = null;
+            }
+        } else if (!fin && live.status === 'failed') {
+            status = 'failed';
+            error = live.error ? String(live.error) : null;
+            elapsed = typeof live.elapsed_sec === 'number' ? live.elapsed_sec : null;
+        } else if (!fin && (live.status === 'running' || live.status === 'retrying')
+                   && !running) {
+            status = 'interrupted';
+        }
+        out.rows.push({
+            n, status, elapsed_sec: elapsed, started_at: startedAt,
+            error, rung, attempts, history,
+            retryable: status === 'failed',
+        });
+    }
+    return out;
+}
+
+/** Retry failed final CP2K sizes: one retry-only pipeline or a queued request. */
+function maceRetry(opts = {}) {
+    const target = maceTarget(opts);
+    const raw = Array.isArray(opts.sizes) ? opts.sizes : [opts.n];
+    const sizes = Array.from(new Set(raw.map((v) => parseInt(v, 10))
+        .filter((v) => Number.isInteger(v) && v > 0)))
+        .sort((a, b) => a - b);
+    if (!sizes.length) throw new Error('no size to retry');
+    const busy = maceRunning();
+    if (busy) {
+        // One MACE pipeline at a time: the running pipeline drains this queue
+        // in its final CP2K stage (before the next size and before the report).
+        const file = maceRetryFile(target);
+        let queued = [];
+        try {
+            const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+            queued = Array.isArray(cur.sizes) ? cur.sizes : [];
+        } catch (e) { queued = []; }
+        const merged = Array.from(new Set([...queued.map((v) => parseInt(v, 10)), ...sizes]))
+            .filter((v) => Number.isInteger(v) && v > 0)
+            .sort((a, b) => a - b);
+        fs.mkdirSync(target.outputDir, { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ sizes: merged, at: Date.now() / 1000 }));
+        return { ok: true, queued: true, sizes: merged, process: publicRecord(busy) };
+    }
+    const args = ['mace_pipeline/run_mace.py', '--element', target.element,
+        '--retry-final', sizes.join(',')];
+    if (opts.outputDir) args.push('--output-dir', target.outputDir);
+    const rec = addRecord('mace', 'MACE retry ' + sizes.join(','));
+    rec.args = args.slice(1);
+    start(rec, 'python3', args, {});
+    return { ok: true, queued: false, started: true, sizes, process: publicRecord(rec) };
+}
+
 function find(id) {
     return processes.get(id) || null;
 }
@@ -991,6 +1153,9 @@ module.exports = {
     masterRunning,
     maceRunning,
     macePlan,
+    maceFinal,
+    maceSetPause,
+    maceRetry,
     masterBusyText,
     readWorkerStatus,
     resetWorker,

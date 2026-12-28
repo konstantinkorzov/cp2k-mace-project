@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 
 import numpy as np
@@ -50,6 +51,7 @@ import search as minima_search      # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
 import checkpoint as mace_checkpoint  # noqa: E402
+import mace_control                  # noqa: E402
 
 
 class ShiftedEnergyCalculator(Calculator):
@@ -692,6 +694,120 @@ def build_summary(results: dict, chain_frames: list[dict],
     return rows
 
 
+def parse_retry_sizes(text) -> list:
+    """'9' / '9,13' / '9-11' -> sorted unique positive sizes."""
+    out = set()
+    for part in str(text or "").replace(" ", "").split(","):
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            try:
+                out.update(range(int(a), int(b) + 1))
+            except ValueError:
+                continue
+        else:
+            try:
+                out.add(int(part))
+            except ValueError:
+                continue
+    return sorted(n for n in out if n > 0)
+
+
+def final_progress_entry(state, n, **fields):
+    """Update state["final_progress"][n] and return it (for the panel table)."""
+    table = state.setdefault("final_progress", {})
+    key = str(int(n))
+    entry = dict(table.get(key) or {})
+    entry.update(fields)
+    table[key] = entry
+    return entry
+
+
+def _final_timeout(cfg) -> int:
+    fd_cfg = cfg.get("final_dft") if isinstance(cfg.get("final_dft"), dict) else {}
+    return int(fd_cfg.get("timeout_sec", 7200))
+
+
+def retry_one_final(n, results, chain_frames, element, fd_dir, cfg,
+                    system_info, iso_map, fd_max, state, persist, log=print):
+    """Retry one size through the final CP2K solver ladder and save it."""
+    import final_dft as final_dft_mod
+    r = results.get(int(n))
+    if not isinstance(r, dict):
+        log(f"  ! retry final n={n}: no such size in the checkpoint")
+        return None
+    geom = r.get("geometry")
+    if not geom:
+        log(f"  ! retry final n={n}: the checkpoint has no geometry")
+        return None
+    species = r.get("species") or selection.species_for_size(system_info,
+                                                             len(geom))
+    frames_n = [fr for fr in chain_frames if len(fr["geometry"]) == len(geom)]
+    mult = final_dft_mod.size_multiplicity(species, frames_n,
+                                           charge=int(system_info["charge"]))
+    pause_file = mace_control.pause_path(cfg["output_dir"], element)
+    prev = dict((state.get("final_progress") or {}).get(str(int(n))) or {})
+    attempts = int(prev.get("attempts") or 0) + 1
+    started = time.time()
+    rung_name = {"name": "consensus"}
+
+    def on_event(kind, info):
+        rung_name["name"] = str(info.get("rung") or "?")
+        if kind == "rung_start":
+            state["current"] = {"stage": "final_dft", "n": int(n),
+                                "rung": rung_name["name"], "retry": True,
+                                "started_at": time.time()}
+            final_progress_entry(state, n, status="retrying",
+                                 rung=rung_name["name"], attempts=attempts,
+                                 started_at=started, error=None)
+            persist("final_dft")
+
+    data = final_dft_mod.retry_final_dft(
+        geom, species, mult, element, fd_dir, max_atoms=fd_max,
+        timeout_sec=_final_timeout(cfg), iso_map=iso_map,
+        charge=int(system_info["charge"]), log=log,
+        pause_file=pause_file, on_event=on_event)
+    ok = bool(isinstance(data, dict) and data.get("ok"))
+    if isinstance(data, dict):
+        r["final"] = data
+    if ok and data.get("formation_per_atom_ev") is not None:
+        r["final_e_per_atom"] = data["formation_per_atom_ev"]
+    else:
+        r.pop("final_e_per_atom", None)
+    state["current"] = None
+    final_progress_entry(
+        state, n, status="done" if ok else "failed",
+        rung=(data or {}).get("rung") or rung_name["name"],
+        started_at=started, finished_at=time.time(),
+        elapsed_sec=(data or {}).get("elapsed_sec"),
+        error=None if ok else (data or {}).get("error"),
+        attempts=attempts,
+        attempts_log=(data or {}).get("retry_history") or [])
+    persist("final_dft")
+    return data
+
+
+def write_final_report(cfg, element, results, chain_frames, data_max,
+                       target_mode, system_info, frames, model, log=print):
+    """Rebuild structures.html from the checkpoint (after a retry-only run)."""
+    sizes = sorted({len(fr["geometry"]) for fr in chain_frames})
+    best_xyz = os.path.join(cfg["output_dir"], f"{element}_best.xyz")
+    summary = build_summary(results, chain_frames, data_max, target_mode,
+                            step=system_info["formula_size"])
+    minima_xyz = merge_minima(best_xyz, sorted(results))
+    if not minima_xyz or not sizes:
+        return None
+    html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))
+    note = (f"model: {os.path.basename(str(model))} | dataset "
+            f"{len(frames)} frames | sizes {sizes[0]}..{sizes[-1]} | "
+            f"{int(cfg['search'].get('count', 20))} starts per size | "
+            f"'minimum' = best of the starts, not a proven global one")
+    xyz_to_html.structure_to_html(minima_xyz, html, summary=summary, note=note)
+    log(f"HTML: {html}")
+    return html
+
+
 def main():
     ap = argparse.ArgumentParser(description="MACE pipeline over the blockchain (separate from the master)")
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
@@ -725,6 +841,11 @@ def main():
                     help="skip the final CP2K single point")
     ap.add_argument("--final-dft-max", type=int, default=None,
                     help="override final_dft.max_atoms (sizes above it are skipped)")
+    ap.add_argument("--retry-final", default=None,
+                    help="comma-separated sizes (9 or 9,13 or 9-11): retry only "
+                         "these final CP2K calculations through the solver "
+                         "method ladder and exit; the checkpoint is kept and "
+                         "nothing is erased")
     args = ap.parse_args()
     _set_mace_threads()
 
@@ -788,6 +909,47 @@ def main():
                               target_mode, multiplicity, split, args.model)
     state_file = mace_checkpoint.state_path(cfg["output_dir"], element)
     loaded, loaded_from = mace_checkpoint.load_state(state_file)
+    if args.retry_final:
+        wanted = parse_retry_sizes(args.retry_final)
+        if not wanted:
+            print("[x] --retry-final: no sizes given")
+            return 1
+        if (not isinstance(loaded, dict)
+                or loaded.get("search_signature") != signature):
+            print(f"[x] --retry-final: no matching MACE checkpoint "
+                  f"({state_file})")
+            return 1
+        results = {int(k): v for k, v in (loaded.get("results") or {}).items()}
+        state = dict(loaded)
+        state["results"] = results
+        data_max_r = max((len(fr["geometry"]) for fr in chain_frames),
+                         default=0)
+        fd_max_r = selection.final_dft_max_for(results, data_max_r,
+                                               args.final_dft_max)
+        fd_dir_r = os.path.join(cfg["output_dir"], "dft_final",
+                                str(element).replace(os.sep, "_"))
+        os.makedirs(fd_dir_r, exist_ok=True)
+
+        def persist_r(stage=None, **extra):
+            if stage:
+                state["stage"] = stage
+            state["results"] = results
+            state.update(extra)
+            mace_checkpoint.save_state(state_file, state)
+
+        for n_want in wanted:
+            retry_one_final(n_want, results, chain_frames, element, fd_dir_r,
+                            cfg, system_info, iso_map, fd_max_r, state,
+                            persist_r)
+        try:
+            write_final_report(cfg, element, results, chain_frames, data_max_r,
+                               target_mode, system_info, frames,
+                               state.get("model"))
+        except Exception as e:  # noqa: BLE001 - the result is already saved
+            print(f"  ! report rebuild skipped: {e}")
+        persist_r()
+        print("Done (retry)")
+        return 0
     resume = (isinstance(loaded, dict)
               and loaded.get("search_signature") == signature
               and not loaded.get("complete"))
@@ -841,6 +1003,8 @@ def main():
             model = args.model
     else:
         model = args.model
+    mace_control.wait_if_paused(
+        mace_control.pause_path(cfg["output_dir"], element))
     if not model and not args.skip_train:
         model = train_model(cfg, dataset, cfg["output_dir"],
                             valid_dataset=valid_dataset)
@@ -914,6 +1078,7 @@ def main():
                     data_max=int(data_max))
             print(f"  checkpoint: n={int(n)} saved")
 
+        pause_file = mace_control.pause_path(cfg["output_dir"], element)
         res = minima_search.run_search(
             calc=calc_obj, xyz_path=start_xyz, output_xyz=best_xyz,
             logfile=logfile, settings=search,
@@ -921,6 +1086,7 @@ def main():
             multiplicity_by_size={int(n): size_multiplicity(int(n))
                                   for n in pending},
             calc_spec=calc_spec, log=print, on_size=on_size,
+            pause=lambda: mace_control.wait_if_paused(pause_file),
         )
         for n in res:
             res[n].setdefault("model", model_label)
@@ -1079,34 +1245,85 @@ def main():
             import final_dft as final_dft_mod
             fd_dir = os.path.join(cfg["output_dir"], "dft_final",
                                   str(element).replace(os.sep, "_"))
+            pause_file = mace_control.pause_path(cfg["output_dir"], element)
+            retry_file = mace_control.retry_path(cfg["output_dir"], element)
+
+            def drain_retry_requests():
+                for n_req in mace_control.take_retry_requests(retry_file):
+                    if int(n_req) > int(fd_max) or int(n_req) not in results:
+                        print(f"  ! retry request ignored: n={n_req} is not "
+                              f"in the final CP2K range n <= {fd_max}")
+                        continue
+                    print(f"  retry request: final CP2K n={n_req} "
+                          "(solver ladder)")
+                    retry_one_final(n_req, results, chain_frames, element,
+                                    fd_dir, cfg, system_info, iso_map, fd_max,
+                                    state, persist)
+
+            drain_retry_requests()
             for n in sorted(results):
                 r = results[n]
                 if int(n) > int(fd_max):
                     continue
                 existing = r.get("final")
                 if isinstance(existing, dict) and existing.get("n") == int(n):
-                    print(f"  final CP2K n={n}: from checkpoint")
+                    if existing.get("ok"):
+                        print(f"  final CP2K n={n}: from checkpoint")
+                    else:
+                        print(f"  final CP2K n={n}: failed before "
+                              f"({existing.get('error')}); Retry in the panel "
+                              "runs the solver ladder")
                     continue
                 geom = r.get("geometry")
                 if not geom:
                     continue
+                mace_control.wait_if_paused(pause_file)
+                drain_retry_requests()
                 species = r.get("species") or selection.species_for_size(system_info,
                                                                  len(geom))
                 frames_n = [fr for fr in chain_frames
                             if len(fr["geometry"]) == len(geom)]
                 mult = final_dft_mod.size_multiplicity(
                     species, frames_n, charge=system_info["charge"])
+                # Crash resume: a killed CP2K leaves -RESTART.wfn; continue the
+                # interrupted calculation from it instead of starting from atoms.
+                resume_wfn = final_dft_mod.existing_wfn(
+                    geom, species, mult, element, fd_dir, int(n),
+                    charge=int(system_info["charge"]))
+                started = time.time()
+                state["current"] = {"stage": "final_dft", "n": int(n),
+                                    "rung": "consensus",
+                                    "resume_wfn": bool(resume_wfn),
+                                    "started_at": started}
+                final_progress_entry(state, int(n), status="running",
+                                     rung="consensus", started_at=started,
+                                     finished_at=None, error=None,
+                                     elapsed_sec=None)
+                persist("final_dft")
                 data = final_dft_mod.compute_final_dft(
                     geom, species, mult, element, fd_dir,
                     max_atoms=fd_max, timeout_sec=fd_timeout,
-                    iso_map=iso_map, charge=system_info["charge"])
+                    iso_map=iso_map, charge=system_info["charge"],
+                    pause_file=pause_file, restart_wfn=resume_wfn)
+                state["current"] = None
                 if data is not None:
                     r["final"] = data
                     if data.get("ok") and data.get("formation_per_atom_ev") is not None:
                         r["final_e_per_atom"] = data["formation_per_atom_ev"]
+                    else:
+                        r.pop("final_e_per_atom", None)
+                    ok = bool(data.get("ok"))
+                    final_progress_entry(
+                        state, int(n), status="done" if ok else "failed",
+                        rung=data.get("rung") or "consensus",
+                        started_at=started, finished_at=time.time(),
+                        elapsed_sec=data.get("elapsed_sec"),
+                        error=None if ok else data.get("error"))
                     persist("final_dft")
+            drain_retry_requests()
         except Exception as e:  # noqa: BLE001 - the report is still useful
             print(f"  ! final CP2K step skipped: {e}")
+            state["current"] = None
     elif not fd_enabled:
         print("  final CP2K on the relaxed structures: disabled")
         for r in results.values():

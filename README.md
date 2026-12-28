@@ -209,7 +209,7 @@ needed.
 |---|---|
 | **Master** | Start/stop; `Element` (Cu by default); `Port` — empty means auto (a free port from 8000), or explicit; **one master at a time** — while it runs, Element, Port and Settings are locked (the API refuses too); **asks for a reward address (`dft1...`) on start** and passes it as `--reward-address`, no wallet and no password; queue, chain height, peers (add/remove), block verification strip (share of the chain this node has checked with CP2K), **Competing branches** card (candidate branch, live `verifying` progress, `checked k / total`, rollback copy), node keys (trust/rekey), "Settings" (`src/config.json`, hardware presets: desktop / GPU / cluster); logs. |
 | **Worker** | Start/stop; the name is a process and node identity label; **asks for a reward address on start** (`--reward-address`); the master list with a **paperclip** (the pinned master is asked first; default pin on `127.0.0.1`); "verbose CP2K log" checkbox (this run only); live SCF/CP2K log; under the worker log an estimate line from the latest SCF projection: ~how many SCF steps are left, a countdown to the estimated finish and the elapsed time since the start; a **Reset task** button drops the unfinished task (cancels the current CP2K and the saved pending job) without stopping the worker; the card shows the reward address and **the element/size of the current template** from `logs/workers/status/<pid>.json` (the worker has no port); master-key pins; "Settings" (`src/worker.json`: hardware presets with auto-detection, CPU threads (OMP), MPI ranks, launcher and restart dump). |
-| **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log; a **Stop MACE** button stops the pipeline; **one MACE at a time** — while it runs, Start and the form fields are locked (the API refuses too); final DFT checkbox; "Open structures" serves the HTML report from the configured output directory. |
+| **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log; **Stop MACE** and **Pause MACE** / **Resume MACE** (stop/resume without losing state), plus the **Final CP2K runs** table (n, status, time, rung; failed rows get **Retry** through the solver ladder); **one MACE at a time** — while it runs, Start and the form fields are locked (the API refuses too); final DFT checkbox; "Open structures" serves the HTML report from the configured output directory. |
 | **Wallet** | A separate entity for holding and spending coins; **the master and the worker do not use it**. **The panel creates nothing by itself:** the list is empty by default; a wallet appears via "Create" (name + password of at least 12 characters). **The password may be shared by several wallets.** "System (element)" selects a separate chain (Cu and Fe have their own coins, UTXO and height). Click a tx for details; send to **all known masters**; "+ address"; **Import** from a BIP39 recovery phrase (12/15/18/21/24 words); **Recovery phrase** shows the 24-word backup of an opened wallet (needs its password). **The wallet does not need the master on its own host:** it asks every master it knows (`peers` from `src/config.json`, the panel's address book, and `/peers` + `/get_masters` from reachable masters), merges mempools (`results/.wallet/mempool.json`, bodies fetched by id via `/tx/by-id`) and keeps the chain fresh in `results/.wallet/chain/<system>` (local blocks hardlinked, tail fetched from a reachable master). |
 
 **The panel's address book.** The Worker tab lists every master the worker can
@@ -1019,6 +1019,32 @@ and the form fields (`element/dir/model/out`) are locked, and `POST /api/mace/ru
 refuses while another MACE runs. Stopping aborts the current stage; the next run
 continues from the last written checkpoint.
 
+
+**Pause.** The **Pause MACE** button (while the pipeline is alive) creates the
+`mace_pause_<system>.flag` file in the output directory (`POST /api/mace/pause`).
+The pipeline waits at the next boundary (before a search size, a final CP2K run
+or a retry rung), and the running CP2K process is stopped with `SIGSTOP` and
+continued with `SIGCONT` when the flag goes away; the paused time is not counted
+against the CP2K timeout. Nothing is lost and the checkpoint is untouched; the
+flag survives a pipeline restart (a deliberate operator pause is not silently
+dropped). **Resume MACE** removes the flag.
+
+**Final CP2K table and Retry.** The MACE tab shows "Final CP2K runs"
+(`GET /api/mace/final`): n, status (completed / error / running / retrying /
+interrupted / pending), time and the current rung. Rows come from the
+checkpoint (`results[n].final`, `final_progress`, `current`). A non-converged
+SCF (MAX_SCF reached without "SCF run converged") is now a failure
+(`ok=false`), not a result. A failed row has a **Retry** button
+(`POST /api/mace/retry`): the retry walks `final_dft.RETRY_LADDER` - restart
+from the left `-RESTART.wfn` with the `FULL_ALL` preconditioner, CG with
+`2PNT`, a smearing preparation (3000 K, `DIRECT_P_MIXING`, a density guess
+only), the consensus OT from it, CG with `3PNT`, the consensus OT again; every
+rung is bounded in steps and time and changes only the path to a stationary
+state, not the Hamiltonian. When a pipeline is already running the request is
+queued in `mace_retry_<system>.json` and drained by the running pipeline in its
+final CP2K stage (before the next size and after the loop); when nothing runs
+the panel starts `run_mace.py --retry-final N` (retry only, checkpoint kept,
+report rebuilt).
 **Checkpoint and resume.** The pipeline writes `mace_state_<system>.json`
 atomically after every finished stage: trained model, each relaxed size, the
 analysis, and each final CP2K result. The previous good state is kept as

@@ -451,14 +451,16 @@ def run_search(calc, xyz_path: str, output_xyz: str,
                charge: int = 0,
                multiplicity_by_size: dict | None = None,
                calc_spec: dict | None = None,
-               log=print, on_size=None) -> dict:
+               log=print, on_size=None, pause=None) -> dict:
     """Relax all starts in xyz_path and return results by atom count.
 
     Starts are relaxed to a tight fmax; global moves (rattle/scale, MO/MD
     annealing, exchange, species swap) explore around each start and keep all
     distinct isomers. output_xyz is the base of the per-size `_n<N>.xyz` files.
     `on_size(n, row)` is called after each finished size so the pipeline can
-    checkpoint its result before starting the next size.
+    checkpoint its result before starting the next size. `pause()` (if given)
+    is called before each size and may block while the operator paused the
+    pipeline from the panel.
     """
     from ase.io import read
     starts = read(xyz_path, index=":")
@@ -483,6 +485,8 @@ def run_search(calc, xyz_path: str, output_xyz: str,
         with ctx.Pool(processes=workers, initializer=_init_worker,
                       initargs=(calc_spec,)) as pool:
             for n in sorted(by_n):
+                if pause is not None:
+                    pause()
                 tasks = []
                 for local_i, (_, at) in enumerate(by_n[n]):
                     seed = int(cfg["seed"]) + 17 * n + local_i
@@ -503,6 +507,8 @@ def run_search(calc, xyz_path: str, output_xyz: str,
                     on_size(int(n), results[n])
     else:
         for n in sorted(by_n):
+            if pause is not None:
+                pause()
             records = []
             for local_i, (_, at) in enumerate(by_n[n]):
                 seed = int(cfg["seed"]) + 17 * n + local_i

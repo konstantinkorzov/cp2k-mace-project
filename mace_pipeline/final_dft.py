@@ -9,6 +9,13 @@ cutoff, D3(BJ), OT, deterministic gap diagonalization pass) on the final
 geometry, caches the result by geometry hash and returns the electronic
 properties. Sizes above max_atoms are skipped: a 600 Ry Quickstep run plus the
 diagonalization pass is not affordable for large nanoparticles.
+
+A failed final run (SCF divergence or no convergence in MAX_SCF) is kept as
+ok=False with the error. `retry_final_dft` repeats it through RETRY_LADDER:
+different OT minimizers/preconditioners and a smearing preparation, each rung
+bounded in steps and time, the first rung continuing from the wavefunction the
+failed attempt left. Only the path to a stationary state changes; a successful
+result is always a converged SCF on the consensus Hamiltonian.
 """
 
 import hashlib
@@ -20,8 +27,52 @@ from collections import Counter
 
 import numpy as np
 
+import mace_control
+
 DEFAULT_MAX_ATOMS = 12
 DEFAULT_TIMEOUT_SEC = 7200
+
+# Solver ladder for a failed final CP2K run. Each rung overrides only the
+# solver path (never the Hamiltonian: PBE-D3(BJ), basis, potential, cutoff,
+# grid and the consensus eps_scf of the final result stay the same). `phase`
+# is informational; `max_scf` and `timeout_sec` bound a rung so one stuck
+# method cannot eat the whole retry.
+RETRY_LADDER: tuple[dict, ...] = (
+    # 1) continue from the failed attempt's state with the fuller OT
+    # preconditioner: keeps the minutes already spent and usually closes a
+    # slow open-shell/metal tail.
+    {"name": "restart_full_all", "restart": True, "max_scf": 120,
+     "timeout_sec": 1800,
+     "overrides": {"ot_minimizer": "DIIS",
+                   "ot_preconditioner": "FULL_ALL"}},
+    # 2) CG + FULL_ALL with the 2-point line search from the same state.
+    {"name": "ot_cg_full_all", "restart": True, "max_scf": 160,
+     "timeout_sec": 1800,
+     "overrides": {"ot_minimizer": "CG",
+                   "ot_preconditioner": "FULL_ALL",
+                   "ot_linesearch": "2PNT"}},
+    # 3) preparation only: Fermi-Dirac smearing (direct P mixing, 3000 K)
+    # from atoms gives a smooth density guess. Never a result: extra smeared
+    # MOs with fractional occupations are not a consensus state.
+    {"name": "smear_prepare", "preparation": True, "max_scf": 25,
+     "timeout_sec": 600, "eps_scf": 1e-4,
+     "overrides": {"scf_solver": "SMEAR",
+                   "mix_method": "DIRECT_P_MIXING",
+                   "mix_alpha": 0.05,
+                   "smear_temperature": 3000.0}},
+    # 4) consensus OT from the smeared density (FULL_ALL preconditioner).
+    {"name": "smear_finalize", "requires_wfn": True, "restart": True,
+     "max_scf": 120, "timeout_sec": 1800,
+     "overrides": {"ot_minimizer": "DIIS",
+                   "ot_preconditioner": "FULL_ALL"}},
+    # 5) fresh atomic guess, CG with the 3-point line search.
+    {"name": "ot_cg_3pnt", "max_scf": 160, "timeout_sec": 1800,
+     "overrides": {"ot_minimizer": "CG",
+                   "ot_linesearch": "3PNT"}},
+    # 6) last resort: the consensus OT again, from the best state left.
+    {"name": "consensus_again", "restart": True, "max_scf": 200,
+     "timeout_sec": 2400, "overrides": {}},
+)
 
 
 def geometry_hash(coords) -> str:
@@ -65,7 +116,7 @@ def size_multiplicity(species, frames=None, charge: int = 0) -> int:
 
 def worker_cfg(element: str, species, multiplicity: int, out_dir: str,
                timeout_sec: int = DEFAULT_TIMEOUT_SEC,
-               charge: int = 0) -> dict:
+               charge: int = 0, pause_file: str | None = None) -> dict:
     """CP2K configuration of the consensus profile for a standalone run."""
     from dftnet.core.elements import get_potential
     from dftnet.protocol import consensus
@@ -91,6 +142,8 @@ def worker_cfg(element: str, species, multiplicity: int, out_dir: str,
         "hartree_to_ev": consensus.HARTREE_TO_EV,
         "hartree_bohr_to_ev_ang": consensus.HARTREE_BOHR_TO_EV_ANG,
     })
+    if pause_file:
+        cfg["pause_file"] = str(pause_file)
     return cfg
 
 
@@ -109,6 +162,36 @@ def _atomic_json(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _usable_wfn(path) -> str | None:
+    """The path when this is a CP2K restart state the build can read."""
+    if not path:
+        return None
+    try:
+        from dftnet.worker.cp2k import wfn_usable
+        return str(path) if wfn_usable(path) else None
+    except Exception:  # noqa: BLE001 - no dftnet path (unit tests): trust the file
+        return str(path) if os.path.exists(str(path)) else None
+
+
+def existing_wfn(coords, species, multiplicity, element, out_dir, n,
+                 charge: int = 0) -> str | None:
+    """The RESTART.wfn (or .bak-1) a previous attempt on this geometry left."""
+    from dftnet.worker import cp2k as cp2k_worker
+    cfg = worker_cfg(element, species, multiplicity, out_dir,
+                     DEFAULT_TIMEOUT_SEC, charge)
+    try:
+        project = cp2k_worker.project_name(coords, n, f"mace_n{n}", cfg)
+    except Exception as e:  # noqa: BLE001 - no state is better than a crash
+        print(f"  ! final CP2K n={n}: cannot resolve the state name: {e}")
+        return None
+    base = os.path.join(out_dir, project + "-RESTART.wfn")
+    for cand in (base, base + ".bak-1"):
+        usable = _usable_wfn(cand)
+        if usable:
+            return usable
+    return None
+
+
 def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
               n: int, timeout_sec: int, log) -> dict:
     """Deterministic diagonalization from the converged state: gap and spectrum."""
@@ -117,6 +200,7 @@ def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
     from dftnet.worker.cp2k_run import run_cp2k_with_live_log
     from dftnet.worker.observables import parse_eigenvalues
 
+    mace_control.wait_if_paused(worker_cfg_.get("pause_file"), log)
     project = f"mace_n{n}_gap"
     gap_wfn = os.path.join(out_dir, f"{project}-RESTART.wfn")
     shutil.copyfile(wfn_path, gap_wfn)
@@ -151,17 +235,23 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
                       iso_map: dict | None = None, charge: int = 0,
                       log=print, force_recompute: bool = False,
                       overrides: dict | None = None,
-                      restart_wfn: str | None = None) -> dict | None:
+                      restart_wfn: str | None = None,
+                      pause_file: str | None = None,
+                      rung: str | None = None) -> dict | None:
     """CP2K single point + gap pass on one relaxed geometry (cached).
 
     Returns None when n > max_atoms. Otherwise a dict with ok, energy_ev,
     formation_per_atom_ev (when iso_map has every species), gap, gap_alpha_ev,
     gap_beta_ev, mag, mulliken_total_spin, s2 and the run metadata. Works for
     any composition/charge (species list from the system, not a Cu-only path).
+    A run that exits without a converged SCF is a failure (ok=False): the
+    forces of a non-stationary state are not a final result.
 
     force_recompute / overrides / restart_wfn are the retry path of a failed
     SCF (a different OT minimizer or preconditioner, continuation from the
     produced .wfn); the normal pipeline call leaves them at their defaults.
+    pause_file stops/continues the CP2K child while the flag file exists.
+    `rung` only labels the attempt in the result.
     """
     n = len(coords)
     if n > int(max_atoms):
@@ -182,22 +272,25 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
     except (OSError, ValueError):
         pass
 
+    mace_control.wait_if_paused(pause_file, log)
     from dftnet.worker import cp2k as cp2k_worker
 
     element = str(species[0]) if species else str(element)
     cfg = worker_cfg(element, species, multiplicity, out_dir, timeout_sec,
-                     charge=charge)
+                     charge=charge, pause_file=pause_file)
     if overrides:
         cfg.update(overrides)
-    log(f"  final CP2K n={n}: single point on the MACE minimum "
+    label = f" [{rung}]" if rung else ""
+    log(f"  final CP2K n={n}{label}: single point on the MACE minimum "
         f"(mult={multiplicity}, charge={int(charge)}, "
-        f"profile {cfg['cutoff']} Ry)...")
+        f"profile {cfg['cutoff']} Ry, timeout {int(timeout_sec)} s)...")
     t0 = time.time()
     res = cp2k_worker.run_dft_for_single_structure(
         coords, n, 3, f"mace_n{n}", cfg,
         force_recompute=bool(force_recompute or restart_wfn),
         save_wfn=True, restart_wfn=restart_wfn)
-    if res.get("error"):
+    converged = bool(res.get("scf_converged", True))
+    if res.get("error") or not converged:
         rc = res.get("rc")
         why = [f"rc={rc}"] if rc is not None else []
         if res.get("timeout"):
@@ -206,14 +299,27 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
             why.append("SCF diverged")
         if res.get("cancelled"):
             why.append("cancelled")
-        if not why:
-            why.append("CP2K did not converge")
+        if res.get("error") and not why:
+            why.append("CP2K did not finish")
+        if not res.get("error"):
+            steps = res.get("scf_steps")
+            why.append(f"SCF did not converge ({steps} steps)" if steps
+                       else "SCF did not converge")
         data = {"ok": False, "n": n, "hash": ghash,
                 "geometry": [[float(x) for x in row] for row in coords],
                 "species": [str(s) for s in species],
+                "multiplicity": int(multiplicity), "charge": int(charge),
+                "rung": rung or "consensus",
+                "scf_converged": converged,
+                "scf_steps": res.get("scf_steps"),
+                "wfn_path": _usable_wfn(res.get("wfn_path")),
+                "rc": rc,
+                "timeout": bool(res.get("timeout")),
+                "diverged": bool(res.get("diverged")),
+                "restart_read_failed": bool(res.get("restart_read_failed")),
                 "error": "final CP2K failed (" + ", ".join(why) + ")"}
         _atomic_json(cache_path, data)
-        log(f"  ! final CP2K n={n} failed: {data['error']}")
+        log(f"  ! final CP2K n={n}{label} failed: {data['error']}")
         return data
 
     energy = float(res["energy_ev"])
@@ -249,6 +355,10 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
         "species": [str(s) for s in species],
         "multiplicity": int(multiplicity),
         "charge": int(charge),
+        "rung": rung or "consensus",
+        "scf_converged": True,
+        "scf_steps": res.get("scf_steps"),
+        "wfn_path": wfn,
         "energy_ev": energy,
         "formation_per_atom_ev": formation_per_atom,
         "fmax": fmax,
@@ -262,10 +372,135 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
         "mulliken_total_spin": res.get("mulliken_total_spin"),
         "s2": res.get("s2"),
         "s2_ideal": res.get("s2_ideal"),
-        "scf_steps": res.get("scf_steps"),
         "elapsed_sec": round(time.time() - t0, 1),
     }
     _atomic_json(cache_path, data)
-    log(f"  final CP2K n={n}: E={energy:.4f} eV, gap={gap}, mag={mag}, "
+    log(f"  final CP2K n={n}{label}: E={energy:.4f} eV, gap={gap}, mag={mag}, "
         f"dt={data['elapsed_sec']} s")
     return data
+
+
+def _prepare_wfn(coords, species, multiplicity, element, out_dir, *,
+                 overrides: dict, timeout_sec: int, charge: int = 0,
+                 pause_file: str | None = None, log=print) -> dict:
+    """One smearing preparation run: a density guess for the next ladder rung.
+
+    Its energy/forces are NOT a result (fractional occupations, extra MOs): the
+    caller only takes the restart wavefunction it leaves.
+    """
+    mace_control.wait_if_paused(pause_file, log)
+    from dftnet.worker import cp2k as cp2k_worker
+    n = len(coords)
+    cfg = worker_cfg(element, species, multiplicity, out_dir, timeout_sec,
+                     charge=charge, pause_file=pause_file)
+    cfg.update(overrides)
+    log(f"  final CP2K n={n}: smear preparation (density guess only, "
+        f"timeout {int(timeout_sec)} s)...")
+    t0 = time.time()
+    res = cp2k_worker.run_dft_for_single_structure(
+        coords, n, 3, f"mace_n{n}", cfg, force_recompute=True, save_wfn=True)
+    return {"error": res.get("error"), "rc": res.get("rc"),
+            "timeout": bool(res.get("timeout")),
+            "diverged": bool(res.get("diverged")),
+            "scf_steps": res.get("scf_steps"),
+            "wfn_path": _usable_wfn(res.get("wfn_path")),
+            "elapsed_sec": round(time.time() - t0, 1)}
+
+
+def retry_final_dft(coords, species, multiplicity: int, element: str,
+                    out_dir: str, *, max_atoms: int = DEFAULT_MAX_ATOMS,
+                    timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+                    iso_map: dict | None = None, charge: int = 0,
+                    log=print, pause_file: str | None = None,
+                    on_event=None, ladder=None) -> dict | None:
+    """Retry one final CP2K calculation through the solver ladder.
+
+    Returns the first converged result, or (when every rung fails) the last
+    failure carrying the whole attempt log in `retry_history`. The chosen
+    result/failure is written to `final_n<n>.json` with the retry history.
+    `on_event(kind, info)` is called as `rung_start` / `rung_end` for live
+    progress in the state file.
+    """
+    n = len(coords)
+    if n > int(max_atoms):
+        return None
+    os.makedirs(out_dir, exist_ok=True)
+    steps = tuple(ladder) if ladder is not None else RETRY_LADDER
+    history: list[dict] = []
+    last = None
+    wfn = existing_wfn(coords, species, multiplicity, element, out_dir, n,
+                       charge=charge)
+    for step in steps:
+        name = str(step.get("name") or "rung")
+        overrides = dict(step.get("overrides") or {})
+        if step.get("max_scf"):
+            overrides["max_scf"] = int(step["max_scf"])
+        if step.get("eps_scf"):
+            overrides["eps_scf"] = float(step["eps_scf"])
+        rung_timeout = int(step.get("timeout_sec") or timeout_sec)
+        mace_control.wait_if_paused(pause_file, log)
+        if step.get("requires_wfn") and not wfn:
+            row = {"rung": name, "ok": False, "skipped": True,
+                   "error": "no usable wavefunction for this rung"}
+            history.append(row)
+            log(f"  final CP2K n={n} [{name}]: skipped - {row['error']}")
+            continue
+        use_wfn = wfn if step.get("restart") else None
+        t0 = time.time()
+        if on_event is not None:
+            on_event("rung_start", {"n": n, "rung": name})
+        if step.get("preparation"):
+            prep = _prepare_wfn(coords, species, multiplicity, element,
+                                out_dir, overrides=overrides,
+                                timeout_sec=rung_timeout, charge=charge,
+                                pause_file=pause_file, log=log)
+            got = prep.get("wfn_path")
+            if got:
+                wfn = got
+            row = {"rung": name, "ok": False, "preparation": True,
+                   "elapsed_sec": round(time.time() - t0, 1),
+                   "error": None if got else (
+                       str(prep.get("error") or "no wavefunction produced"))}
+            history.append(row)
+            if on_event is not None:
+                on_event("rung_end", {"n": n, "rung": name, "ok": False,
+                                      "row": row})
+            continue
+        data = compute_final_dft(
+            coords, species, multiplicity, element, out_dir,
+            max_atoms=max_atoms, timeout_sec=rung_timeout,
+            iso_map=iso_map, charge=charge, log=log,
+            force_recompute=True, overrides=overrides,
+            restart_wfn=use_wfn, pause_file=pause_file, rung=name)
+        spent = round(time.time() - t0, 1)
+        ok = bool(isinstance(data, dict) and data.get("ok"))
+        got = _usable_wfn((data or {}).get("wfn_path"))
+        if got:
+            wfn = got
+        row = {"rung": name, "ok": ok, "elapsed_sec": spent,
+               "restart_wfn": bool(use_wfn),
+               "error": None if ok else str((data or {}).get("error") or "")}
+        history.append(row)
+        if on_event is not None:
+            on_event("rung_end", {"n": n, "rung": name, "ok": ok, "row": row})
+        if ok:
+            data = dict(data)
+            data["rung"] = name
+            data["retry_history"] = history
+            _atomic_json(os.path.join(out_dir, f"final_n{n}.json"), data)
+            log(f"  final CP2K n={n}: retry converged on rung {name} "
+                f"({len(history)} attempt(s))")
+            return data
+        last = data
+    if last is None:
+        last = {"ok": False, "n": n, "hash": geometry_hash(coords),
+                "geometry": [[float(x) for x in row] for row in coords],
+                "species": [str(s) for s in species],
+                "multiplicity": int(multiplicity), "charge": int(charge),
+                "error": "final CP2K retry failed: no rung could run"}
+    last = dict(last)
+    last["ok"] = False
+    last["retry_history"] = history
+    _atomic_json(os.path.join(out_dir, f"final_n{n}.json"), last)
+    log(f"  ! final CP2K n={n}: all {len(history)} retry rung(s) failed")
+    return last

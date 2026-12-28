@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * MACE panel backend: final-CP2K progress table, pause flag and retry queue.
+ *
+ * maceFinal() reads the pipeline checkpoint (results[n].final + final_progress
+ * + current) and builds the rows of the table; maceSetPause() writes/removes
+ * the flag file the pipeline and CP2K obey; maceRetry() queues sizes in the
+ * running pipeline's output directory instead of starting a second pipeline.
+ *
+ *   node test/test_mace_final.js
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const procs = require('../src/webserver/procs.js');
+
+const ROOT = path.join(__dirname, '..');
+const DIR_REL = path.join('logs', 'mace_final_unit_' + process.pid);
+const OUT = path.join(ROOT, DIR_REL);
+const EXTRA_OUT = path.join(ROOT, DIR_REL + '_extra');
+
+let failures = 0;
+
+function check(name, cond, detail) {
+    if (cond) {
+        console.log('  PASS ' + name);
+    } else {
+        failures += 1;
+        console.log('  FAIL ' + name + (detail ? ' - ' + detail : ''));
+    }
+}
+
+function cleanup() {
+    for (const dir of [OUT, EXTRA_OUT]) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* none */ }
+    }
+}
+
+function finish() {
+    cleanup();
+    process.exitCode = failures ? 1 : 0;
+    console.log(failures ? `FAILED (${failures})` : 'OK');
+    process.exit();
+}
+
+try {
+    fs.mkdirSync(OUT, { recursive: true });
+    const now = Date.now() / 1000;
+    fs.writeFileSync(path.join(OUT, 'mace_state_Unit.json'), JSON.stringify({
+        complete: false,
+        stage: 'final_dft',
+        data_max: 4,
+        updated_at: 1700000000,
+        results: {
+            2: { geometry: [[0, 0, 0]], final: { ok: true, elapsed_sec: 382.3 } },
+            3: { geometry: [[0, 0, 0]], final: {
+                ok: false,
+                error: 'final CP2K failed (rc=-1, SCF diverged)',
+                elapsed_sec: 1660.0, rung: 'consensus' } },
+            4: { geometry: [[0, 0, 0]], final: {
+                ok: false, error: 'final CP2K failed (rc=-1, SCF did not converge (200 steps))',
+                elapsed_sec: 1900.0, rung: 'consensus' } },
+            5: { geometry: [[0, 0, 0]], final: { ok: true, elapsed_sec: 5 } },
+        },
+        final_progress: {
+            4: { status: 'retrying', rung: 'restart_full_all', attempts: 1,
+                 started_at: now - 30.5,
+                 attempts_log: [{ rung: 'restart_full_all', ok: false }] },
+        },
+        current: { stage: 'final_dft', n: 4, rung: 'restart_full_all',
+                   retry: true, started_at: now - 30.5 },
+    }));
+
+    // 1) the table rows: done / failed / interrupted (no live process here)
+    const fin = procs.maceFinal({ outputDir: DIR_REL, element: 'Unit' });
+    check('maceFinal reads the checkpoint', fin.ok === true && fin.rows.length === 3,
+        JSON.stringify(fin.rows.map((r) => r.n)));
+    check('sizes above data_max are not listed',
+        !fin.rows.some((r) => r.n === 5));
+    const r2 = fin.rows.find((r) => r.n === 2);
+    const r3 = fin.rows.find((r) => r.n === 3);
+    const r4 = fin.rows.find((r) => r.n === 4);
+    check('a converged run is done with its elapsed time',
+        r2 && r2.status === 'done' && r2.elapsed_sec === 382.3
+        && r2.retryable === false, JSON.stringify(r2));
+    check('a failed run is failed and retryable with its error',
+        r3 && r3.status === 'failed' && r3.retryable === true
+        && /SCF diverged/.test(r3.error), JSON.stringify(r3));
+    // The test host may have a real MACE pipeline running: a live process
+    // means the current size is "retrying", a dead one means "interrupted".
+    check('the size of the current run follows the live process state',
+        r4 && (fin.running
+            ? (r4.status === 'retrying' && r4.retryable === false)
+            : (r4.status === 'interrupted' && r4.retryable === false))
+        && r4.rung === 'restart_full_all'
+        && r4.attempts === 1, JSON.stringify({ running: fin.running, r4 }));
+    check('the current run is reported',
+        fin.current && fin.current.n === 4 && fin.current.retry === true
+        && fin.current.rung === 'restart_full_all', JSON.stringify(fin.current));
+    check('not paused by default',
+        fin.paused === false);
+    check('the state stage and update time are passed',
+        fin.stage === 'final_dft' && fin.updated_at === 1700000000);
+
+    // 2) pause flag: create / report / remove, safe element names
+    const on = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe/2', paused: true });
+    const flag = path.join(OUT, 'mace_pause_Fe_2.flag');
+    check('maceSetPause(true) creates the safe-named flag',
+        on.ok && on.paused === true && fs.existsSync(flag), JSON.stringify(on));
+    const pausedView = procs.maceFinal({ outputDir: DIR_REL, element: 'Fe/2' });
+    check('maceFinal reports paused (no checkpoint for Fe/2 is still ok)',
+        pausedView.ok === true && pausedView.paused === true
+        && pausedView.rows.length === 0);
+    const off = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe/2', paused: false });
+    check('maceSetPause(false) removes the flag',
+        off.ok && off.paused === false && !fs.existsSync(flag));
+    check('a directory outside the project is refused',
+        (() => {
+            try {
+                procs.maceSetPause({ outputDir: path.join('..', '..'), element: 'Cu', paused: true });
+                return false;
+            } catch (e) {
+                return /inside the project/.test(String(e.message));
+            }
+        })());
+
+    // 3) identical table data without any checkpoint file
+    const none = procs.maceFinal({ outputDir: DIR_REL, element: 'Absent' });
+    check('a missing checkpoint yields an empty table, not an error',
+        none.ok === true && none.rows.length === 0 && none.paused === false);
+
+    // 4) retry while a pipeline runs: queued request file, not a second process
+    const logDir = path.join(ROOT, 'logs', 'processes');
+    fs.mkdirSync(logDir, { recursive: true });
+    const fakeLog = path.join(logDir, 'mace-final-unit-fake-' + process.pid + '.log');
+    try {
+        fs.writeFileSync(fakeLog,
+            '\n=== 2026-12-28T00:00:00.000Z start: python3 mace_pipeline/run_mace.py --element Unit\n');
+    } catch (e) { /* the child is still adopted, just without a dedicated log */ }
+    const child = spawn('python3', ['-c', 'import time; time.sleep(120)',
+        'mace_pipeline/run_mace.py', '--element', 'Unit'],
+        { detached: true, stdio: 'ignore' });
+    child.on('error', () => {
+        console.log('  SKIP no python3 to start a fake MACE');
+        try { fs.unlinkSync(fakeLog); } catch (e) { /* none */ }
+        cleanup();
+        process.exitCode = 0;
+        process.exit();
+    });
+
+    function stopChild() {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+        try { child.kill('SIGKILL'); } catch (e) { /* gone */ }
+        try { fs.unlinkSync(fakeLog); } catch (e) { /* none */ }
+    }
+
+    const started = Date.now();
+    (function waitForAdoption() {
+        const rec = procs.list().find((r) => r.pid === child.pid);
+        if (!rec) {
+            if (Date.now() - started > 8000) {
+                check('the fake MACE process is adopted', false, 'not adopted in 8 s');
+                stopChild();
+                finish();
+                return;
+            }
+            setTimeout(waitForAdoption, 250);
+            return;
+        }
+        check('the fake MACE process is adopted', true);
+        const before = procs.list().filter((r) => r.kind === 'mace'
+            && procs.isAlive(r.pid)).length;
+        const r1 = procs.maceRetry({ outputDir: DIR_REL, element: 'Unit', n: 3 });
+        const reqFile = path.join(OUT, 'mace_retry_Unit.json');
+        const queued1 = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+        check('a retry during a running pipeline is queued, not started',
+            r1.ok === true && r1.queued === true && r1.started === undefined
+            && Array.isArray(queued1.sizes) && queued1.sizes.join(',') === '3',
+            JSON.stringify(r1));
+        const r2q = procs.maceRetry({ outputDir: DIR_REL, element: 'Unit', n: 4 });
+        const queued2 = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+        check('a second retry merges and sorts the queue',
+            r2q.ok === true && r2q.queued === true
+            && queued2.sizes.join(',') === '3,4', JSON.stringify(queued2));
+        check('no second MACE process was spawned for a queued retry',
+            procs.list().filter((r) => r.kind === 'mace'
+                && procs.isAlive(r.pid)).length === before,
+            `${before} before, now ${
+                procs.list().filter((r) => r.kind === 'mace' && procs.isAlive(r.pid)).length}`);
+        const bad = (() => {
+            try {
+                procs.maceRetry({ outputDir: DIR_REL, element: 'Unit' });
+                return false;
+            } catch (e) {
+                return /no size/.test(String(e.message));
+            }
+        })();
+        check('a retry without a size is refused', bad);
+        stopChild();
+        finish();
+    }());
+} catch (e) {
+    check('the test itself runs', false, String(e && e.stack || e));
+    finish();
+}

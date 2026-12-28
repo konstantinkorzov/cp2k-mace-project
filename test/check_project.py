@@ -310,6 +310,7 @@ def step_offline_tests():
                           ("test_mace_search.py", 90),
                           ("test_mace_analysis.py", 60),
                           ("test_mace_checkpoint.py", 60),
+                          ("test_mace_retry.py", 60),
                           ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),
@@ -358,7 +359,8 @@ def step_offline_tests():
     # button cannot kill one), and the page must keep escaping names/URLs that
     # come from other nodes.
     node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js",
-                  "test_one_master.js", "test_one_mace.js", "test_worker_card.js",
+                  "test_one_master.js", "test_one_mace.js", "test_mace_final.js",
+                  "test_worker_card.js",
                   "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_getjson.js", "test_known_masters.js",
                   "test_master_cleanup.js", "test_panel_boot.js",

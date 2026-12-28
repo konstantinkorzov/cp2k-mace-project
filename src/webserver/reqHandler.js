@@ -152,6 +152,9 @@ exports.handle = function (app) {
     app.get('/api/mace/plan', onMacePlan);
     app.post('/api/mace/run', onMaceRun);
     app.post('/api/mace/stop', onProcessStop);
+    app.get('/api/mace/final', onMaceFinal);
+    app.post('/api/mace/pause', onMacePause);
+    app.post('/api/mace/retry', onMaceRetry);
     app.get('/api/mace/report', onMaceReportInfo);
     app.get('/mace/report', onMaceReportPage);
 };
@@ -1075,6 +1078,48 @@ function onMaceRun(req, res) {
             skipSearch: Boolean(body.skipSearch),
         });
         res.json({ ok: true, process: rec });
+    } catch (e) {
+        bad(res, 400, e.message || String(e));
+    }
+}
+
+// Final CP2K progress table of the MACE tab: rows per size read from the
+// pipeline checkpoint (state, current run, paused flag). Read-only.
+function onMaceFinal(req, res) {
+    try {
+        const query = req.query || {};
+        res.json(procs.maceFinal({ element: query.element, outputDir: query.dir }));
+    } catch (e) {
+        bad(res, 500, e.message || String(e));
+    }
+}
+
+// Pause / resume the pipeline: the panel writes the flag file the pipeline
+// and its CP2K child obey (SIGSTOP/SIGCONT, nothing is lost).
+function onMacePause(req, res) {
+    try {
+        const body = req.body || {};
+        res.json(procs.maceSetPause({
+            element: body.element,
+            outputDir: body.outputDir,
+            paused: Boolean(body.paused),
+        }));
+    } catch (e) {
+        bad(res, 400, e.message || String(e));
+    }
+}
+
+// Retry failed final CP2K runs: a retry-only pipeline when idle, a queued
+// request for the running pipeline otherwise. The retry runs the solver ladder.
+function onMaceRetry(req, res) {
+    try {
+        const body = req.body || {};
+        res.json(procs.maceRetry({
+            element: body.element,
+            outputDir: body.outputDir,
+            n: body.n,
+            sizes: body.sizes,
+        }));
     } catch (e) {
         bad(res, 400, e.message || String(e));
     }
