@@ -15,6 +15,7 @@ The master runs in the background (FastAPI), the CLI talks to its admin API:
     min-size on|off|status
                       temporary: always offer the smallest allowed size (floor)
     chain [--verify]  element chain blocks (with an integrity check)
+    node-keys         transport keys (x25519/ed25519 fingerprints)
 
 Examples:
     python3 src/master/master-cli.py status
@@ -200,6 +201,15 @@ def cmd_keys(args):
     _print_table(rows, ["id", "created", "address", ""])
 
 
+def cmd_node_keys(args):
+    data = _request(args, "GET", "/admin/node-keys")
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    if data.get("x25519_fingerprint"):
+        print(f"\nTrusted-master key (X25519): {data['x25519_fingerprint']}")
+    if data.get("ed25519_fingerprint"):
+        print(f"hello signing key (Ed25519): {data['ed25519_fingerprint']}")
+
+
 def cmd_balances(args):
     data = _request(args, "GET", "/admin/balances")
     print(f"Confirmations: {data.get('confirmations')}")
@@ -356,6 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chain.add_argument("--verify", action="store_true", help="verify chain integrity")
     p_chain.set_defaults(func=cmd_chain)
 
+    sub.add_parser("node-keys", help="transport keys (x25519/ed25519 fingerprints)").set_defaults(func=cmd_node_keys)
     p_keys = sub.add_parser("keys", help="master keys (SQLite)")
     p_keys.add_argument("action", choices=["list", "new", "current"])
     p_keys.set_defaults(func=cmd_keys)

@@ -15,9 +15,12 @@ import time
 
 from . import secure, seen
 
-# Cap on the application response inside an envelope: a block of up to 32 MB
-# fits, "gigabytes from a peer" do not (audit 11, F-05).
-RESPONSE_MAX_BYTES = 48 * 1024 * 1024
+# Max zip block on the wire is 64 MiB (main.BLOCK_MAX_MB). The sealed response
+# carries the body base64-encoded, so the raw response cap must be above the
+# block itself and the request-envelope cap must fit base64 of the largest zip.
+MAX_ZIP_BLOCK_BYTES = 64 * 1024 * 1024
+MAX_ZIP_BLOCK_B64 = (MAX_ZIP_BLOCK_BYTES * 4 + 2) // 3
+RESPONSE_MAX_BYTES = 128 * 1024 * 1024
 
 # Paths that must be encrypted when called from outside loopback.
 #
@@ -29,28 +32,36 @@ RESPONSE_MAX_BYTES = 48 * 1024 * 1024
 # integrity is checked by state_sha256, and forging the content is useless -
 # the master recomputes the SCF from that density anyway.
 # Envelope byte budget per IP per minute: envelopes are decrypted before
-# routing, so ordinary handler limits do not apply here.
-CONVERT_BYTES_PER_MIN = 64 * 1024 * 1024
+# routing, so ordinary handler limits do not apply here. Raised for chain
+# catch-up over the encrypted channel (a node may pull many blocks quickly).
+CONVERT_BYTES_PER_MIN = 512 * 1024 * 1024
+# A configured exchange/panel client key gets its own, larger per-key bucket:
+# the panel may sit behind NAT and share an IP with other traffic, so its coin
+# reads must not be cut by the general per-IP limit.
+EXCHANGE_BYTES_PER_MIN = 2 * 1024 * 1024 * 1024
+# Coarse pre-authentication flood guard per IP (the authenticated sender is not
+# known before decryption; the per-key / per-IP budget is applied after it).
+PREAUTH_BYTES_PER_MIN = 2 * 1024 * 1024 * 1024
 _CONVERT_BYTES: dict[str, tuple[float, float]] = {}
 _CONVERT_LOCK = None  # lazy threading.Lock: importing the module spawns nothing
 
 
-def _convert_bytes_ok(client: str, size: int) -> bool:
-    """Byte token bucket for envelopes of one client."""
+def _bytes_ok(bucket: str, size: int, per_min: float) -> bool:
+    """Byte token bucket keyed by an arbitrary bucket name."""
     import threading
     global _CONVERT_LOCK
     if _CONVERT_LOCK is None:
         _CONVERT_LOCK = threading.Lock()
     now = time.time()
-    rate = CONVERT_BYTES_PER_MIN / 60.0
+    rate = float(per_min) / 60.0
+    key = str(bucket)
     with _CONVERT_LOCK:
-        tokens, ts = _CONVERT_BYTES.get(str(client),
-                                       (float(CONVERT_BYTES_PER_MIN), now))
-        tokens = min(float(CONVERT_BYTES_PER_MIN), tokens + (now - ts) * rate)
+        tokens, ts = _CONVERT_BYTES.get(key, (float(per_min), now))
+        tokens = min(float(per_min), tokens + (now - ts) * rate)
         if tokens < max(1.0, float(size)):
-            _CONVERT_BYTES[str(client)] = (tokens, now)
+            _CONVERT_BYTES[key] = (tokens, now)
             return False
-        _CONVERT_BYTES[str(client)] = (tokens - float(size), now)
+        _CONVERT_BYTES[key] = (tokens - float(size), now)
         if len(_CONVERT_BYTES) > 4096:
             for k, (_t, when) in list(_CONVERT_BYTES.items()):
                 if now - when > 300:
@@ -58,19 +69,64 @@ def _convert_bytes_ok(client: str, size: int) -> bool:
         return True
 
 
+def _convert_bytes_ok(client: str, size: int) -> bool:
+    """Byte token bucket for envelopes of one IP (default general limit)."""
+    return _bytes_ok("ip:" + str(client), size, CONVERT_BYTES_PER_MIN)
+
+
+def _preauth_bytes_ok(client: str, size: int) -> bool:
+    """Coarse pre-decryption flood guard (not the per-key exchange budget)."""
+    return _bytes_ok("pre:" + str(client), size, PREAUTH_BYTES_PER_MIN)
+
+
+def _exchange_bytes_ok(pub_hex: str, size: int) -> bool:
+    """Per-key budget for a configured panel/exchange client."""
+    return _bytes_ok("key:" + str(pub_hex).lower(), size,
+                     EXCHANGE_BYTES_PER_MIN)
+
+
 SECURE_REQUIRED_PREFIXES = (
     "/register-challenge", "/register-worker", "/get-template", "/heartbeat",
     "/submit-template-result", "/state-ticket", "/work/height", "/chain/push",
 )
+# Money-significant reads closed to plaintext non-loopback clients unless the
+# migration flag (config -> require_secure_reads) is off.
+SECURE_REQUIRED_READ_PREFIXES = (
+    "/chain/header", "/chain/block", "/tx/mempool", "/tx/by-id",
+)
+# Routes a configured panel/exchanger key may call over the sealed channel
+# (read-only API). The exchange key is a client, not a worker/peer.
+EXCHANGE_READ_PATHS = (
+    "/secure/hello", "/chain/height", "/tx/mempool", "/utxo/snapshot",
+    "/utxo/proof", "/peers",
+)
+import re as _re  # noqa: E402
+EXCHANGE_READ_PATTERNS = (
+    _re.compile(r"^/chain/header/\d+$"),
+    _re.compile(r"^/chain/block-meta/\d+$"),
+    _re.compile(r"^/chain/block/\d+$"),
+    _re.compile(r"^/chain/blob/[^/]+$"),
+    _re.compile(r"^/tx/by-id/[0-9a-fA-F]{64}$"),
+)
+
+
+def exchange_path_allowed(path: str, method: str = "GET") -> bool:
+    """Is this read-only route allowed for a configured exchange client key?"""
+    p = str(path or "").rstrip("/") or "/"
+    if str(method or "GET").upper() != "GET":
+        return False
+    if p in EXCHANGE_READ_PATHS:
+        return True
+    return any(rx.match(p) for rx in EXCHANGE_READ_PATTERNS)
 # Routes where a one-time ticket works instead of an envelope (see above).
 # Kept here so the decision is visible in one place, not only in the code.
 TICKET_AUTHORIZED_PATHS = ("/submit-state",)
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
 
-# An envelope is small JSON. /submit-result may carry a legacy base64 state,
-# so its limit is higher.
-CONVERT_MAX_BYTES = 8 * 1024 * 1024
+# An envelope is small JSON, except that the request cap must hold base64 of
+# the largest zip block (64 MiB -> ~85.3 MiB) for block routes and push.
+CONVERT_MAX_BYTES = MAX_ZIP_BLOCK_B64 + 4 * 1024 * 1024
 # /submit-result now carries only JSON and (for compatibility) a small base64
 # state: a large wfn goes as a stream through /submit-state. A 96 MB envelope
 # buffered before authentication is a memory DoS (audit 6, F3).
@@ -100,17 +156,40 @@ def envelope_cap(path: str) -> int:
 
 class SecureASGIMiddleware:
     def __init__(self, app, seed_provider, require: bool = True,
-                 known_provider=None):
+                 known_provider=None, client_keys_provider=None,
+                 require_reads: bool = True):
         self.app = app
         self.seed_provider = seed_provider      # () -> bytes (32)
         self.require = require
+        self.require_reads = bool(require_reads)
+        self.client_keys_provider = client_keys_provider
+        self._base_known = known_provider
         # known_provider(from_hex) -> bool: a sender the node already knows
-        # (pinned peer, registered worker); strangers are kept in a bounded
-        # share of the replay cache (audit 2026-12-19, A-11).
-        self.guard = secure.ReplayGuard(known_provider=known_provider)
+        # (pinned peer, registered worker, operator's secure_clients key);
+        # strangers are kept in a bounded share of the replay cache (audit
+        # 2026-12-19, A-11).
+        self.guard = secure.ReplayGuard(known_provider=self._is_known_sender)
         self._lock = threading.Lock()
         self._priv = None
         self._own_pub = None
+
+    def _client_keys(self) -> set[str]:
+        if self.client_keys_provider is None:
+            return set()
+        try:
+            return set(secure.normalize_client_keys(self.client_keys_provider()))
+        except Exception:  # noqa: BLE001 - a broken provider is fail-closed
+            return set()
+
+    def _is_known_sender(self, from_hex: str) -> bool:
+        if from_hex in self._client_keys():
+            return True
+        if self._base_known is not None:
+            try:
+                return bool(self._base_known(from_hex))
+            except Exception:  # noqa: BLE001
+                return False
+        return False
 
     # ---------------------------------------------------------------- keys
     def _keys(self):
@@ -139,22 +218,39 @@ class SecureASGIMiddleware:
             seen.note(client, advertised)
 
         if not encrypted:
-            if self.require and client not in LOOPBACK and \
+            loopback = _scope_is_loopback(scope, client, headers)
+            if self.require and not loopback and \
                     any(path.startswith(p) for p in SECURE_REQUIRED_PREFIXES):
                 return await _reply(send, 426,
                                     {"detail": "encrypted request required "
                                                "(X-Secure: 1); see src/secure.py"})
-            return await self.app(scope, receive, send)
+            if self.require_reads and not loopback and \
+                    any(path.startswith(p) for p in SECURE_REQUIRED_READ_PREFIXES):
+                return await _reply(
+                    send, 426,
+                    {"detail": "encrypted request required for this read route "
+                               "(X-Secure: 1); see src/secure.py"})
+            # The CP2K verification claim is valid only inside the AES-GCM
+            # envelope: a plaintext header can be forged by a MITM.
+            async def plain_send(msg):
+                if msg.get("type") == "http.response.start":
+                    kept = [(k, v) for k, v in (msg.get("headers") or [])
+                            if k.decode("latin-1").lower() != "x-cp2k-verified"]
+                    msg = dict(msg)
+                    msg["headers"] = kept
+                await send(msg)
+            return await self.app(scope, receive, plain_send)
 
         # ---- request decryption (with a cap before reading the whole body)
         cap = envelope_cap(path)
         declared = headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             return await _reply(send, 413, {"detail": "envelope too large"})
-        # Count IP bytes BEFORE decryption: otherwise cheap flooding with 8 MB
-        # envelopes burned AES-GCM CPU with no limit at all.
+        # Coarse IP flood guard BEFORE decryption; the strict per-key / per-IP
+        # budget is charged after the sender key is authenticated (a panel key
+        # behind NAT gets its own EXCHANGE_BYTES_PER_MIN bucket).
         size = int(declared) if declared and declared.isdigit() else cap
-        if not _convert_bytes_ok(client, size):
+        if not _preauth_bytes_ok(client, size):
             return await _reply(send, 429,
                                 {"detail": "too many envelope bytes per minute"})
         try:
@@ -179,11 +275,31 @@ class SecureASGIMiddleware:
         if meta_path != path:
             return await _reply(send, 400, {"detail": "envelope: path mismatch"})
 
+        exchange = from_hex in self._client_keys()
+        if exchange:
+            if not exchange_path_allowed(path, method):
+                return await _reply(
+                    send, 403,
+                    {"detail": "path is not allowed for this secure client"})
+            if not _exchange_bytes_ok(from_hex, size):
+                return await _reply(
+                    send, 429,
+                    {"detail": "too many envelope bytes per minute "
+                               "(exchange client)"})
+        elif not _convert_bytes_ok(client, size):
+            return await _reply(send, 429,
+                                {"detail": "too many envelope bytes per minute"})
+
         # ---- sub-request to the real application
         inner = dict(scope)
         # The peer key that the envelope proved: a route may identify a worker
         # by its node, not only by its wallet address (one wallet - many workers).
         inner["secure_from"] = from_hex
+        inner["secure_channel"] = True
+        if exchange:
+            # Per-key route budgets: the panel may be behind NAT and must not
+            # share its IP token buckets with unrelated traffic.
+            inner["rate_key"] = "exchange:" + from_hex
         inner["method"] = method.upper()
         inner["query_string"] = "&".join(
             f"{_q(k)}={_q(v)}" for k, v in query.items()).encode("ascii")
@@ -221,14 +337,34 @@ class SecureASGIMiddleware:
             sent["status"] = 413
             sent["body"] = json.dumps(
                 {"detail": "response exceeds the envelope limit"}).encode("utf-8")
+            sent["headers"] = []
 
-        # ---- response encryption
+        # 401/426 must reach SecureClient as plain HTTP errors, not inside an
+        # envelope: the client treats a non-200 outer answer as an error text.
+        if sent["status"] in (401, 426):
+            ctype = "application/json"
+            for k, v in sent.get("headers") or []:
+                if k.decode("latin-1").lower() == "content-type":
+                    ctype = v.decode("latin-1")
+                    break
+            await _reply_raw(send, sent["status"], sent["body"], ctype)
+            return
+
+        # ---- response encryption: keep the HTTP header map inside the
+        # authenticated ciphertext (X-CP2K-Verified used to vanish here).
         peer_pub = bytes.fromhex(from_hex)
         key = secure.derive_key(priv, peer_pub, peer_pub, own_pub)
         import base64
+        hdrs: dict[str, str] = {}
+        for k, v in sent.get("headers") or []:
+            name = k.decode("latin-1").lower()
+            if name in _SKIP_RESPONSE_HEADERS:
+                continue
+            hdrs[name] = v.decode("latin-1")
         payload = json.dumps({
             "status": sent["status"],
             "b": base64.b64encode(sent["body"]).decode("ascii"),
+            "h": hdrs,
         }, ensure_ascii=False).encode("utf-8")
         sealed = secure.seal(key, payload, secure.aad_bytes(
             own_pub.hex(), from_hex, "RESP", path, int(env.get("ts") or 0)))
@@ -269,7 +405,30 @@ async def _read_body(receive, max_bytes: int = 8 * 1024 * 1024,
 
 async def _reply(send, status: int, obj, content_type: str = "application/json"):
     body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    await _reply_raw(send, status, body, content_type)
+
+
+async def _reply_raw(send, status: int, body: bytes,
+                     content_type: str = "application/json"):
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", content_type.encode()),
                             (b"content-length", str(len(body)).encode())]})
     await send({"type": "http.response.body", "body": body})
+
+
+_SKIP_RESPONSE_HEADERS = {
+    "content-length", "connection", "transfer-encoding", "keep-alive",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade",
+}
+_PROXY_HEADERS = (
+    "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
+    "x-forwarded-port", "x-real-ip", "via", "cf-connecting-ip",
+    "true-client-ip", "x-client-ip", "x-cluster-client-ip",
+)
+
+
+def _scope_is_loopback(scope, client: str, headers: dict) -> bool:
+    """Loopback TCP peer without proxy headers (the same rule as guards.py)."""
+    if client not in LOOPBACK:
+        return False
+    return not any(name in headers for name in _PROXY_HEADERS)

@@ -125,6 +125,7 @@ exports.handle = function (app) {
     app.post('/api/network/forget', onNetworkForget);
     app.get('/api/forks', onForks);
     app.get('/api/master/trust', onMasterTrust);
+    app.get('/api/master/node-keys', onMasterNodeKeys);
     app.post('/api/master/peers', onMasterPeers);
     // worker trust book (worker_trust.json): pinned master node keys
     app.get('/api/worker/trust', onWorkerTrust);
@@ -667,6 +668,27 @@ async function onMasterTrust(req, res) {
         if (r.status === 404) {
             return bad(res, 502, `master on port ${port} has no /admin/trust`
                 + ' (restart the master after an update?)');
+        }
+        return bad(res, 502,
+            `master on port ${port} answered ${r.status}: ${String(r.body).slice(0, 200)}`);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onMasterNodeKeys(req, res) {
+    // Transport X25519/Ed25519 keys of the local master, for the exchange.
+    try {
+        const port = parseInt(req.query.port, 10) || 8000;
+        const r = await postJson(`http://127.0.0.1:${port}/admin/node-keys`,
+            null, 'GET', 4000);
+        if (r.status === 0) {
+            return bad(res, 502, `master on port ${port} did not answer`);
+        }
+        let data = null;
+        try { data = JSON.parse(r.body); } catch (e) { data = null; }
+        if (r.status === 200 && data) {
+            return res.json(Object.assign({ ok: true }, data));
         }
         return bad(res, 502,
             `master on port ${port} answered ${r.status}: ${String(r.body).slice(0, 200)}`);

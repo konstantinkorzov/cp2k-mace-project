@@ -190,11 +190,13 @@ def main():
     check("A-1: a 2 MB state through /chain/push/block reaches the route",
           status == 200 and box.get("body") == bundle,
           (status, len(wire), len(box.get("body") or b"")))
-    check("A-1: the push envelope cap is above the old 8 MiB limit",
+    check("A-1: the push envelope cap covers the push block envelope",
           transport_http.envelope_cap("/chain/push/block")
           >= transport_http.CONVERT_MAX_BYTES_PUSH
-          and len(wire) > transport_http.CONVERT_MAX_BYTES,
-          (len(wire), transport_http.envelope_cap("/chain/push/block")))
+          and transport_http.CONVERT_MAX_BYTES
+          >= transport_http.MAX_ZIP_BLOCK_B64,
+          (len(wire), transport_http.envelope_cap("/chain/push/block"),
+           transport_http.CONVERT_MAX_BYTES))
 
     # A-3: /chain/push/headers keeps a small cap even though push blocks use 48 MiB
     hcap = transport_http.envelope_cap("/chain/push/headers")

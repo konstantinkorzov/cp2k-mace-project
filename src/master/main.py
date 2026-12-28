@@ -320,6 +320,34 @@ def _transport_seed() -> bytes:
         node_identity.path_for(CONFIG["results_root"], "master"))
 
 
+def _node_keys_info():
+    """Transport keys for /admin/node-keys (None when cryptography is absent)."""
+    if secure is None:
+        return None
+    return secure.node_key_info(_transport_seed())
+
+
+def _secure_client_keys() -> list[str]:
+    """Panel/exchanger X25519 keys from config.json + MASTER_SECURE_CLIENTS."""
+    keys = []
+    if isinstance(CONFIG, dict):
+        keys.extend(config_load.normalize_client_keys(CONFIG.get("secure_clients")))
+    env = os.environ.get("MASTER_SECURE_CLIENTS", "")
+    if env:
+        keys.extend(config_load.normalize_client_keys(env))
+    return config_load.normalize_client_keys(keys)
+
+
+def _require_secure_reads() -> bool:
+    """Close plaintext money reads (config flag; env can force off/on)."""
+    env = os.environ.get("MASTER_REQUIRE_SECURE_READS", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    return bool(CONFIG.get("require_secure_reads", True)) if isinstance(CONFIG, dict) else True
+
+
 # Transport counts as connected only if cryptography exists AND the
 # middleware actually installed: otherwise the network would run in clear text,
 # and nobody reads a warning in the log (audit, H1).
@@ -327,7 +355,9 @@ _SECURE_TRANSPORT = False
 try:                       # in offline tests the fastapi stub has no add_middleware
     from dftnet.transport.http import SecureASGIMiddleware
     app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed,
-                       known_provider=peer_trust.provider(CONFIG, _STATE))
+                       known_provider=peer_trust.provider(CONFIG, _STATE),
+                       client_keys_provider=_secure_client_keys,
+                       require_reads=_require_secure_reads())
     _SECURE_TRANSPORT = secure is not None
     if not _SECURE_TRANSPORT:
         log.event("[Master] ! transport middleware installed, but secure is empty "
@@ -757,6 +787,10 @@ def _peer_wiring(*, charge: bool = True, fetch_blob=None) -> peer_blocks.PeerBlo
 def reorg_from_peer(peer: str, ancestor: int, remote: int, *, fetch_block=None, fetch_blob=None):
     """Switch to a branch (see sync): hashes, physics, apply (staged or HTTP)."""
     peer = peer_liveness.normalize(peer)
+    if fetch_block is None:
+        fetch_block = lambda p, s: peer_http.fetch_block(  # noqa: E731
+            p, s, limit_bytes=_block_max_bytes(),
+            element=str(CONFIG.get("element") or ""), client=_peer_client())
     wiring = _peer_wiring(charge=False, fetch_blob=fetch_blob)
     res = sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=_STATE.chain_lock,
@@ -792,7 +826,9 @@ def sync_from_peer(peer: str) -> dict:
     return sync.sync_from_peer(
         peer, cfg=CONFIG, client=_peer_client,
         fetch_block=lambda p, s: peer_http.fetch_block(
-            p, s, limit_bytes=_block_max_bytes(), element=str(CONFIG.get("element") or "")),
+            p, s, limit_bytes=_block_max_bytes(),
+            element=str(CONFIG.get("element") or ""),
+            client=_peer_client()),
         accept_block=lambda p, s, h, b: _peer_wiring().accept(
             p, s, h, b, verify_dft=False),
         verify_budget_error=_PeerVerifyBudget,
@@ -840,7 +876,8 @@ def _refresh_trusted_claims_once() -> dict:
             res = sync.refresh_trusted_claims(
                 peer, cfg=CONFIG, blocks=blocks, status=status,
                 fetch_claim=lambda p, s: peer_http.fetch_block_claim(
-                    p, s, element=str(CONFIG.get("element") or "")))
+                    p, s, element=str(CONFIG.get("element") or ""),
+                    client=_peer_client()))
         except Exception as e:  # noqa: BLE001 - one peer must not stop the node
             log.event(f"[Peer] {peer}: trusted claim refresh: "
                       f"{peer_http.short_error(e)}",
@@ -1001,6 +1038,7 @@ admin_routes.use(admin_routes.AdminContext(
                                               secure=secure),
     peer_client=_peer_client,
     forget_peer=_forget_peer_settings,
+    node_keys=_node_keys_info,
     catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,

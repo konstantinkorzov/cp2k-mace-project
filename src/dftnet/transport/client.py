@@ -35,8 +35,11 @@ class SecureResponse:
     def __init__(self, status: int, body: bytes, headers: dict | None = None):
         self.status_code = status
         self.content = body
-        self.headers: dict[str, str] = {
-            str(k): str(v) for k, v in (headers or {}).items()}
+        # Case-insensitive like requests.Response.headers: the sealed response
+        # carries the HTTP header map (x-cp2k-verified, content-type, ...).
+        from requests.structures import CaseInsensitiveDict
+        self.headers = CaseInsensitiveDict({
+            str(k): str(v) for k, v in (headers or {}).items()})
 
     @property
     def text(self) -> str:
@@ -162,12 +165,15 @@ class SecureClient:
         raw = secure.open_sealed(key, env, secure.aad_bytes(
             from_hex, own_pub.hex(), "RESP", path, int(ts or 0)))
         data = json.loads(raw.decode("utf-8"))
+        headers = data.get("h") if isinstance(data.get("h"), dict) else {}
         return SecureResponse(int(data.get("status") or 0),
-                              base64.b64decode(data.get("b") or ""))
+                              base64.b64decode(data.get("b") or ""),
+                              headers=headers)
 
     # ---------------------------------------------------------------- api
-    def get(self, url: str, params=None, timeout=None, **_kw):
-        return self.request("GET", url, params=params, timeout=timeout)
+    def get(self, url: str, params=None, timeout=None, headers=None, **_kw):
+        return self.request("GET", url, params=params, timeout=timeout,
+                            headers=headers)
 
     def post(self, url: str, params=None, json=None, data=None, timeout=None,
              headers=None, **_kw):

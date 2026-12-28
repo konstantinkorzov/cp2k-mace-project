@@ -90,6 +90,42 @@ def derive_key(priv: bytes, peer_pub: bytes,
                 info=b"cp2k-secure-session-v1").derive(ss)
 
 
+def normalize_client_keys(entries) -> list[str]:
+    """Normalise a list (or comma/space text) of X25519 client public keys.
+
+    The panel/exchanger publishes its static X25519 public key; the operator
+    puts it into config.json -> secure_clients. Only 64-hex keys are kept.
+    """
+    if entries is None:
+        return []
+    if isinstance(entries, str):
+        raw = entries.replace(",", " ").replace(";", " ").replace("\n", " ").split()
+    elif isinstance(entries, (list, tuple, set)):
+        raw = list(entries)
+    else:
+        raw = [entries]
+    out: list[str] = []
+    for item in raw:
+        key = str(item or "").strip().lower()
+        if PUB_RE.match(key) and key not in out:
+            out.append(key)
+    return out
+
+
+def node_key_info(seed: bytes) -> dict:
+    """Public node keys + fingerprints for /admin/node-keys and master-cli."""
+    _priv, pub = transport_keypair(seed)
+    ed_pub = crypto.public_key_from_seed(node_ed_seed(seed))
+    xh = pub.hex()
+    eh = ed_pub.hex()
+    return {
+        "x25519": xh,
+        "ed25519": eh,
+        "x25519_fingerprint": "x25519:" + xh,
+        "ed25519_fingerprint": "ed25519:" + eh,
+    }
+
+
 def hello_message(pub: bytes) -> bytes:
     return HELLO_SIGN_PREFIX + b"|" + pub.hex().encode("ascii")
 

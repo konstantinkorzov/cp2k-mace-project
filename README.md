@@ -806,6 +806,23 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   counts as verified and a legacy chain without `dft_status.json` claims its
   blocks. A reverse proxy in front of port 8000 must pass `X-CP2K-Verified`
   through. Empty by default; local policy, not consensus.
+- **Secure panel/exchange channel**: a wallet/exchange panel talks to the
+  master with the same signed envelope (`X-Secure: 1`) and pins the master key
+  from `/secure/hello` (TOFU, re-pin refusal as for peers). The master
+  publishes its transport fingerprints on `/admin/node-keys` (and
+  `master-cli.py node-keys`). The operator lists the panel's static X25519
+  public key in `config.json -> secure_clients`; that key may call only the
+  read-only routes (`/secure/hello`, `/chain/height`, `/chain/header/{seq}`,
+  `/chain/block-meta/{seq}`, `/chain/block/{seq}`, `/chain/blob/{sha}`,
+  `/tx/mempool`, `/tx/by-id/{txid}`, `/utxo/snapshot`, `/utxo/proof`,
+  `/peers`) and gets its own byte budget instead of the per-IP limit.
+  `/chain/block-meta/{seq}` returns `{seq, block_id, cp2k_verified, size,
+  sha256}` without downloading the zip; `/chain/header/{seq}` also carries
+  `cp2k_verified`. The encrypted response keeps an `h` header map, so
+  `SecureResponse.headers` exposes `X-CP2K-Verified`. With
+  `require_secure_reads` (default true) non-loopback plaintext reads of
+  `/chain/header`, `/chain/block*`, `/tx/mempool` and `/tx/by-id` get 426, and
+  the CP2K flag is never returned in plaintext.
 - **Transport** is encrypted off loopback: per-node X25519 key in
   `<results>/node/` (not derived from a wallet), X25519 → HKDF-SHA256 →
   AES-256-GCM with AAD and replay window. Keys are pinned on first contact

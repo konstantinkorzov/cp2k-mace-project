@@ -5,9 +5,11 @@ Read-only except /chain/announce, which only starts the single-flight sync threa
 limits, the announce cooldown - stays in main and arrives through ChainContext.
 """
 
+import hashlib
 import json
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -28,6 +30,62 @@ TXID_RE = re.compile(r"[0-9a-f]{64}")
 # another element may be served read-only to a peer that syncs it; this cache
 # keeps the blob-reference check from opening every block on every download.
 _ELEMENT_BLOBS_CACHE: dict[str, tuple[int, str, set]] = {}
+_BLOCK_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+_BLOCK_SHA_LOCK = threading.Lock()
+
+
+def _request_allows_cp2k_flag(request) -> bool:
+    """The CP2K flag is trustworthy only inside the encrypted envelope.
+
+    A direct handler call (request=None in tests / internal code) is allowed;
+    an HTTP request needs the middleware marker `secure_channel` so a plaintext
+    answer never claims verification (a MITM could forge a plain header/JSON).
+    """
+    if request is None:
+        return True
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict):
+        return bool(scope.get("secure_channel"))
+    return False
+
+
+def _cp2k_verified(seq: int, block_id: str, request) -> bool:
+    """Is this exact block CP2K-verified locally and may the flag be shown?"""
+    if not _request_allows_cp2k_flag(request):
+        return False
+    bid = str(block_id or "")
+    if not bid:
+        return False
+    status = (_CTX.cfg.get("dft_status")
+              if isinstance(_CTX.cfg, dict) else None)
+    return bool(status is not None and hasattr(status, "cp2k_verified")
+                and status.cp2k_verified(int(seq), bid))
+
+
+def _file_sha256(path: str) -> str:
+    """SHA-256 of the block zip, cached by (path, mtime_ns, size)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ""
+    key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    with _BLOCK_SHA_LOCK:
+        cached = _BLOCK_SHA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    value = digest.hexdigest()
+    with _BLOCK_SHA_LOCK:
+        if len(_BLOCK_SHA_CACHE) > 4096:
+            _BLOCK_SHA_CACHE.clear()
+        _BLOCK_SHA_CACHE[key] = value
+    return value
 
 
 def _has_chain(element_dir: str) -> bool:
@@ -275,7 +333,42 @@ def chain_header(seq: int, request: Request = None,  # type: ignore[assignment]
         header = _CTX.chain.read_header(found["path"])
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"unreadable header: {e}")
-    return {"header": header, "block_id": str(header.get("block_id") or "")}
+    bid = str(header.get("block_id") or "")
+    return {"header": header, "block_id": bid,
+            "cp2k_verified": _cp2k_verified(int(seq), bid, request)}
+
+
+@app.get("/chain/block-meta/{seq}")
+def chain_block_meta(seq: int, request: Request = None,  # type: ignore[assignment]
+                     element: str | None = None):
+    """Light metadata of one block: no zip download for a CP2K flag or hash."""
+    if request is not None and not _CTX.ip_rate_ok(
+            "header", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    if seq < 1:
+        raise HTTPException(status_code=400, detail="bad height")
+    _want, element_dir = _resolve_chain(request, element)
+    found = _CTX.chain.index.block_by_seq(element_dir, int(seq))
+    if found is None:
+        raise HTTPException(status_code=404, detail="block not found")
+    try:
+        header = _CTX.chain.read_header(found["path"])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"unreadable header: {e}")
+    bid = str(header.get("block_id") or "")
+    try:
+        size = int(os.path.getsize(found["path"]))
+    except OSError:
+        size = 0
+    return {
+        "seq": int(seq),
+        "block_id": bid,
+        "cp2k_verified": _cp2k_verified(int(seq), bid, request),
+        "size": size,
+        "sha256": _file_sha256(found["path"]),
+    }
 
 
 @app.get("/utxo/snapshot")
@@ -377,12 +470,8 @@ def chain_block(seq: int, request: Request = None,  # type: ignore[assignment]
                 raise HTTPException(status_code=429,
                                     detail=_CTX.tr("too many chain bytes per minute"))
             headers = {}
-            status = (_CTX.cfg.get("dft_status")
-                      if isinstance(_CTX.cfg, dict) else None)
             bid = str(b.get("block_id") or "")
-            if (status is not None and bid
-                    and hasattr(status, "cp2k_verified")
-                    and status.cp2k_verified(seq, bid)):
+            if _cp2k_verified(int(seq), bid, request):
                 headers["X-CP2K-Verified"] = bid
             return FileResponse(b["path"], media_type="application/zip",
                                 filename=b["name"], headers=headers or None)

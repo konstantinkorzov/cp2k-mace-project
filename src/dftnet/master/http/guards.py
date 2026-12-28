@@ -217,8 +217,15 @@ def client_ip(request) -> str:
 
     Behind a proxy the address is the proxy's: the per-IP windows are then
     shared by everyone behind it, which is why the cluster limits are raised
-    instead of trusting a forwarded header.
+    instead of trusting a forwarded header. A configured exchange/panel key
+    authenticated by the envelope carries a per-key rate_key (`exchange:...`)
+    so it gets its own buckets and is not cut by the NAT address' limits.
     """
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict):
+        key = scope.get("rate_key")
+        if key:
+            return str(key)
     return str(getattr(getattr(request, "client", None), "host", "") or "?")
 
 

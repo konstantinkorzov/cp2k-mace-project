@@ -15,6 +15,11 @@ import time
 
 IP_RATE_MAX_KEYS = 4096
 CHAIN_BYTES_PER_MIN = 4 * 1024 ** 3
+# A configured panel/exchanger key authenticated by the envelope gets its own
+# buckets (`exchange:<pubkey>`) with a higher ceiling: it may catch up a whole
+# chain over the sealed channel without being cut by the generic 120/min.
+EXCHANGE_KEY_PREFIX = "exchange:"
+EXCHANGE_RATE_MULTIPLIER = 10
 
 _LOCK = threading.Lock()
 _TOKENS: dict[tuple[str, str], tuple[float, float]] = {}
@@ -54,6 +59,8 @@ def ip_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
     """
     if int(per_min) <= 0:
         return True
+    if str(ip).startswith(EXCHANGE_KEY_PREFIX):
+        per_min = int(per_min) * EXCHANGE_RATE_MULTIPLIER
     cost = max(1.0, float(cost))
     burst = int(burst or per_min)
     rate = float(per_min) / 60.0
@@ -90,6 +97,8 @@ def bytes_ok(kind: str, ip: str, size: int,
     size = int(size)
     if size <= 0 or per_min_bytes <= 0:
         return True
+    if str(ip).startswith(EXCHANGE_KEY_PREFIX):
+        per_min_bytes = int(per_min_bytes) * EXCHANGE_RATE_MULTIPLIER
     now = time.time() if now is None else now
     with _LOCK:
         used, ts = _BYTES.get((kind, ip), (0.0, now))

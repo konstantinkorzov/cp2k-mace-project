@@ -40,6 +40,7 @@ class AdminContext:
     tr: Callable
     trf: Callable
     forget_peer: Callable | None = None
+    node_keys: Callable | None = None
 
 
 _CTX: Any = None
@@ -363,13 +364,39 @@ def admin_sync():
     return {"catch_up": _CTX.catch_up()}
 
 
+def _node_keys() -> dict | None:
+    """Transport X25519/Ed25519 keys + fingerprints (not wallet keys)."""
+    fn = getattr(_CTX, "node_keys", None)
+    if not callable(fn):
+        return None
+    try:
+        info = fn()
+    except Exception:  # noqa: BLE001
+        return None
+    return info if isinstance(info, dict) else None
+
+
+@app.get("/admin/node-keys")
+def admin_node_keys():
+    """Publish the master's transport keys for the exchange operator."""
+    info = _node_keys()
+    if not info:
+        raise HTTPException(status_code=503,
+                            detail=_CTX.tr("transport keys are unavailable"))
+    return {"ok": True, **info}
+
+
 @app.get("/admin/keys")
 def admin_keys():
     wallet = _wallet_or_refuse()
     keys = wallet.keys()
     current = wallet.latest_key()
-    return {"current": current["id"] if current else None,
-            "count": len(keys), "keys": keys}
+    out = {"current": current["id"] if current else None,
+           "count": len(keys), "keys": keys}
+    node = _node_keys()
+    if node:
+        out["node"] = node
+    return out
 
 
 @app.post("/admin/keys/new")

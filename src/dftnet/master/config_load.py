@@ -12,6 +12,7 @@ filled in.
 
 import json
 import os
+import re
 
 from .. import chain
 from ..core import local_config
@@ -21,6 +22,27 @@ from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
 from . import dft_status as dft_status_mod
 from . import trusted_masters as trusted_mod
+
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normalize_client_keys(entries) -> list[str]:
+    """Normalise secure_clients (list or comma/space text) to 64-hex keys."""
+    if entries is None:
+        return []
+    if isinstance(entries, str):
+        raw = entries.replace(",", " ").replace(";", " ").replace("\n", " ").split()
+    elif isinstance(entries, (list, tuple, set)):
+        raw = list(entries)
+    else:
+        raw = [entries]
+    out: list[str] = []
+    for item in raw:
+        key = str(item or "").strip().lower()
+        if _HEX64_RE.match(key) and key not in out:
+            out.append(key)
+    return out
 
 
 def _require(cfg, keys):
@@ -193,6 +215,13 @@ def load(cfg, results_root: str, *, tr):
                       event="config.peers_unreadable", level="warn")
     # Operator trust list: master IPs whose CP2K claim is accepted locally.
     cfg["trusted_masters"] = trusted_mod.normalise(cfg.get("trusted_masters"))
+    # Secure envelope clients (panel/exchanger X25519 keys) and the migration
+    # flag that closes plaintext money reads to non-loopback clients.
+    cfg["secure_clients"] = normalize_client_keys(cfg.get("secure_clients"))
+    raw_reads = cfg.get("require_secure_reads", True)
+    if isinstance(raw_reads, str):
+        raw_reads = raw_reads.strip().lower() not in ("0", "false", "no", "off", "")
+    cfg["require_secure_reads"] = bool(raw_reads)
     cfg["failed_ids_file"] = os.path.join(
         element_dir, f"{cfg['element']}_failed_ids.txt")
     cfg["verified_ids_file"] = os.path.join(

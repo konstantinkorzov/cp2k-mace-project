@@ -793,6 +793,23 @@ python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
   легаси-цепь без `dft_status.json` заявляет свои блоки. Reverse proxy перед
   портом 8000 обязан пропускать `X-CP2K-Verified`. По умолчанию список пуст;
   это локальная политика, не консенсус.
+- **Защищённый канал панели/обменника**: панель разговаривает с мастером тем же
+  подписанным конвертом (`X-Secure: 1`) и пинит ключ мастера из `/secure/hello`
+  (TOFU, отказ при смене ключа до ручного re-pin, как у нод). Мастер публикует
+  fingerprint своих ключей на `/admin/node-keys` (и `master-cli.py node-keys`).
+  Статический X25519 public key панели вписывается в `config.json ->
+  secure_clients`; такому ключу разрешены только read-only маршруты
+  (`/secure/hello`, `/chain/height`, `/chain/header/{seq}`,
+  `/chain/block-meta/{seq}`, `/chain/block/{seq}`, `/chain/blob/{sha}`,
+  `/tx/mempool`, `/tx/by-id/{txid}`, `/utxo/snapshot`, `/utxo/proof`,
+  `/peers`) и даётся собственный бюджет байт вместо IP-лимита.
+  `/chain/block-meta/{seq}` отдаёт `{seq, block_id, cp2k_verified, size,
+  sha256}` без скачивания zip; `/chain/header/{seq}` тоже содержит
+  `cp2k_verified`. Зашифрованный ответ несёт карту заголовков `h`, поэтому
+  `SecureResponse.headers` видит `X-CP2K-Verified`. При
+  `require_secure_reads` (по умолчанию true) plaintext-чтения `/chain/header`,
+  `/chain/block*`, `/tx/mempool`, `/tx/by-id` от не-loopback клиентов получают
+  426, а флаг CP2K в plaintext не отдаётся.
 - **Транспорт** шифруется вне loopback: ключ узла X25519 в `<results>/node/` (не
   из кошелька), X25519 → HKDF-SHA256 → AES-256-GCM с AAD и окном replay. Ключи
   пинятся при первом контакте (TOFU); пересозданные пиры перепиниваются явно.

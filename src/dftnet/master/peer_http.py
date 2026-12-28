@@ -289,16 +289,33 @@ def _snapshot_json(raw: bytes) -> dict | None:
 
 
 def fetch_block(peer: str, seq: int, *, limit_bytes: int,
-                timeout: float = 120, element: str | None = None) -> bytes | None:
+                timeout: float = 120, element: str | None = None,
+                client: Any = None) -> bytes | None:
     """Download a block with a hard size cap; None if it is missing or too big.
 
     allow_redirects=False and no admin path: a peer must not turn the master into
-    an SSRF client for whatever service sits behind the address.
+    an SSRF client for whatever service sits behind the address. With a signed
+    client the whole GET travels inside the encrypted envelope (and the CP2K
+    claim comes back in the sealed response headers).
     """
     try:
         if not netpolicy.fetch_allowed(peer):
             return None
         kw = {"params": {"element": str(element)}} if element else {}
+        if client is not None:
+            r = client.get(f"{peer}/chain/block/{seq}", timeout=timeout, **kw)
+            if r.status_code == 429:
+                raise PeerRateLimited(peer, retry_after_seconds(r))
+            if r.status_code != 200:
+                return None
+            data = r.content or b""
+            if len(data) > limit_bytes:
+                return None
+            claimed = str((r.headers or {}).get("X-CP2K-Verified") or "").strip().lower()
+            if len(claimed) != 64 or any(c not in "0123456789abcdef"
+                                         for c in claimed):
+                claimed = ""
+            return BlockBytes(data, cp2k_verified_id=claimed)
         with requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
                           headers=selfinfo.port_headers() or None,
                           stream=True, allow_redirects=False, **kw) as r:
@@ -324,7 +341,7 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
         return None
 
 def fetch_block_claim(peer: str, seq: int, *, timeout: float = 10,
-                      element: str | None = None) -> str:
+                      element: str | None = None, client: Any = None) -> str:
     """The X-CP2K-Verified claim of a peer's copy of a block, without the body.
 
     The claim travels only with /chain/block, so a block accepted earlier from
@@ -336,6 +353,24 @@ def fetch_block_claim(peer: str, seq: int, *, timeout: float = 10,
         if not netpolicy.fetch_allowed(peer):
             return ""
         kw = {"params": {"element": str(element)}} if element else {}
+        if client is not None:
+            # The lightweight JSON metadata carries the flag inside AES-GCM;
+            # no zip download and no plaintext header to trust.
+            r = client.get(f"{peer}/chain/block-meta/{int(seq)}",
+                           timeout=timeout, **kw)
+            if r.status_code == 429:
+                raise PeerRateLimited(peer, retry_after_seconds(r))
+            if r.status_code != 200:
+                return ""
+            data = r.json() or {}
+            bid = str(data.get("block_id") or "").strip().lower()
+            flag = data.get("cp2k_verified")
+            if len(bid) != 64 or any(c not in "0123456789abcdef" for c in bid):
+                return ""
+            if flag is True or (isinstance(flag, str)
+                                and flag.strip().lower() == bid):
+                return bid
+            return ""
         headers = dict(selfinfo.port_headers() or {})
         headers["Range"] = "bytes=0-0"
         r = requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,

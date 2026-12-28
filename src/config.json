@@ -72,6 +72,14 @@
     "value": [],
     "help": "IP addresses (or host names) of masters whose CP2K verification claim is trusted: a block they stamp as CP2K-verified is marked verified on this node without running CP2K. Local policy, not consensus; empty by default. Example: [\"94.249.197.247\", \"5.175.217.57\"]."
   },
+  "secure_clients": {
+    "value": [],
+    "help": "X25519 public keys (64 hex) of panels/exchangers allowed to call the master over the encrypted envelope channel. A listed key may call only the read-only routes (/secure/hello, /chain/height, /chain/header/N, /chain/block-meta/N, /chain/block/N, /chain/blob/SHA, /tx/mempool, /tx/by-id/TXID, /utxo/snapshot, /utxo/proof, /peers), uses the known-sender share of the replay guard and gets its own byte budget instead of the per-IP limit (the panel may be behind NAT). The key is the client's static X25519 public key from its /secure/hello; it is NOT a wallet key. Empty by default."
+  },
+  "require_secure_reads": {
+    "value": true,
+    "help": "Refuse money-significant reads (/chain/header, /chain/block*, /tx/mempool, /tx/by-id) from non-loopback clients without an encrypted envelope (HTTP 426). Keep false only during a rolling upgrade of old peers/clients that still use plaintext; the CP2K verification flag is never returned in plaintext either way."
+  },
   "verbose_cp2k": {
     "value": true,
     "help": "Print key CP2K output lines of the MASTER in real time. The worker has its own src/worker.json -> verbose_cp2k."
