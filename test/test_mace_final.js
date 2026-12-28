@@ -22,6 +22,7 @@ const DIR_REL = path.join('logs', 'mace_final_unit_' + process.pid);
 const OUT = path.join(ROOT, DIR_REL);
 const EXTRA_OUT = path.join(ROOT, DIR_REL + '_extra');
 const LEGACY_OUT = path.join(ROOT, DIR_REL + '_legacy');
+const STEP_OUT = path.join(ROOT, DIR_REL + '_step');
 
 let failures = 0;
 
@@ -35,7 +36,7 @@ function check(name, cond, detail) {
 }
 
 function cleanup() {
-    for (const dir of [OUT, EXTRA_OUT, LEGACY_OUT]) {
+    for (const dir of [OUT, EXTRA_OUT, LEGACY_OUT, STEP_OUT]) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* none */ }
     }
 }
@@ -175,6 +176,40 @@ try {
         && /did not converge \(200 steps\)/.test(l13.error), JSON.stringify(l13));
     check('a new-format converged record is not re-read from files',
         l14 && l14.status === 'done' && l14.retryable === false, JSON.stringify(l14));
+
+    // 3c) a pending size shows the live CP2K step of its newest .out
+    const stepFd = path.join(STEP_OUT, 'dft_final', 'Unit');
+    fs.mkdirSync(stepFd, { recursive: true });
+    fs.writeFileSync(path.join(stepFd, 'Unit2_mace_n2_deadbeef.inp'),
+        '&GLOBAL\n  PROJECT Unit2_mace_n2_deadbeef\n&END GLOBAL\n'
+        + '&FORCE_EVAL\n  &DFT\n    &SCF\n      MAX_SCF 200\n    &END SCF\n'
+        + '  &END DFT\n&END FORCE_EVAL\n');
+    fs.writeFileSync(path.join(stepFd, 'Unit2_mace_n2_deadbeef.out'),
+        '  49 OT DIIS     0.80E-01   20.0     2.0E-05   -10.0 -1.0E-06\n'
+        + '  50 OT SD       0.80E-01   20.0     1.5E-05   -10.0 -1.0E-06\n');
+    fs.writeFileSync(path.join(STEP_OUT, 'mace_state_Unit.json'), JSON.stringify({
+        complete: false, stage: 'final_dft', data_max: 3, updated_at: 1700000002,
+        results: {
+            1: { geometry: [[0, 0, 0]] },
+            2: { geometry: [[0, 0, 0]] },
+            3: { geometry: [[0, 0, 0]],
+                 final: { ok: true, elapsed_sec: 10, scf_converged: true } },
+        },
+    }));
+    const stepped = procs.maceFinal({
+        outputDir: path.join('logs', path.basename(STEP_OUT)), element: 'Unit' });
+    const s1 = stepped.rows.find((r) => r.n === 1);
+    const s2 = stepped.rows.find((r) => r.n === 2);
+    const s3 = stepped.rows.find((r) => r.n === 3);
+    check('a pending size without CP2K output has no step number',
+        s1 && s1.status === 'pending' && s1.scf_step === null
+        && s1.scf_max === null, JSON.stringify(s1));
+    check('a pending size reports the last CP2K step and MAX_SCF',
+        s2 && s2.status === 'pending' && s2.scf_step === 50
+        && s2.scf_max === 200, JSON.stringify(s2));
+    check('a done size does not re-read the output for a step',
+        s3 && s3.status === 'done' && s3.scf_step === null
+        && s3.scf_max === null, JSON.stringify(s3));
 
     // 4) retry while a pipeline runs: queued request file, not a second process
     const logDir = path.join(ROOT, 'logs', 'processes');

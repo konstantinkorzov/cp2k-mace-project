@@ -1031,7 +1031,9 @@ dropped). **Resume MACE** removes the flag.
 
 **Final CP2K table and Retry.** The MACE tab shows "Final CP2K runs"
 (`GET /api/mace/final`): n, status (completed / error / running / retrying /
-interrupted / pending), time and the current rung. Rows come from the
+interrupted / pending), time, the current rung and - for unfinished rows - the
+CP2K step from its `.out` (`step 50/200`), even when the checkpoint does not
+know about the running size yet. Rows come from the
 checkpoint (`results[n].final`, `final_progress`, `current`). A non-converged
 SCF (MAX_SCF reached without "SCF run converged") is now a failure
 (`ok=false`), not a result. The same rule applies to old records without

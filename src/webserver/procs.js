@@ -727,6 +727,50 @@ function legacyScfState(fdDir, n) {
     return { converged: null, steps: null };
 }
 
+/** Last SCF step of the newest CP2K .out of size n and the MAX_SCF of its
+ * input. The pipeline's `current` marker is absent for a process started by
+ * an older build (or between checkpoints), so the running size would look
+ * like plain "pending": the output file still shows how far the SCF is. */
+function cp2kRunProgress(fdDir, n) {
+    let names;
+    try { names = fs.readdirSync(fdDir); } catch (e) { return null; }
+    const tag = `_mace_n${Number(n)}_`;
+    const outs = names.filter((name) => name.includes(tag)
+            && name.endsWith('.out') && !name.startsWith('final_n'))
+        .map((name) => {
+            const full = path.join(fdDir, name);
+            let mtime = 0;
+            try { mtime = fs.statSync(full).mtimeMs; } catch (e) { mtime = 0; }
+            return { full, mtime };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+    if (!outs.length) return null;
+    let tail = '';
+    try {
+        const st = fs.statSync(outs[0].full);
+        const len = Math.min(st.size, 65536);
+        const buf = Buffer.alloc(len);
+        const fd = fs.openSync(outs[0].full, 'r');
+        try {
+            fs.readSync(fd, buf, 0, len, st.size - len);
+        } finally {
+            fs.closeSync(fd);
+        }
+        tail = buf.toString('utf8');
+    } catch (e) { tail = ''; }
+    const rows = [...tail.matchAll(/^\s*(\d+)\s+(?:OT\s+\S+|\S+\/Diag\.)/gm)];
+    if (!rows.length) return null;
+    const step = Number(rows[rows.length - 1][1]) || null;
+    let maxScf = null;
+    try {
+        const inpPath = outs[0].full.replace(/\.out$/, '.inp');
+        const text = fs.readFileSync(inpPath, 'utf8');
+        const m = text.match(/^\s*MAX_SCF\s+(\d+)/mi);
+        if (m) maxScf = Number(m[1]) || null;
+    } catch (e) { /* the input may be gone; the step is still useful */ }
+    return { step, max_scf: maxScf };
+}
+
 /** Progress table of the final CP2K runs, read from the checkpoint. */
 function maceFinal(opts = {}) {
     const target = maceTarget(opts);
@@ -759,6 +803,8 @@ function maceFinal(opts = {}) {
             started_at: current.started_at || null,
         };
     }
+    const fdDir = path.join(target.outputDir, 'dft_final',
+        String(target.element).replace(/[\\/]/g, '_'));
     const sizes = Object.keys(results).map(Number)
         .filter((n) => Number.isInteger(n) && n > 0)
         .sort((a, b) => a - b);
@@ -788,8 +834,6 @@ function maceFinal(opts = {}) {
                 // Legacy record (written before scf_converged was stored): a
                 // run that hit MAX_SCF without "SCF run converged" said ok
                 // there. Show it as failed with Retry, not as a result.
-                const fdDir = path.join(target.outputDir, 'dft_final',
-                    String(target.element).replace(/[\\/]/g, '_'));
                 const st = legacyScfState(fdDir, n);
                 if (st.converged === false) {
                     status = 'failed';
@@ -819,9 +863,22 @@ function maceFinal(opts = {}) {
                    && !running) {
             status = 'interrupted';
         }
+        // The CP2K step for a size that is not finished yet: a pending size
+        // whose process started before the checkpoint had `current`, the
+        // running/retrying one, or one interrupted mid-run.
+        let scfStep = null;
+        let scfMax = null;
+        if (['pending', 'running', 'retrying', 'interrupted'].includes(status)) {
+            const prog = cp2kRunProgress(fdDir, n);
+            if (prog) {
+                scfStep = prog.step;
+                scfMax = prog.max_scf;
+            }
+        }
         out.rows.push({
             n, status, elapsed_sec: elapsed, started_at: startedAt,
             error, rung, attempts, history,
+            scf_step: scfStep, scf_max: scfMax,
             retryable: status === 'failed',
         });
     }

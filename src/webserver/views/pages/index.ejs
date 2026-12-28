@@ -1309,6 +1309,10 @@ function renderMaceFinal(data) {
       if ((row.status === 'failed' || row.status === 'interrupted') && row.rung) {
         label += ' · ' + row.rung;
       }
+      if (row.scf_step != null) {
+        label += ' · ' + t('step') + ' ' + Number(row.scf_step)
+          + (row.scf_max ? '/' + Number(row.scf_max) : '');
+      }
       const title = row.error ? esc(String(row.error)) : '';
       const retry = row.retryable
         ? `<button class="btn secondary" style="padding:3px 10px;font-size:12px" data-mace-retry="${Number(row.n)}">${esc(t('Retry'))}</button>`

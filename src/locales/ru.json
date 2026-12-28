@@ -718,5 +718,6 @@
   "key removed from results/config.local.json": "ключ удалён из results/config.local.json",
   "could not remove the key": "не удалось удалить ключ",
   "applied to the running master": "применено к работающему мастеру",
-  "master is stopped: saved keys apply at the next start": "мастер остановлен: сохранённые ключи применятся при следующем старте"
+  "master is stopped: saved keys apply at the next start": "мастер остановлен: сохранённые ключи применятся при следующем старте",
+  "step": "шаг"
 }
