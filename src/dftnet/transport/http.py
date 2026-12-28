@@ -90,10 +90,15 @@ SECURE_REQUIRED_PREFIXES = (
     "/register-challenge", "/register-worker", "/get-template", "/heartbeat",
     "/submit-template-result", "/state-ticket", "/work/height", "/chain/push",
 )
-# Money-significant reads closed to plaintext non-loopback clients unless the
-# migration flag (config -> require_secure_reads) is off.
+# Blocks and their headers are PUBLIC data: a wallet must be able to follow
+# the chain over a plaintext channel (wallet/sync.py reads /chain/header/N and
+# /chain/block/N from any master). The CP2K verification claim is not leaked:
+# outside a sealed channel plain_send strips X-CP2K-Verified and the JSON
+# `cp2k_verified` flag is false (see chain_routes._cp2k_verified).
+# Only the mempool lookups stay closed to plaintext non-loopback clients unless
+# the migration flag (config -> require_secure_reads) is off.
 SECURE_REQUIRED_READ_PREFIXES = (
-    "/chain/header", "/chain/block", "/tx/mempool", "/tx/by-id",
+    "/tx/mempool", "/tx/by-id",
 )
 # Routes a configured panel/exchanger key may call over the sealed channel
 # (read-only API). The exchange key is a client, not a worker/peer.

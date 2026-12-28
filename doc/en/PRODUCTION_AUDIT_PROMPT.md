@@ -415,7 +415,8 @@ CP2K. In production all of this must hold at once:
   work.
 - Sealed panel/exchange channel (`443b110`): response header map `h` and
   `SecureResponse.headers`; `X-CP2K-Verified`/`cp2k_verified` only inside
-  AES-GCM; plaintext read routes `/chain/header`, `/chain/block*`,
+  AES-GCM; blocks and headers (`/chain/header`, `/chain/block*`) are public
+  plaintext reads (wallets sync without encryption), while the mempool routes
   `/tx/mempool`, `/tx/by-id` return 426 off loopback unless
   `require_secure_reads` is off; `secure_clients` X25519 keys: whitelist
   (read-only GET only), known replay-guard sender, per-key byte/route budgets

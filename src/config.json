@@ -78,7 +78,7 @@
   },
   "require_secure_reads": {
     "value": true,
-    "help": "Refuse money-significant reads (/chain/header, /chain/block*, /tx/mempool, /tx/by-id) from non-loopback clients without an encrypted envelope (HTTP 426). Keep false only during a rolling upgrade of old peers/clients that still use plaintext; the CP2K verification flag is never returned in plaintext either way."
+    "help": "Refuse non-loopback plaintext reads of the mempool routes (/tx/mempool, /tx/by-id) without an encrypted envelope (HTTP 426). Blocks and headers are public and stay readable in plaintext so wallets can sync; the CP2K verification flag is never returned in plaintext (X-CP2K-Verified is stripped, cp2k_verified is false outside a sealed channel). Keep false only during a rolling upgrade of old peers/clients that still use plaintext for the mempool."
   },
   "verbose_cp2k": {
     "value": true,

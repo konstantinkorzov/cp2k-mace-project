@@ -758,8 +758,10 @@ repro (файл:строка плюс команда или скрипт).
   содержит `cp2k_verified`; новый `GET /chain/block-meta/{seq}` возвращает
   `{seq, block_id, cp2k_verified, size, sha256}` без скачивания zip. Флаг CP2K
   показывается только внутри sealed-канала (`secure_channel`), plaintext-ответы
-  вырезают `X-CP2K-Verified`, а не-loopback plaintext-чтения
-  `/chain/header`, `/chain/block*`, `/tx/mempool`, `/tx/by-id` получают 426,
+  вырезают `X-CP2K-Verified` (`cp2k_verified` — false). Блоки и заголовки
+  публичны: `/chain/header`, `/chain/block*` читаются по plaintext с любого
+  адреса, чтобы кошелёк мог синхронизировать цепь; 426 вне loopback без
+  шифрования получают только mempool-маршруты `/tx/mempool`, `/tx/by-id`,
   если `require_secure_reads=false` не задан (config/env
   `MASTER_REQUIRE_SECURE_READS`). `config.json -> secure_clients` (или
   `MASTER_SECURE_CLIENTS`) перечисляет статические X25519-ключи панели/

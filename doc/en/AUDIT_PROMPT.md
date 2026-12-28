@@ -755,9 +755,11 @@ round-5 regressions).
   exposes `X-CP2K-Verified`. `GET /chain/header/{seq}` includes
   `cp2k_verified`; new `GET /chain/block-meta/{seq}` returns `{seq, block_id,
   cp2k_verified, size, sha256}` without downloading the zip. The CP2K flag is
-  shown only inside a sealed channel (`secure_channel`), plaintext responses
-  strip `X-CP2K-Verified`, and non-loopback plaintext reads of
-  `/chain/header`, `/chain/block*`, `/tx/mempool`, `/tx/by-id` get 426 unless
+  shown only inside a sealed channel (`secure_channel`) and plaintext responses
+  strip `X-CP2K-Verified` (`cp2k_verified` is false). Blocks and headers are
+  public: `/chain/header`, `/chain/block*` are readable in plaintext from any
+  address so wallets can sync; only the mempool routes `/tx/mempool`,
+  `/tx/by-id` get 426 from non-loopback plaintext clients unless
   `require_secure_reads=false` (config/env `MASTER_REQUIRE_SECURE_READS`).
   `config.json -> secure_clients` (or `MASTER_SECURE_CLIENTS`) lists static
   X25519 panel/exchange keys: they are known replay-guard senders, restricted

@@ -2,8 +2,9 @@
 """Secure channel for the wallet/exchange panel -> master.
 
 Covers: sealed response headers + X-CP2K-Verified, GET /chain/block inside the
-envelope, cp2k_verified/block-meta, plaintext 426 closure and header stripping,
-401/426 not wrapped, exchange client key whitelist/budget, limits and node key
+envelope, cp2k_verified/block-meta, public plaintext block reads with header
+stripping and the 426 closure of the mempool routes, 401/426 not wrapped,
+exchange client key whitelist/budget, limits and node key
 publication. No network, no CP2K.
 
     python3 test/test_secure_exchange.py
@@ -240,10 +241,21 @@ def main():
                   h.status_code == 200 and h.json().get("cp2k_verified") is True,
                   h.json())
 
-            print("--- 3. plaintext: reads closed, CP2K header stripped ---")
+            print("--- 3. plaintext: blocks public, mempool closed, header stripped ---")
             http = AsgiHttp(mw)
-            for path in ("/chain/header/2", "/chain/block/2", "/chain/block-meta/2",
-                         "/tx/mempool", "/tx/by-id/" + "b" * 64):
+            # Blocks and headers are public data: a wallet follows the chain
+            # over plaintext (wallet/sync.py reads header and block routes).
+            for path in ("/chain/header/2", "/chain/block/2", "/chain/block-meta/2"):
+                rr = http.get("http://127.0.0.1:8000" + path)
+                check("plaintext external " + path + " is readable (public blocks)",
+                      rr.status_code == 200, rr.status_code)
+            rr = http.get("http://127.0.0.1:8000/chain/block/2")
+            check("the plaintext block keeps its bytes but not X-CP2K-Verified",
+                  rr.status_code == 200 and rr.content.startswith(b"PK\x03\x04")
+                  and "x-cp2k-verified" not in rr.headers,
+                  (rr.status_code, dict(rr.headers)))
+            # The mempool routes stay closed to plaintext non-loopback clients.
+            for path in ("/tx/mempool", "/tx/by-id/" + "b" * 64):
                 rr = http.get("http://127.0.0.1:8000" + path)
                 check("plaintext external " + path + " is 426",
                       rr.status_code == 426, rr.status_code)
@@ -260,7 +272,9 @@ def main():
             # Proxy header on loopback is external.
             proxy_mw = loop_mw
             scope_http = AsgiHttp(proxy_mw, client_ip="127.0.0.1")
-            parts = {"type": "http", "method": "GET", "path": "/chain/header/2",
+            # The mempool route is the one closed to plaintext outsiders now
+            # (blocks/headers are public and stay readable through a proxy).
+            parts = {"type": "http", "method": "GET", "path": "/tx/mempool",
                      "query_string": b""}
 
             # The AsgiHttp helper has no proxy header option; test the rule

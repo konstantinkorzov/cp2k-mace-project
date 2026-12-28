@@ -819,10 +819,13 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   `/chain/block-meta/{seq}` returns `{seq, block_id, cp2k_verified, size,
   sha256}` without downloading the zip; `/chain/header/{seq}` also carries
   `cp2k_verified`. The encrypted response keeps an `h` header map, so
-  `SecureResponse.headers` exposes `X-CP2K-Verified`. With
-  `require_secure_reads` (default true) non-loopback plaintext reads of
-  `/chain/header`, `/chain/block*`, `/tx/mempool` and `/tx/by-id` get 426, and
-  the CP2K flag is never returned in plaintext.
+  `SecureResponse.headers` exposes `X-CP2K-Verified`. Blocks and
+  their headers are public: `/chain/header/N`, `/chain/block/N` and
+  `/chain/block-meta/N` are readable in plaintext from any address (a wallet
+  syncs the chain without encryption), but outside a sealed channel
+  `X-CP2K-Verified` is stripped and `cp2k_verified` is false in JSON. With
+  `require_secure_reads` (default true) only the mempool routes `/tx/mempool`
+  and `/tx/by-id` get 426 from non-loopback plaintext clients.
 - **Transport** is encrypted off loopback: per-node X25519 key in
   `<results>/node/` (not derived from a wallet), X25519 → HKDF-SHA256 →
   AES-256-GCM with AAD and replay window. Keys are pinned on first contact
