@@ -5,12 +5,11 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot (2026-12-24):** branch `v30.1`, `origin/main` = signed tag
-> `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
-> steps in a row`). The local HEAD may be several untagged docs/audit commits
-> ahead of `origin/main` — check `git log -1`, `git tag --points-at HEAD`,
-> `git status -sb`; record an untagged HEAD as an open release item, not as a
-> code finding. Fork `v32`
+> **Snapshot (2026-12-28):** branch `v30.1`, `origin/main` = tag `v32.0.54`
+> (`443b110 feat(transport): sealed exchange/panel channel, block-meta and
+> CP2K flag`). Check `git log -1`, `git tag --points-at HEAD`, `git status -sb`
+> and the signature yourself; record an untagged/dirty HEAD as an open release
+> item, not as a code finding. Fork `v32`
 > (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `TX_VERSION = 8`, `PROPS_VERSION = 2`; profile floor
@@ -20,9 +19,13 @@
 > section 2.12: `v32.0.12–v32.0.31` (local worker token and loopback hardening,
 > holding the local worker until verification, runtime settings overlay in
 > `results/`, SCF ladder and CP2K 2026.2 behavior, multi-element chain serving,
-> blob pinning, MACE pipeline and panel). Verify the real HEAD (`git log -1`),
-> the tag signature, the tree state and the numbers yourself; this brief is not
-> evidence.
+> blob pinning, MACE pipeline and panel). **Code after the 2026-12-24 snapshot
+> is the newest surface**, see section 2.13: `v32.0.32–v32.0.54` (difficulty
+> schedule fixes, light acceptance and verified-work cache, checkpoints,
+> trusted masters, two-day address cleanup, sealed panel/exchange channel and
+> `require_secure_reads`, node-key publication, panel updates, MACE/QCD).
+> Verify the real HEAD (`git log -1`), the tag signature, the tree state and the
+> numbers yourself; this brief is not evidence.
 
 ## 0. Role
 
@@ -678,6 +681,116 @@ round-5 regressions).
   name injection, arbitrary write/XSS in the HTML report, secret leaks, process
   start/stop and one-MACE-per-node guard, log/cache paths, signed-tag-only
   update.
+
+### 2.13 Code after the 2026-12-24 snapshot (v32.0.32–v32.0.54) to inspect as a new surface
+
+- **Difficulty schedule, size quotas and task policy (`82bcb26`, `060b647`,
+  `0d6b3c0`, `6aed776`, `bf02c7e`, `322eef0`, `b0180ba`, `2568627`, `1a3159a`,
+  `f173184`).** Block-time catch-up was split: write step 23 h
+  (`BLOCK_TIME_CATCH_UP_STEP_SEC`) is local writer policy, while 6 h
+  (`BLOCK_TIME_CATCH_UP_SEC`) is the difficulty marker (`_is_catchup`); the
+  schedule measures each regular block's own interval from the actual quota
+  floor (`_mean` normalised by `(base/n)^3`), does not measure while the chain
+  catches up, and no longer mutates cached prefix counts (`bf02c7e`). Size
+  quota was split between 2D and 3D as master policy (`b0180ba`), a temporary
+  `min-size` mode (file `results/master.min_size` / `MASTER_MIN_SIZE_ONLY`)
+  keeps the consensus floor and disables only the floor..floor+2 roll
+  (`2568627`, `1a3159a`), the worker has an optional `--element-filter`
+  (`f173184`). Check: floor bypass in `verify_block`/template acceptance,
+  historical heights with `n` below the current floor (blocks 211–359 were
+  issued before the fixes — verify they are not accepted as new blocks),
+  `Schedule` cache/epoch boundary, MTP/1200 s cap effects, quota/policy races,
+  task offer/2D-3D slot accounting and element-filter bypass.
+- **Light acceptance, lazy CP2K verdict, replay cache and checkpoints
+  (`2959238`, `982c908`, `72957a4`, `44b8bdd`, `143162d`, `02ec619`,
+  `6e5398b`).** Results are structurally accepted light and get a lazy CP2K
+  verdict; the acceptance quota is charged at light accept and staged branch
+  blobs are dropped (`982c908`); a failed lazy tail block keeps the verified
+  prefix (`72957a4`); there is no trusted-local verdict (`44b8bdd`);
+  verified-work cache survives reorgs by `(block_id + verifier fingerprint)`
+  (`02ec619`). Checkpoints (`chain/checkpoints.py`, `BLOCK_CHECKPOINT = 4035`)
+  pin a `(height, block_id)` prefix: `verify_prefix` recomputes every
+  `block_id/prev_id` from block 1, `apply_status` marks it `source=checkpoint`,
+  and a block at a pinned height with another id is refused. Check: forged or
+  mutated checkpoint, truncated/corrupt chain prefix, checkpoint/trusted source
+  claims, lazy-verifier race/rollback, cache poisoning after reorg, quota
+  refund on failure, branch staging cleanup.
+- **Trusted masters and the CP2K claim (`cdfa46d`, `0b1946a`, `a874f15`).**
+  `config.json -> trusted_masters` lists operator-trusted master IPs; block
+  responses carry `X-CP2K-Verified: <block_id>` and push carries
+  `verified=<block_id>`; a receiving node in the list marks that exact block
+  `source=trusted:<ip>` without CP2K. A claim is accepted only for the exact
+  `block_id`, never re-claimed by a later sender, and a checkpoint/trusted
+  block is not claimed as CP2K (`cp2k_verified`); the genesis is always a valid
+  claim (`a874f15`), and a legacy chain without `dft_status.json` claims its
+  blocks. The ping cycle refreshes claims of already accepted blocks via
+  `/chain/block/{seq}` Range or `/chain/block-meta/{seq}` (`0b1946a`), and
+  catch-up prefers a trusted master on a height tie. Check: IP spoofing/NAT of
+  a trusted master (local policy, not consensus), poisoned/forged claim for a
+  different block id, stale claim versus reorg/template, header stripping in
+  plaintext, checkpoint-trusted block leaking as CP2K, claim refresh DoS/429,
+  local `dft_status.json` tampering and trusted-source cleanup.
+- **Panel settings, update check and two-day address cleanup (`f54501e`,
+  `e0d0b94`, `57bc342`, `abb028e`).** Panel master settings use an operator
+  whitelist (`MASTER_VISIBLE`: trusted masters, secure clients, timeouts, CP2K
+  log; Language/Peers and internal profile/system/dim fields hidden).
+  `/api/update/check?force=1` bypasses the 10-minute server cache; the page
+  calls it on every load and concurrent forced checks share one `git fetch`.
+  Unreachable addresses are removed after two days: the master persists
+  `down_since` in `results/peer_downtime.json` across restarts and uses a
+  backoff ladder spanning ~48 h; `peer_cleanup.py` / `master_cleanup.js` remove
+  the host from `peers.json`, `peers_candidates.json`,
+  `master_trust.json`/`worker_trust.json`, `config.local.json`
+  (`peers`/`trusted_masters`), `panel_masters.json`,
+  `panel_processes.json`, `peer_downtime.json`; the panel TTL is two days,
+  `/api/network` tracks `peers.json`, removes stale addresses from responses
+  and gossip, prunes orphan public TOFU pins, `/api/overview` hides stale
+  process/master addresses and loopback is never auto-removed. Check:
+  re-add via gossip/remote peer lists, deletion race with live peer, panel
+  cache/config overlay divergence, trust pin removal after re-key, update
+  check cache/SSRF/DoS, UI XSS/escaping and hidden settings bypass through
+  `/api/config`.
+- **Sealed panel/exchange channel, block metadata and node keys (`443b110`).**
+  The AES-GCM response now carries header map `h`; `SecureResponse.headers`
+  exposes `X-CP2K-Verified`. `GET /chain/header/{seq}` includes
+  `cp2k_verified`; new `GET /chain/block-meta/{seq}` returns `{seq, block_id,
+  cp2k_verified, size, sha256}` without downloading the zip. The CP2K flag is
+  shown only inside a sealed channel (`secure_channel`), plaintext responses
+  strip `X-CP2K-Verified`, and non-loopback plaintext reads of
+  `/chain/header`, `/chain/block*`, `/tx/mempool`, `/tx/by-id` get 426 unless
+  `require_secure_reads=false` (config/env `MASTER_REQUIRE_SECURE_READS`).
+  `config.json -> secure_clients` (or `MASTER_SECURE_CLIENTS`) lists static
+  X25519 panel/exchange keys: they are known replay-guard senders, restricted
+  to the read-only GET whitelist (`/secure/hello`, `/chain/height`,
+  `/chain/header/N`, `/chain/block-meta/N`, `/chain/block/N`,
+  `/chain/blob/SHA`, `/tx/mempool`, `/tx/by-id/TXID`, `/utxo/snapshot`,
+  `/utxo/proof`, `/peers`), and use per-key byte/route budgets
+  (`EXCHANGE_BYTES_PER_MIN`, `exchange:<pubkey>` rate buckets) rather than
+  shared NAT IP buckets. Envelope limits were raised (`CONVERT_BYTES_PER_MIN`
+  512 MiB/min, `CONVERT_MAX_BYTES` fits base64 of the 64 MiB zip block,
+  `RESPONSE_MAX_BYTES` 128 MiB); `401/426` are returned as plain outer HTTP
+  errors; peer `fetch_block`/`fetch_block_claim` use SecureClient; master
+  transport keys are published on `/admin/node-keys`, `/admin/keys` (`node`)
+  and `master-cli node-keys` (panel Node keys card). Check: exchange whitelist
+  method/path bypass (`/secure/hello` POST, encoded slash/dot segments),
+  known_provider/replay-guard poisoning, per-key budget bypass/shared buckets,
+  response-size/zip-bomb memory, base64 expansion and `RESPONSE_MAX_BYTES`
+  edge, header map injection/CRLF, plaintext flag leak (`cp2k_verified`,
+  `/chain/block` header, push `verified`), loopback/proxy-header detection,
+  SSRF/toxic key exposure, TOFU key change/re-pin and node key vs wallet key
+  confusion. Limits changed in this commit are security-sensitive: reproduce
+  memory/size caps rather than trusting the constants.
+- **MACE/QCD, wallet and operations (`910639c`, `354dac3`, `4124618`, `87bfa3b`,
+  `15f3754`, `55055bd`, `621d5ef`, `2836d80`, `7479a41`, `ee2546d`,
+  `2994e8b`, `40adce5`, `56f9d9f`).** Final DFT batch on existing MACE minima
+  and QCD recomputation; refused worker registrations join the master
+  quarantine ladder; parallel `/get-template`/registration quarantine behavior;
+  mempool/wallet send submits to all masters in parallel with a bounded
+  timeout (`2994e8b`), 429 from a peer is a soft rate limit (`40adce5`); SCF
+  recent-window projection, swap counted in verification headroom, Master
+  CP2K console, local block explorer, default Cu. Audit shell/path/system-name
+  injection, HTML/XSS in MACE report, secrets/logs, slot/CPU/memory limits,
+  quarantine bypass and wallet timeout handling.
 
 ## 3. Where to look
 

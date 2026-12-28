@@ -59,11 +59,11 @@ verdict.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot (2026-12-24): branch `v30.1`, `origin/main` = signed tag `v32.0.31`
-  (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5 steps in a
-  row`). The local HEAD may be ahead by untagged docs/audit commits — verify
-  yourself: `git log -1`, `git tag --points-at HEAD`, `git status -sb`,
-  signature; record an untagged HEAD as an open release item.
+  Snapshot (2026-12-28): branch `v30.1`, `origin/main` = tag `v32.0.54`
+  (`443b110 feat(transport): sealed exchange/panel channel, block-meta and
+  CP2K flag`). Verify yourself: `git log -1`, `git tag --points-at HEAD`,
+  `git status -sb`, signature; record an untagged/dirty HEAD as an open release
+  item.
   Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600..800 Ry
@@ -76,6 +76,16 @@ verdict.
   no-override `consensus_polish`, and the v31 deterministic gap pass.
   Changes after v32.0.0 that must be inspected as recent code (not only
   re-checked from old reports):
+  - `v32.0.32–v32.0.54` (2026-12-28, HEAD `443b110`): difficulty schedule
+    fixes (block-time catch-up split, per-block/floor measurement, cached
+    prefix counts), 2D/3D size quota split and min-size mode, light structural
+    acceptance with lazy CP2K verdict and verified-work cache, checkpoints
+    (`BLOCK_CHECKPOINT = 4035`), trusted masters and `X-CP2K-Verified` claim
+    refresh, genesis CP2K claim, two-day unreachable-address cleanup across all
+    settings/panel, sealed panel/exchange channel (`secure_clients`,
+    `require_secure_reads`, `/chain/block-meta`, sealed headers), node-key
+    publication, panel update check/settings whitelist, MACE/QCD final DFT.
+    Treat as the newest surface: see `doc/en/AUDIT_PROMPT.md` §2.13.
   - `v32.0.10` (`186c6c7`): wallet master probes and mempool bodies
     are fetched concurrently (the panel info deadline); `/password` is behind
     session auth. `v32.0.9` (`0cc44fc`): metrics field/line bounds and rotation,
@@ -338,6 +348,14 @@ CP2K. In production all of this must hold at once:
 
 ### 5.2 DFT acceptance (the trust core)
 
+- Recent trust changes (`v32.0.32–v32.0.54`): light structural acceptance and
+  lazy CP2K verdict/quota; verified-work cache after reorg; checkpoints
+  (`verify_prefix`, `source=checkpoint`, `BLOCK_CHECKPOINT`); trusted masters
+  claim exact `block_id` (genesis always a claim; checkpoint/trusted never
+  re-claimed; claim refresh via `/chain/block-meta`); difficulty schedule
+  floor/measurement/catch-up markers; 2D/3D quota split and min-size floor;
+  MACE/QCD final DFT and panel changes. Re-verify on live code, not by constant
+  names.
 - Profile validation (`profile_valid`): fixed Hamiltonian, ranges/types, OT
   keys, SMEAR key completeness/stale keys, temperature cap 300 K, `added_mos`;
   huge JSON integers in integer fields return bounds problems, not
@@ -395,6 +413,17 @@ CP2K. In production all of this must hold at once:
   6to4/Teredo addresses unwrapped), own-address refusal, signed hello,
   sync/push/reorg budgets, lazy verifier rollback, watermark/priority of verified
   work.
+- Sealed panel/exchange channel (`443b110`): response header map `h` and
+  `SecureResponse.headers`; `X-CP2K-Verified`/`cp2k_verified` only inside
+  AES-GCM; plaintext read routes `/chain/header`, `/chain/block*`,
+  `/tx/mempool`, `/tx/by-id` return 426 off loopback unless
+  `require_secure_reads` is off; `secure_clients` X25519 keys: whitelist
+  (read-only GET only), known replay-guard sender, per-key byte/route budgets
+  (not shared NAT IP buckets), `401/426` not enveloped, binary zip in base64
+  within `RESPONSE_MAX_BYTES`; node keys `/admin/node-keys`/`master-cli
+  node-keys` and TOFU re-pin. Attempt whitelist/method/encoding bypass, IP
+  budget sharing, response/body size bypass, plaintext flag leak, node/wallet
+  key confusion.
 - Registration: one-time nonce, per-IP window, session credential, heartbeat,
   silent-worker eviction, multiple workers per wallet by node key.
 - `/get-template`, `/submit-template-result`, `/submit-state`, `/heartbeat`
@@ -421,6 +450,14 @@ CP2K. In production all of this must hold at once:
   restore a wallet and spend.
 - Reorg rollback removes orphan transactions from frames and returns valid txs to
   the mempool; no unverified frame remains in the dataset.
+- Unreachable-address cleanup (`abb028e`): master persisted `down_since`
+  (`results/peer_downtime.json`) and ~48 h backoff ladder; cleanup of
+  `peers.json`, `peers_candidates.json`, `master_trust.json`,
+  `worker_trust.json`, `config.local.json` (`peers`/`trusted_masters`),
+  `panel_masters.json`, `panel_processes.json`; panel TTL, `/api/network`
+  stale filtering/gossip/orphan pins, `/api/overview` filtering, loopback
+  protection. Check re-add races, deletion vs live peer, config/panel
+  divergence and pin removal.
 - Runtime settings: `results/config.local.json`/`worker.local.json`
   (`core/local_config.py`), tracked `src/config.json`/`worker.json` unwritten;
   merge/update/migrate (`merge_local_settings.py`, `migrate_local_overlay.py`);
@@ -476,7 +513,12 @@ CP2K. In production all of this must hold at once:
   WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART, PUBLISHING,
   AUDIT_PROMPT) and claimed numbers; `scripts/update_remote.sh` is documented
   in PUBLISHING and enforces the same update invariants.
-- Panel update trust anchor: allowlist is mounted read-only from the host
+- Panel surface (`v32.0.32–v32.0.54`): `MASTER_VISIBLE` settings whitelist
+  (Language/Peers/internal fields hidden; check `/api/config` bypass),
+  `/api/update/check?force=1` on page load + in-flight dedupe, Master CP2K
+  console, local block explorer, worker element filter, Node keys card
+  (x25519/ed25519 fingerprints), MACE final-DFT/QCD report escaping and
+  secrets. Panel update trust anchor: allowlist is mounted read-only from the host
   (explicit `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, else repo
   `allowed_signers`); analyze force-push/old-tag attacks.
 

@@ -60,12 +60,11 @@ JavaScript панели, инструменты метрик/отчётов, п�
 
 - Репозиторий: `/home/papa/cp2k-mace-project-zerotrust` (git); проверьте ветку,
   HEAD и чистоту дерева. Если дерево грязное — укажите, что именно аудировали.
-  Снимок (2026-12-24): ветка `v30.1`, `origin/main` = подписанный тег
-  `v32.0.31` (`7f5fe36 feat(worker): cancel an SCF rung when conv rises for 5
-  steps in a row`). Локальный HEAD может опережать его на неподписанные
-  docs/audit-коммиты — проверьте сами: `git log -1`,
-  `git tag --points-at HEAD`, `git status -sb`, подпись; неподписанный HEAD
-  фиксируйте как открытый релизный пункт.
+  Снимок (2026-12-28): ветка `v30.1`, `origin/main` = тег `v32.0.54`
+  (`443b110 feat(transport): sealed exchange/panel channel, block-meta and
+  CP2K flag`). Проверьте сами: `git log -1`, `git tag --points-at HEAD`,
+  `git status -sb`, подпись; неподписанный/грязный HEAD фиксируйте как
+  открытый релизный пункт.
   Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол профиля cutoff 600..800 Ry и
@@ -79,6 +78,17 @@ JavaScript панели, инструменты метрик/отчётов, п�
   gap-проход v31.
   Изменения после v32.0.0, которые надо проверять как новый код (а не только
   перепроверять по старым отчётам):
+  - `v32.0.32–v32.0.54` (2026-12-28, HEAD `443b110`): исправления расписания
+    сложности (разделение catch-up, измерение по floor, кэш префиксных
+    счётчиков), разделение квот 2D/3D и min-size, лёгкий структурный приём с
+    ленивым CP2K-вердиктом и кэшем проверенной работы, чекпоинты
+    (`BLOCK_CHECKPOINT = 4035`), доверенные мастера и обновление заявления
+    `X-CP2K-Verified`, CP2K-заявление генезиса, двухсуточная зачистка адресов во
+    всех настройках/панели, защищённый канал панели/обменника (`secure_clients`,
+    `require_secure_reads`, `/chain/block-meta`, заголовки в sealed-ответе),
+    публикация ключей узла, проверка обновлений/белый список настроек панели,
+    MACE/QCD финальный DFT. Новая поверхность: см. `doc/ru/AUDIT_PROMPT.md`
+    §2.13.
   - `v32.0.10` (`186c6c7`): опрос мастеров и тела mempool в кошельке
     параллельны (дедлайн панели); `/password` закрыт сессией. `v32.0.9`
     (`0cc44fc`): границы полей/строк метрик, ротация 32 MiB и
@@ -344,6 +354,14 @@ production всё это должно выполняться одновреме�
 
 ### 5.2 Приём DFT (ядро доверия)
 
+- Новые изменения доверия (`v32.0.32–v32.0.54`): лёгкий структурный приём и
+  ленивый CP2K-вердикт/квота; кэш проверенной работы после реорга; чекпоинты
+  (`verify_prefix`, `source=checkpoint`, `BLOCK_CHECKPOINT`); доверенные мастера
+  заявляют точный `block_id` (генезис всегда заявление; checkpoint/trusted не
+  перезаявляются; обновление заявлений через `/chain/block-meta`); расписание
+  сложности/floor/маркеры catch-up; разделение квот 2D/3D и floor min-size;
+  MACE/QCD финальный DFT и панель. Проверяйте на живом коде, а не по именам
+  констант.
 - Валидация профиля (`profile_valid`): фиксированный гамильтониан, диапазоны/
   типы, OT-ключи, полнота SMEAR-ключей и запрет устаревших, потолок температуры
   300 K, `added_mos`; огромные целые из JSON в целых полях дают проблемы
@@ -403,6 +421,17 @@ production всё это должно выполняться одновреме�
   6to4/Teredo разворачиваются), отказ от своего адреса, подписанный hello,
   бюджеты sync/push/reorg, откат ленивого верификатора, watermark/приоритет
   проверенной работы.
+- Защищённый канал панели/обменника (`443b110`): карта заголовков `h` в ответе
+  и `SecureResponse.headers`; `X-CP2K-Verified`/`cp2k_verified` только внутри
+  AES-GCM; plaintext-чтения `/chain/header`, `/chain/block*`, `/tx/mempool`,
+  `/tx/by-id` дают 426 вне loopback, если `require_secure_reads` не выключен;
+  ключи `secure_clients` X25519: whitelist (только read-only GET), известный
+  отправитель replay-guard, per-key бюджеты байт/маршрутов (не общие NAT-IP
+  бакеты), `401/426` не в конверте, бинарный zip в base64 в пределах
+  `RESPONSE_MAX_BYTES`; ключи узла `/admin/node-keys`/`master-cli node-keys` и
+  TOFU re-pin. Пробуйте обход whitelist/метода/кодирования, общие IP-бакеты,
+  обход размера ответа/тела, утечку флага в plaintext, путаницу ключей
+  узла/кошелька.
 - Регистрация: одноразовый nonce, окно на IP, сессия, heartbeat, вытеснение
   молчащих воркеров, несколько воркеров на кошелёк по ключу узла.
 - `/get-template`, `/submit-template-result`, `/submit-state`, `/heartbeat`:
@@ -430,6 +459,14 @@ production всё это должно выполняться одновреме�
 - Откат реорга убирает сиротские транзакции из кадров и возвращает валидные tx в
   mempool; непроверенный кадр не остаётся в датасете.
 
+- Зачистка недоступных адресов (`abb028e`): мастер хранит `down_since`
+  (`results/peer_downtime.json`) и лестницу backoff ~48 ч; чистятся
+  `peers.json`, `peers_candidates.json`, `master_trust.json`,
+  `worker_trust.json`, `config.local.json` (`peers`/`trusted_masters`),
+  `panel_masters.json`, `panel_processes.json`; TTL панели, фильтрация/gossip
+  устаревших адресов в `/api/network`, осиротевшие пины, фильтрация
+  `/api/overview`, защита loopback. Проверяйте гонки повторного добавления,
+  удаление при живом пире, расхождение config/панели и снятие пинов.
 - Runtime-настройки: `results/config.local.json`/`worker.local.json`
   (`core/local_config.py`), tracked `src/config.json`/`worker.json` не пишутся;
   merge/update/migrate (`merge_local_settings.py`, `migrate_local_overlay.py`);
@@ -485,6 +522,12 @@ production всё это должно выполняться одновреме�
   WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART, PUBLISHING,
   AUDIT_PROMPT) и заявленные числа; `scripts/update_remote.sh` описан в
   PUBLISHING и проверяет те же инварианты обновления.
+- Поверхность панели (`v32.0.32–v32.0.54`): белый список `MASTER_VISIBLE`
+  (Language/Peers/внутренние поля скрыты; проверяйте обход через
+  `/api/config`), `/api/update/check?force=1` при загрузке страницы + in-flight
+  dedupe, мастер-консоль CP2K, локальный обозреватель блоков, фильтр элемента
+  воркера, карточка Node keys (fingerprints x25519/ed25519), экранирование и
+  секреты MACE final-DFT/QCD-отчёта.
 - Якорь доверия обновления панели: список доверия монтируется read-only с хоста
   (явный `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, иначе
   `allowed_signers` репо); анализ атак force-push/старый тег.
