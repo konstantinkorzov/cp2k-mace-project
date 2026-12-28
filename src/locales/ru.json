@@ -701,5 +701,22 @@
   "stage": "этап",
   "now": "сейчас",
   "paused by the operator": "пауза оператора",
-  "pipeline complete": "конвейер завершён"
+  "pipeline complete": "конвейер завершён",
+  "Trusted client keys (secure_clients)": "Доверенные ключи клиентов (secure_clients)",
+  "X25519 public keys (64 hex) of panels/exchangers allowed to call the master over the sealed channel: read-only routes, a known-sender replay share and their own byte budget. A key added while the master runs applies at once; with the master stopped it is saved in results/config.local.json and applies at the next start. Keys from MASTER_SECURE_CLIENTS (environment) are shown as env and cannot be removed here.": "Публичные X25519-ключи (64 hex) панелей/обменников, которым разрешено обращаться к мастеру через sealed-канал: read-only маршруты, доля replay-кэша для известных отправителей и свой байтовый бюджет. Ключ, добавленный при работающем мастере, действует сразу; при остановленном — сохраняется в results/config.local.json и применится при следующем старте. Ключи из MASTER_SECURE_CLIENTS (окружение) помечены env и здесь не удаляются.",
+  "64 hex X25519 public key": "Публичный X25519-ключ (64 hex)",
+  "Add key": "Добавить ключ",
+  "env": "из env",
+  "remove key": "удалить ключ",
+  "Remove this trusted client key?": "Удалить этот доверенный ключ клиента?",
+  "no trusted client keys": "доверенных ключей клиентов нет",
+  "a public key must be exactly 64 hex characters": "публичный ключ должен состоять ровно из 64 hex-символов (0-9, a-f)",
+  "the key is added and active on the running master": "ключ добавлен и действует на работающем мастере",
+  "saved to results/config.local.json - applies at the next master start": "сохранено в results/config.local.json — применится при следующем старте мастера",
+  "could not add the key": "не удалось добавить ключ",
+  "the key is removed and rejected at once": "ключ удалён и отклоняется сразу",
+  "key removed from results/config.local.json": "ключ удалён из results/config.local.json",
+  "could not remove the key": "не удалось удалить ключ",
+  "applied to the running master": "применено к работающему мастеру",
+  "master is stopped: saved keys apply at the next start": "мастер остановлен: сохранённые ключи применятся при следующем старте"
 }

@@ -10,6 +10,7 @@ on the same machine) work as before: they are not on the network.
 
 import asyncio
 import json
+import os
 import threading
 import time
 
@@ -292,6 +293,18 @@ class SecureASGIMiddleware:
 
         # ---- sub-request to the real application
         inner = dict(scope)
+        # Starlette FileResponse (/chain/block, /chain/blob) answers through the
+        # http.response.pathsend ASGI extension when the server offers it, and
+        # inner_send below collects only http.response.body: the pathsend
+        # message was silently dropped, the client got 200 with an empty body
+        # (~40% of sealed block reads). Hide the extension from the inner app:
+        # FileResponse then streams the file through http.response.body, which
+        # is collected and encrypted like any other answer. inner_send still
+        # understands a pathsend message defensively (see below).
+        _ext = scope.get("extensions")
+        if isinstance(_ext, dict) and "http.response.pathsend" in _ext:
+            inner["extensions"] = {k: v for k, v in _ext.items()
+                                   if k != "http.response.pathsend"}
         # The peer key that the envelope proved: a route may identify a worker
         # by its node, not only by its wallet address (one wallet - many workers).
         inner["secure_from"] = from_hex
@@ -308,9 +321,17 @@ class SecureASGIMiddleware:
         inner["headers"].append((b"content-length", str(len(plain)).encode()))
 
         sent = {"status": 500, "headers": [], "body": b""}
+        drain = asyncio.Event()
 
         async def inner_receive():
             if sent.get("fed"):
+                # A real connection does not report a disconnect while the
+                # response is still being produced. Starlette FileResponse
+                # (uvicorn announces ASGI spec 2.3) watches receive() for a
+                # disconnect in a task group next to the body streaming: an
+                # immediate http.disconnect there cancelled the stream and
+                # produced an empty 200 even after pathsend was handled.
+                await drain.wait()
                 return {"type": "http.disconnect"}
             sent["fed"] = True
             return {"type": "http.request", "body": plain, "more_body": False}
@@ -319,6 +340,26 @@ class SecureASGIMiddleware:
             if msg["type"] == "http.response.start":
                 sent["status"] = msg["status"]
                 sent["headers"] = msg.get("headers") or []
+            elif msg["type"] == "http.response.pathsend":
+                # Defensive path: an inner app that sends pathsend anyway (the
+                # extension was stripped above, but a library may not check).
+                # Read the file here with the same response cap as a body.
+                path_to_send = msg.get("path")
+                try:
+                    if not path_to_send:
+                        raise OSError("pathsend without a path")
+                    size = os.path.getsize(str(path_to_send))
+                    if len(sent["body"]) + size > RESPONSE_MAX_BYTES:
+                        sent["too_big"] = True
+                        sent["body"] = b""
+                    elif not sent.get("too_big"):
+                        with open(str(path_to_send), "rb") as f:
+                            sent["body"] += f.read(int(size))
+                except OSError:
+                    sent["read_error"] = True
+                    sent["body"] = b""
+                sent["done"] = True
+                drain.set()
             elif msg["type"] == "http.response.body":
                 chunk = msg.get("body", b"")
                 # The response is collected in memory and encrypted as a whole:
@@ -331,12 +372,19 @@ class SecureASGIMiddleware:
                     sent["body"] += chunk
                 if not msg.get("more_body"):
                     sent["done"] = True
+                    drain.set()
 
         await self.app(inner, inner_receive, inner_send)
+        drain.set()
         if sent.get("too_big"):
             sent["status"] = 413
             sent["body"] = json.dumps(
                 {"detail": "response exceeds the envelope limit"}).encode("utf-8")
+            sent["headers"] = []
+        elif sent.get("read_error"):
+            sent["status"] = 500
+            sent["body"] = json.dumps(
+                {"detail": "response file is not readable"}).encode("utf-8")
             sent["headers"] = []
 
         # 401/426 must reach SecureClient as plain HTTP errors, not inside an

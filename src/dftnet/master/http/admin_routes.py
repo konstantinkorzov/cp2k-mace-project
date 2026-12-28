@@ -6,6 +6,7 @@ callbacks that still live in main (admin check, catch-up, persist). Nothing is
 copied, so the panel and the CLI see the live node.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -18,7 +19,7 @@ from dftnet.protocol import consensus
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
 
-from .app import ConfigUpdate, PasswordChange, PeerAdd, PeerRekey, app
+from .app import ConfigUpdate, PasswordChange, PeerAdd, PeerRekey, SecureClientKey, app
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class AdminContext:
     trf: Callable
     forget_peer: Callable | None = None
     node_keys: Callable | None = None
+    secure_client_env: Callable | None = None
 
 
 _CTX: Any = None
@@ -384,6 +386,88 @@ def admin_node_keys():
         raise HTTPException(status_code=503,
                             detail=_CTX.tr("transport keys are unavailable"))
     return {"ok": True, **info}
+
+
+_CLIENT_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _client_key(value) -> str:
+    """Normalise one trusted client key: trim + lower-case, exactly 64 hex."""
+    key = str(value or "").strip().lower()
+    if not _CLIENT_KEY_RE.match(key):
+        raise HTTPException(
+            status_code=400,
+            detail=_CTX.tr("a public key must be exactly 64 hex characters"))
+    return key
+
+
+def _secure_clients_local() -> list[str]:
+    raw = _CTX.cfg.get("secure_clients")
+    return [str(k) for k in raw] if isinstance(raw, (list, tuple)) else []
+
+
+def _secure_clients_env() -> list[str]:
+    """Keys from MASTER_SECURE_CLIENTS (environment) through the main callback."""
+    fn = getattr(_CTX, "secure_client_env", None)
+    if not callable(fn):
+        return []
+    try:
+        return [str(k) for k in (fn() or [])]
+    except Exception:  # noqa: BLE001 - the view must still answer
+        return []
+
+
+def _secure_clients_view() -> dict:
+    local = _secure_clients_local()
+    env = _secure_clients_env()
+    return {"status": "ok", "ok": True,
+            "keys": sorted(set(local) | set(env)),
+            "local": local, "env": sorted(set(env))}
+
+
+@app.get("/admin/secure-clients")
+def admin_secure_clients():
+    """Trusted client keys (secure_clients) loaded by this running master."""
+    return _secure_clients_view()
+
+
+@app.post("/admin/secure-clients")
+def admin_secure_clients_add(req: SecureClientKey):
+    """Add one trusted client key: live list + overlay, effective immediately."""
+    key = _client_key(req.key)
+    local = _secure_clients_local()
+    if key in local or key in _secure_clients_env():
+        raise HTTPException(
+            status_code=409,
+            detail=_CTX.tr("this key is already in the trusted list"))
+    local.append(key)
+    _CTX.cfg["secure_clients"] = local
+    _CTX.persist_config("secure_clients", local)
+    log.event(f"[Master] + trusted client key {key}",
+              event="admin.secure_client_added", key=key)
+    return _secure_clients_view()
+
+
+@app.delete("/admin/secure-clients")
+def admin_secure_clients_remove(key: str):
+    """Remove one trusted client key; the next request is no longer a client."""
+    target = _client_key(key)
+    local = _secure_clients_local()
+    if target in _secure_clients_env():
+        raise HTTPException(
+            status_code=409,
+            detail=_CTX.tr("this key comes from MASTER_SECURE_CLIENTS "
+                           "(environment) and cannot be removed here"))
+    if target not in local:
+        raise HTTPException(
+            status_code=404,
+            detail=_CTX.tr("this key is not in the trusted list"))
+    local = [k for k in local if k != target]
+    _CTX.cfg["secure_clients"] = local
+    _CTX.persist_config("secure_clients", local)
+    log.event(f"[Master] - trusted client key {target}",
+              event="admin.secure_client_removed", key=target)
+    return _secure_clients_view()
 
 
 @app.get("/admin/keys")

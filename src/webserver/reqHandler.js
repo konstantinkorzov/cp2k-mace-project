@@ -15,6 +15,7 @@ const { configJsonText } = require('./config_text');
 const cfgOverlay = require('./config_overlay');
 const knownMasters = require('./known_masters');
 const masterCleanup = require('./master_cleanup');
+const secureClients = require('./secure_clients');
 
 // ==================== helpers ====================
 
@@ -127,6 +128,9 @@ exports.handle = function (app) {
     app.get('/api/master/trust', onMasterTrust);
     app.get('/api/master/node-keys', onMasterNodeKeys);
     app.post('/api/master/peers', onMasterPeers);
+    app.get('/api/master/secure-clients', onMasterSecureClients);
+    app.post('/api/master/secure-clients', onMasterSecureClientAdd);
+    app.post('/api/master/secure-clients/remove', onMasterSecureClientRemove);
     // worker trust book (worker_trust.json): pinned master node keys
     app.get('/api/worker/trust', onWorkerTrust);
     app.post('/api/worker/trust/rekey', onWorkerTrustRekey);
@@ -695,6 +699,160 @@ async function onMasterNodeKeys(req, res) {
         }
         return bad(res, 502,
             `master on port ${port} answered ${r.status}: ${String(r.body).slice(0, 200)}`);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+const SECURE_CLIENTS_KEY = 'secure_clients';
+
+function secureClientsStatic() {
+    // Master stopped (or an old build): what the next start will load.
+    const merged = cfgOverlay.loadConfigDoc(
+        global.paths.CONFIG_PATH, global.paths.CONFIG_OVERLAY_PATH);
+    const local = secureClients.normalizeList(
+        merged && merged.secure_clients !== undefined
+            ? cfgOverlay.entryValue(merged.secure_clients) : []);
+    return { ok: true, live: false, keys: local, local, env: [] };
+}
+
+function saveSecureClientsOverlay(keys) {
+    const overlay = cfgOverlay.readJson(global.paths.CONFIG_OVERLAY_PATH) || {};
+    if (keys.length) overlay[SECURE_CLIENTS_KEY] = keys;
+    else delete overlay[SECURE_CLIENTS_KEY];
+    cfgOverlay.writeOverlay(global.paths.CONFIG_OVERLAY_PATH, overlay,
+        global.paths.RESULTS_DIR);
+}
+
+function secureClientsView(data, live) {
+    const local = secureClients.normalizeList(data.local || []);
+    const env = secureClients.normalizeList(data.env || []);
+    const keys = secureClients.normalizeList(data.keys || local.concat(env));
+    return { ok: true, live, keys, local, env };
+}
+
+async function onMasterSecureClients(req, res) {
+    // List trusted client keys: the running master's live list, or the
+    // overlay/config that the next start will load when it does not answer.
+    try {
+        const port = parseInt(req.query.port, 10) || 8000;
+        const r = await postJson(
+            `http://127.0.0.1:${port}/admin/secure-clients`, null, 'GET', 4000);
+        if (r.status === 200) {
+            let data = null;
+            try { data = JSON.parse(r.body); } catch (e) { data = null; }
+            if (data && data.ok) return res.json(secureClientsView(data, true));
+        }
+        if (r.status === 0 || r.status === 404) {
+            return res.json(secureClientsStatic());
+        }
+        return bad(res, 502,
+            `master on port ${port} answered ${r.status}: ${String(r.body).slice(0, 200)}`);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onMasterSecureClientAdd(req, res) {
+    // Validate, then apply live (running master) or save the overlay (stopped).
+    try {
+        const body = req.body || {};
+        const port = parseInt(body.port, 10) || 8000;
+        const r = await postJson(`http://127.0.0.1:${port}/admin/secure-clients`,
+            { key: String(body.key || '') }, 'POST', 5000);
+        if (r.status === 200) {
+            let data = null;
+            try { data = JSON.parse(r.body); } catch (e) { data = null; }
+            if (data && data.ok) {
+                const view = secureClientsView(data, true);
+                console.log('[trust] secure_clients += '
+                    + String(view.local[view.local.length - 1] || '').slice(0, 16)
+                    + '... (master :' + port + ', live)');
+                return res.json(view);
+            }
+        }
+        if (r.status === 400 || r.status === 409) {
+            return bad(res, r.status, secureClients.detailText(
+                r.body, 'master refused the key'));
+        }
+        if (r.status === 404) {
+            return bad(res, 502, `master on port ${port} has no `
+                + '/admin/secure-clients (restart the master after an update?)');
+        }
+        if (r.status !== 0) {
+            return bad(res, 502, `master on port ${port} answered ${r.status}: `
+                + String(r.body).slice(0, 200));
+        }
+        // No answer at all: only a stopped master may be edited statically.
+        const busy = procs.masterRunning();
+        if (busy) {
+            return bad(res, 502, `master on port ${port} did not answer `
+                + `(pid ${busy.pid} is running); try again or restart it`);
+        }
+        const current = secureClientsStatic();
+        const added = secureClients.addToList(current.local, body.key);
+        if (!added.ok) return bad(res, added.code, added.error);
+        saveSecureClientsOverlay(added.keys);
+        console.log('[trust] secure_clients += ' + added.key.slice(0, 16)
+            + '... (saved to config.local.json)');
+        const env = secureClients.normalizeList(current.env);
+        return res.json({ ok: true, live: false, keys: added.keys, local: added.keys, env });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onMasterSecureClientRemove(req, res) {
+    // Revoke a trusted client key: live master or overlay when it is stopped.
+    try {
+        const body = req.body || {};
+        const key = secureClients.validKey(body.key);
+        if (!key) {
+            return bad(res, 400, 'a public key must be exactly 64 hex '
+                + 'characters (0-9, a-f)');
+        }
+        const port = parseInt(body.port, 10) || 8000;
+        const r = await postJson(
+            `http://127.0.0.1:${port}/admin/secure-clients?key=${encodeURIComponent(key)}`,
+            null, 'DELETE', 5000);
+        if (r.status === 200) {
+            let data = null;
+            try { data = JSON.parse(r.body); } catch (e) { data = null; }
+            if (data && data.ok) {
+                console.log('[trust] secure_clients -= ' + key.slice(0, 16)
+                    + '... (master :' + port + ', live)');
+                return res.json(secureClientsView(data, true));
+            }
+        }
+        if (r.status === 400 || r.status === 409) {
+            return bad(res, r.status, secureClients.detailText(
+                r.body, 'master refused to remove the key'));
+        }
+        if (r.status === 404) {
+            const text = secureClients.detailText(r.body, '');
+            if (/not in the trusted list/i.test(text)) {
+                return bad(res, 404, text);
+            }
+            return bad(res, 502, `master on port ${port} has no `
+                + '/admin/secure-clients (restart the master after an update?)');
+        }
+        if (r.status !== 0) {
+            return bad(res, 502, `master on port ${port} answered ${r.status}: `
+                + String(r.body).slice(0, 200));
+        }
+        const busy = procs.masterRunning();
+        if (busy) {
+            return bad(res, 502, `master on port ${port} did not answer `
+                + `(pid ${busy.pid} is running); try again or restart it`);
+        }
+        const current = secureClientsStatic();
+        const removed = secureClients.removeFromList(current.local, key);
+        if (!removed.ok) return bad(res, removed.code, removed.error);
+        saveSecureClientsOverlay(removed.keys);
+        console.log('[trust] secure_clients -= ' + key.slice(0, 16)
+            + '... (removed from config.local.json)');
+        return res.json({ ok: true, live: false, keys: removed.keys,
+                          local: removed.keys, env: [] });
     } catch (e) {
         bad(res, 500, String(e));
     }

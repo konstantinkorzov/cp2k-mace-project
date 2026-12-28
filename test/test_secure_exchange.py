@@ -68,9 +68,10 @@ class Resp:
 class AsgiHttp:
     """requests-like transport that feeds SecureClient into an ASGI app."""
 
-    def __init__(self, app, client_ip="198.51.100.9"):
+    def __init__(self, app, client_ip="198.51.100.9", extensions=None):
         self.app = app
         self.client_ip = client_ip
+        self.extensions = extensions
 
     def _call(self, method, url, body=b"", headers=None):
         parts = urlsplit(url)
@@ -90,7 +91,12 @@ class AsgiHttp:
         scope = {"type": "http", "method": method.upper(),
                  "path": parts.path or "/", "query_string": b"",
                  "headers": raw_headers,
-                 "client": (self.client_ip, 5555)}
+                 "client": (self.client_ip, 5555),
+                 # uvicorn announces ASGI spec 2.3: FileResponse then watches
+                 # receive() for a disconnect next to the body stream.
+                 "asgi": {"version": "3.0", "spec_version": "2.3"}}
+        if self.extensions:
+            scope["extensions"] = self.extensions
         asyncio.run(self.app(scope, receive, send))
         status = 500
         out_headers = {}
@@ -462,6 +468,203 @@ def main():
                   loaded.get("secure_clients"))
             check("require_secure_reads accepts false text",
                   loaded.get("require_secure_reads") is False)
+            # The admin route persists through persist_value: the key must
+            # survive a restart (overlay reload) and vanish on return to [].
+            overlay = os.path.join(tmp, "config.local.json")
+            base = os.path.join(ROOT, "src", "config.json")
+            config_load.persist_value(base, overlay, "secure_clients",
+                                       ["a" * 64], tr=lambda s: s)
+            saved = json.load(open(overlay, encoding="utf-8"))
+            reloaded = Config.load(base, overlay)
+            check("a saved key lands in config.local.json and survives restart",
+                  saved.get("secure_clients") == ["a" * 64]
+                  and config_load.normalize_client_keys(
+                      reloaded.get("secure_clients")) == ["a" * 64],
+                  (saved, reloaded.get("secure_clients")))
+            config_load.persist_value(base, overlay, "secure_clients",
+                                      [], tr=lambda s: s)
+            saved2 = json.load(open(overlay, encoding="utf-8"))
+            check("an empty list returns to the release default",
+                  "secure_clients" not in saved2, saved2)
+            saved_env = os.environ.get("MASTER_SECURE_CLIENTS")
+            try:
+                os.environ["MASTER_SECURE_CLIENTS"] = " " + "C" * 64 + " "
+                check("env_client_keys reads MASTER_SECURE_CLIENTS",
+                      config_load.env_client_keys() == ["c" * 64],
+                      config_load.env_client_keys())
+            finally:
+                if saved_env is None:
+                    os.environ.pop("MASTER_SECURE_CLIENTS", None)
+                else:
+                    os.environ["MASTER_SECURE_CLIENTS"] = saved_env
+
+        print("--- 10. sealed FileResponse: pathsend must not empty the body ---")
+        with tempfile.TemporaryDirectory() as td:
+            blob_path = os.path.join(td, "block.zip")
+            blob = b"PK\x03\x04" + bytes(range(256)) * 16
+            with open(blob_path, "wb") as f:
+                f.write(blob)
+            try:
+                import starlette.responses  # noqa: F401
+                have_file_response = True
+            except Exception:  # noqa: BLE001
+                have_file_response = False
+            async def hello_inner(scope, receive, send):
+                return await make_inner(srv_seed, bid)(scope, receive, send)
+
+            def with_hello(inner_fn):
+                async def app(scope, receive, send):
+                    if (scope.get("path") or "") == "/secure/hello":
+                        return await hello_inner(scope, receive, send)
+                    return await inner_fn(scope, receive, send)
+                return app
+
+            if have_file_response:
+                async def file_inner(scope, receive, send):
+                    await receive()
+                    from starlette.responses import FileResponse
+                    resp = FileResponse(blob_path, media_type="application/zip")
+                    await resp(scope, receive, send)
+
+                mw_file = transport_http.SecureASGIMiddleware(
+                    with_hello(file_inner), seed_provider=lambda: srv_seed,
+                    require=True,
+                    client_keys_provider=lambda: [cli_pub.hex()])
+                clf = SecureClient(cli_seed, os.path.join(td, "trust_file.json"))
+                clf._http = AsgiHttp(
+                    mw_file, extensions={"http.response.pathsend": {}})
+                rf = clf.get("http://127.0.0.1:8000/chain/block/2")
+                check("FileResponse behind the sealed channel keeps its body",
+                      rf.status_code == 200 and rf.content == blob,
+                      (rf.status_code, len(rf.content), len(blob)))
+                # The inner app must not see the pathsend extension: with it
+                # FileResponse would skip http.response.body entirely.
+                seen_ext = {}
+
+                async def ext_inner(scope, receive, send):
+                    await receive()
+                    seen_ext.update(scope.get("extensions") or {})
+                    await send({"type": "http.response.start", "status": 200,
+                                "headers": []})
+                    await send({"type": "http.response.body", "body": b"ok"})
+
+                mw_ext = transport_http.SecureASGIMiddleware(
+                    with_hello(ext_inner), seed_provider=lambda: srv_seed,
+                    require=True,
+                    client_keys_provider=lambda: [cli_pub.hex()])
+                cle = SecureClient(cli_seed, os.path.join(td, "trust_ext.json"))
+                cle._http = AsgiHttp(
+                    mw_ext, extensions={"http.response.pathsend": {}})
+                cle.get("http://127.0.0.1:8000/chain/block/2")
+                check("the inner scope hides http.response.pathsend",
+                      "http.response.pathsend" not in seen_ext, seen_ext)
+
+            async def raw_pathsend_inner(scope, receive, send):
+                await receive()
+                await send({"type": "http.response.start", "status": 200,
+                            "headers": [(b"content-type", b"application/zip")]})
+                await send({"type": "http.response.pathsend",
+                            "path": blob_path})
+
+            mw_raw = transport_http.SecureASGIMiddleware(
+                with_hello(raw_pathsend_inner), seed_provider=lambda: srv_seed,
+                require=True, client_keys_provider=lambda: [cli_pub.hex()])
+            clr = SecureClient(cli_seed, os.path.join(td, "trust_raw.json"))
+            clr._http = AsgiHttp(
+                mw_raw, extensions={"http.response.pathsend": {}})
+            rr = clr.get("http://127.0.0.1:8000/chain/block/2")
+            check("a raw pathsend message is read defensively",
+                  rr.status_code == 200 and rr.content == blob,
+                  (rr.status_code, len(rr.content)))
+            saved_max = transport_http.RESPONSE_MAX_BYTES
+            try:
+                transport_http.RESPONSE_MAX_BYTES = 64
+                clr2 = SecureClient(cli_seed, os.path.join(td, "trust_raw2.json"))
+                clr2._http = AsgiHttp(
+                    mw_raw, extensions={"http.response.pathsend": {}})
+                rbig = clr2.get("http://127.0.0.1:8000/chain/block/2")
+                check("a pathsend file over the response cap is a 413",
+                      rbig.status_code == 413, rbig.status_code)
+            finally:
+                transport_http.RESPONSE_MAX_BYTES = saved_max
+
+        print("--- 11. admin secure_clients: validate, persist, live apply ---")
+        import re as _re_mod  # noqa: F401
+        k_old = "b" * 64
+        k_env = "c" * 64
+        k_new = "a" * 64
+        persisted = []
+        ctx_cfg = {"secure_clients": [k_old]}
+        admin_routes._CTX = SimpleNamespace(
+            cfg=ctx_cfg, tr=lambda s: s,
+            trf=lambda s, **k: (s % k) if k else s,
+            persist_config=lambda key, value: persisted.append((key, list(value))),
+            secure_client_env=lambda: [k_env])
+
+        def raises(fn, *a, **kw):
+            try:
+                fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                return getattr(e, "status_code", None), str(getattr(e, "detail", e))
+            return None, None
+
+        view = admin_routes.admin_secure_clients()
+        check("GET lists local and env keys",
+              view.get("local") == [k_old] and view.get("env") == [k_env]
+              and view.get("keys") == sorted([k_old, k_env]), view)
+        out = admin_routes.admin_secure_clients_add(
+            SimpleNamespace(key="  " + "A" * 64 + "  "))
+        check("a valid key is trimmed/lower-cased and added live",
+              out.get("local") == [k_old, k_new]
+              and ctx_cfg["secure_clients"] == [k_old, k_new], out)
+        check("the change is persisted as secure_clients",
+              persisted and persisted[-1] == ("secure_clients", [k_old, k_new]),
+              persisted)
+        st, detail = raises(admin_routes.admin_secure_clients_add,
+                            SimpleNamespace(key=k_new))
+        check("a duplicate key is an explicit 409", st == 409, (st, detail))
+        st, detail = raises(admin_routes.admin_secure_clients_add,
+                            SimpleNamespace(key=k_env))
+        check("a key from the environment is refused as duplicate",
+              st == 409, (st, detail))
+        for bad_key in ("xyz", "a" * 63, "g" * 64, "a" * 65, ""):
+            st, detail = raises(admin_routes.admin_secure_clients_add,
+                                SimpleNamespace(key=bad_key))
+            check("an invalid key is a 400: %r" % (bad_key[:8],),
+                  st == 400, (st, detail))
+        check("invalid and duplicate attempts did not change the list",
+              ctx_cfg["secure_clients"] == [k_old, k_new], ctx_cfg)
+        st, detail = raises(admin_routes.admin_secure_clients_remove, k_env)
+        check("an environment key cannot be removed here", st == 409, (st, detail))
+        st, detail = raises(admin_routes.admin_secure_clients_remove, "d" * 64)
+        check("removing an absent key is a 404", st == 404, (st, detail))
+        out = admin_routes.admin_secure_clients_remove(k_new)
+        check("a local key is removed live and persisted",
+              out.get("local") == [k_old]
+              and ctx_cfg["secure_clients"] == [k_old]
+              and persisted[-1] == ("secure_clients", [k_old]), (out, persisted))
+
+        # Live effect on the middleware: the provider reads the same CONFIG
+        # and the client presents its own X25519 public key (cli_pub).
+        key_live = cli_pub.hex()
+        admin_routes.admin_secure_clients_add(SimpleNamespace(key=key_live))
+        calls2 = []
+        mw_live = transport_http.SecureASGIMiddleware(
+            make_inner(srv_seed, bid, calls2), seed_provider=lambda: srv_seed,
+            require=True, client_keys_provider=lambda: ctx_cfg["secure_clients"])
+        with tempfile.TemporaryDirectory() as td_live:
+            cl_live = SecureClient(cli_seed, os.path.join(td_live, "trust_live.json"))
+            cl_live._http = AsgiHttp(mw_live)
+            r_live = cl_live.get("http://127.0.0.1:8000/chain/header/2")
+            check("the added key already passes as an exchange client",
+                  r_live.status_code == 200
+                  and calls2[-1][4] == "exchange:" + key_live, (r_live.status_code, calls2[-1:]))
+            admin_routes.admin_secure_clients_remove(key_live)
+            calls2.clear()
+            r_after = cl_live.get("http://127.0.0.1:8000/chain/header/2")
+            check("a removed key loses the exchange bucket at once",
+                  r_after.status_code == 200 and calls2
+                  and calls2[-1][4] is None, (r_after.status_code, calls2[-1:]))
 
     finally:
         chain_routes._CTX = saved_ctx

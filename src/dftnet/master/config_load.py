@@ -45,6 +45,11 @@ def normalize_client_keys(entries) -> list[str]:
     return out
 
 
+def env_client_keys() -> list[str]:
+    """Trusted client keys from MASTER_SECURE_CLIENTS (environment)."""
+    return normalize_client_keys(os.environ.get("MASTER_SECURE_CLIENTS", ""))
+
+
 def _require(cfg, keys):
     """Node settings without which the master must not start."""
     for key in keys:

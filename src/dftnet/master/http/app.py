@@ -64,3 +64,9 @@ class PasswordChange(BaseModel):
 
     old: str
     new: str
+
+
+class SecureClientKey(BaseModel):
+    """Body of POST /admin/secure-clients: one X25519 public key (64 hex)."""
+
+    key: str

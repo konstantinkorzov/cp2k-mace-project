@@ -300,6 +300,28 @@
         </div>
       </div>
 
+      <div class="card" id="secure-clients-card">
+        <h2><%= T("Trusted client keys (secure_clients)") %></h2>
+        <p class="muted" style="margin:2px 0 8px">
+          <%= T("X25519 public keys (64 hex) of panels/exchangers allowed to call the master over the sealed channel: read-only routes, a known-sender replay share and their own byte budget. A key added while the master runs applies at once; with the master stopped it is saved in results/config.local.json and applies at the next start. Keys from MASTER_SECURE_CLIENTS (environment) are shown as env and cannot be removed here.") %>
+        </p>
+        <div id="secure-clients-list" class="muted"><%= T("press Refresh keys") %></div>
+        <div class="row" style="margin-top:8px">
+          <div style="flex:1 1 auto">
+            <input type="text" id="secure-client-key" spellcheck="false" autocomplete="off"
+                   placeholder="<%= T("64 hex X25519 public key") %>" />
+          </div>
+          <div style="flex:0 0 auto">
+            <button class="btn secondary" id="btn-secure-client-add"><%= T("Add key") %></button>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn secondary" id="btn-secure-clients-refresh"><%= T("Refresh keys") %></button>
+          <span class="muted" id="secure-clients-state"></span>
+          <span class="muted" id="secure-clients-msg"></span>
+        </div>
+      </div>
+
       <div class="card">
         <h2><%= T("Competing branches") %></h2>
         <p class="muted" style="margin:2px 0 8px">
@@ -814,7 +836,7 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
-    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshMasterNodeKey(); refreshWorkerTrust(); refreshMasterCp2k(); }
+    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshMasterNodeKey(); refreshWorkerTrust(); refreshSecureClients(); refreshMasterCp2k(); }
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
@@ -1927,6 +1949,100 @@ function renderWorkerTrust() {
     </div>`).join('');
 }
 
+/* ==================== trusted client keys (secure_clients) ==================== */
+
+let secureClientsState = { keys: [], local: [], env: [], live: false };
+
+async function refreshSecureClients() {
+  const box = $('#secure-clients-list');
+  if (!box) return;
+  const data = await api('/api/master/secure-clients?port='
+    + encodeURIComponent(localMasterPort()));
+  if (!data || !data.ok) {
+    box.innerHTML = '<span class="muted">'
+      + esc((data && data.error) || t('master did not answer')) + '</span>';
+    return;
+  }
+  secureClientsState = data;
+  renderSecureClients();
+}
+
+function renderSecureClients() {
+  const box = $('#secure-clients-list');
+  const state = $('#secure-clients-state');
+  if (!box) return;
+  const env = new Set(secureClientsState.env || []);
+  const keys = secureClientsState.keys || [];
+  if (!keys.length) {
+    box.innerHTML = '<span class="muted">' + t('no trusted client keys') + '</span>';
+  } else {
+    box.innerHTML = keys.map((key) => `
+      <div class="check-row">
+        <span class="mono" style="flex:1 1 auto; min-width:0; word-break:break-all" title="${esc(key)}">${esc(String(key).slice(0, 16))}...${esc(String(key).slice(-8))}</span>
+        ${env.has(key)
+          ? `<span class="pill off">${esc(t('env'))}</span>`
+          : `<button class="icon-btn" data-secure-client-del="${esc(key)}" title="${esc(t('remove key'))}" aria-label="${esc(t('remove key'))}">x</button>`}
+      </div>`).join('');
+  }
+  if (state) {
+    state.textContent = secureClientsState.live
+      ? t('applied to the running master')
+      : t('master is stopped: saved keys apply at the next start');
+  }
+}
+
+$('#btn-secure-clients-refresh').addEventListener('click', refreshSecureClients);
+
+$('#btn-secure-client-add').addEventListener('click', async () => {
+  const input = $('#secure-client-key');
+  const msg = $('#secure-clients-msg');
+  const key = String((input && input.value) || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(key)) {
+    if (msg) msg.innerHTML = '<span class="err">'
+      + esc(t('a public key must be exactly 64 hex characters')) + '</span>';
+    return;
+  }
+  const r = await api('/api/master/secure-clients',
+    { key, port: localMasterPort() });
+  if (r && r.ok) {
+    if (input) input.value = '';
+    secureClientsState = r;
+    renderSecureClients();
+    if (msg) msg.innerHTML = '<span class="ok">' + esc(r.live
+      ? t('the key is added and active on the running master')
+      : t('saved to results/config.local.json - applies at the next master start')) + '</span>';
+  } else if (msg) {
+    msg.innerHTML = '<span class="err">'
+      + esc((r && r.error) || t('could not add the key')) + '</span>';
+  }
+});
+
+const secureClientsListEl = $('#secure-clients-list');
+if (secureClientsListEl) {
+  secureClientsListEl.addEventListener('click', async (ev) => {
+    const btn = (ev && ev.target && ev.target.closest)
+      ? ev.target.closest('[data-secure-client-del]') : null;
+    if (!btn) return;
+    const key = btn.getAttribute('data-secure-client-del');
+    if (!confirm(t('Remove this trusted client key?'))) return;
+    btn.disabled = true;
+    const r = await api('/api/master/secure-clients/remove',
+      { key, port: localMasterPort() });
+    const msg = $('#secure-clients-msg');
+    if (r && r.ok) {
+      secureClientsState = r;
+      renderSecureClients();
+      if (msg) msg.innerHTML = '<span class="ok">' + esc(r.live
+        ? t('the key is removed and rejected at once')
+        : t('key removed from results/config.local.json')) + '</span>';
+    } else {
+      btn.disabled = false;
+      if (msg) msg.innerHTML = '<span class="err">'
+        + esc((r && r.error) || t('could not remove the key')) + '</span>';
+    }
+  });
+}
+
 async function onRefreshKeys() {
   const msg = $('#trust-msg');
   const targets = [];
@@ -1962,6 +2078,7 @@ async function onRefreshKeys() {
   }
   await refreshMasterTrustAll();
   await refreshMasterNodeKey();
+  await refreshSecureClients();
   await refreshWorkerTrust();
   if (msg) {
     msg.textContent = t('keys refreshed') + ': ' + t('keys updated') + ' ' + updated

@@ -332,9 +332,7 @@ def _secure_client_keys() -> list[str]:
     keys = []
     if isinstance(CONFIG, dict):
         keys.extend(config_load.normalize_client_keys(CONFIG.get("secure_clients")))
-    env = os.environ.get("MASTER_SECURE_CLIENTS", "")
-    if env:
-        keys.extend(config_load.normalize_client_keys(env))
+    keys.extend(config_load.env_client_keys())
     return config_load.normalize_client_keys(keys)
 
 
@@ -1038,7 +1036,7 @@ admin_routes.use(admin_routes.AdminContext(
                                               secure=secure),
     peer_client=_peer_client,
     forget_peer=_forget_peer_settings,
-    node_keys=_node_keys_info,
+    node_keys=_node_keys_info, secure_client_env=config_load.env_client_keys,
     catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
