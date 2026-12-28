@@ -23,8 +23,6 @@ import json
 import os
 import sys
 
-import requests
-
 from .. import chain
 from ..chain import finality
 from ..core import durable, money
@@ -33,6 +31,7 @@ from ..protocol import crypto
 from . import file as wallet_file
 from . import settings as wallet_settings
 from . import store as wallet_store
+from . import transport as wallet_transport
 from .scan import _scan  # noqa: F401 - the CLI/test surface keeps wallet._scan
 from .views import (  # noqa: F401 - re-exported for the CLI dispatcher and tests
     show,
@@ -223,7 +222,9 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
     for url in masters:
         url = str(url).rstrip("/")
         try:
-            r = requests.post(url + "/tx/submit", json={"tx": tx}, timeout=30)
+            r = wallet_transport.post(url + "/tx/submit", json={"tx": tx},
+                                      timeout=30,
+                                      root=os.path.dirname(element_dir))
             body = r.json()
         except Exception as e:  # noqa: BLE001
             errors.append(f"{url}: {e}")

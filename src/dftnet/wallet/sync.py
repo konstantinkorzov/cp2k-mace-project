@@ -21,11 +21,10 @@ from __future__ import annotations
 import os
 import shutil
 
-import requests
-
 from .. import chain as chain_mod
 from ..core import durable
 from ..core import log as applog
+from . import transport as wallet_transport
 
 VIEW_DIR = ".wallet/chain"
 HTTP_TIMEOUT = 4
@@ -38,11 +37,11 @@ def view_dir(root: str, system: str) -> str:
     return os.path.join(root, VIEW_DIR, system)
 
 
-def _master_height(url: str, system: str) -> dict:
+def _master_height(url: str, system: str, root: str | None = None) -> dict:
     """{height, forkid} of a master that serves THIS system; {} otherwise."""
     try:
-        r = requests.get(str(url).rstrip("/") + "/chain/height",
-                         timeout=HTTP_TIMEOUT)
+        r = wallet_transport.get(str(url).rstrip("/") + "/chain/height",
+                                 timeout=HTTP_TIMEOUT, root=root)
         if r.status_code != 200:
             return {}
         info = r.json() or {}
@@ -56,11 +55,12 @@ def _master_height(url: str, system: str) -> dict:
         return {}
 
 
-def _fetch_block(url: str, seq: int) -> bytes:
+def _fetch_block(url: str, seq: int, root: str | None = None) -> bytes:
     """One block zip from a master; b"" when it cannot be had."""
     try:
-        r = requests.get(f"{str(url).rstrip('/')}/chain/block/{int(seq)}",
-                         timeout=HTTP_TIMEOUT * 3)
+        r = wallet_transport.get(
+            f"{str(url).rstrip('/')}/chain/block/{int(seq)}",
+            timeout=HTTP_TIMEOUT * 3, root=root)
         if r.status_code != 200:
             return b""
         return r.content or b""
@@ -140,11 +140,12 @@ def _seed_from_local(where: str, local_by_seq: dict, upto: int) -> int:
     return linked
 
 
-def _master_header(url: str, seq: int) -> dict:
+def _master_header(url: str, seq: int, root: str | None = None) -> dict:
     """Block id of one height at a master; {} when it is not served."""
     try:
-        r = requests.get(f"{str(url).rstrip('/')}/chain/header/{int(seq)}",
-                         timeout=HTTP_TIMEOUT)
+        r = wallet_transport.get(
+            f"{str(url).rstrip('/')}/chain/header/{int(seq)}",
+            timeout=HTTP_TIMEOUT, root=root)
         if r.status_code != 200:
             return {}
         data = r.json() or {}
@@ -164,23 +165,25 @@ def _clean_prefix(blocks: list[dict]) -> bool:
     return [int(b["seq"]) for b in blocks] == list(range(1, len(blocks) + 1))
 
 
-def _prefix_matches(blocks: list[dict], source: str, target_height: int) -> bool:
+def _prefix_matches(blocks: list[dict], source: str, target_height: int,
+                    root: str | None = None) -> bool:
     """Is this chain the target master's chain up to its available height?"""
     if not blocks or not _clean_prefix(blocks):
         return False
     check = min(len(blocks), int(target_height))
     if check < 1:
         return False
-    want = str(_master_header(source, check).get("block_id") or "")
+    want = str(_master_header(source, check, root).get("block_id") or "")
     if not want:
-        want = str(_header_of(_fetch_block(source, check)).get("block_id") or "")
+        want = str(
+            _header_of(_fetch_block(source, check, root)).get("block_id") or "")
     if not want:
         return False
     return str(blocks[check - 1].get("block_id") or "") == want
 
 
 def _local_prefix(local_by_seq: dict, source: str,
-                  target_height: int) -> bool:
+                  target_height: int, root: str | None = None) -> bool:
     """May the local chain be hardlinked in as the target's prefix?"""
     if not local_by_seq:
         return False
@@ -188,7 +191,7 @@ def _local_prefix(local_by_seq: dict, source: str,
     if seqs != list(range(1, len(seqs) + 1)):
         return False
     blocks = [local_by_seq[s] for s in seqs]
-    return _prefix_matches(blocks, source, target_height)
+    return _prefix_matches(blocks, source, target_height, root)
 
 
 def ensure_view(root: str, system: str, masters, *,
@@ -209,7 +212,8 @@ def ensure_view(root: str, system: str, masters, *,
     targets = []
     if urls:
         with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
-            infos = list(ex.map(lambda u: _master_height(u, system), urls))
+            infos = list(ex.map(
+                lambda u: _master_height(u, system, root), urls))
         for url, info in zip(urls, infos):
             if info:
                 targets.append((int(info["height"]), info.get("forkid"), url))
@@ -251,7 +255,7 @@ def ensure_view(root: str, system: str, masters, *,
     view_ok = False
     view_height = 0
     if view_blocks:
-        if _prefix_matches(view_blocks, source, target_height):
+        if _prefix_matches(view_blocks, source, target_height, root):
             view_ok = True
             view_height = len(view_blocks)
         else:
@@ -276,7 +280,7 @@ def ensure_view(root: str, system: str, masters, *,
     height = int(target_height)
     have = _blocks_in(where)
     linked = 0
-    if not have and _local_prefix(local_by_seq, source, target_height):
+    if not have and _local_prefix(local_by_seq, source, target_height, root):
         linked = _seed_from_local(where, local_by_seq,
                                   min(local_height, target_height))
         have = _blocks_in(where)
@@ -293,7 +297,7 @@ def ensure_view(root: str, system: str, masters, *,
     rebuilt = False
     seq = head_seq + 1
     while seq <= height and fetched < max(1, int(max_new)):
-        data = _fetch_block(source, seq)
+        data = _fetch_block(source, seq, root)
         if not data:
             return {"ok": False, "dir": where, "height": head_seq,
                     "fetched": fetched, "linked": linked,

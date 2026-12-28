@@ -21,6 +21,8 @@ import re
 import sys
 import tempfile
 
+import requests
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
 
@@ -107,8 +109,8 @@ def main():
         fork = chain.forkid(remote)
         master = "http://master:8000"
 
-        saved = sync.requests.get
-        sync.requests.get = fake_get_factory(paths, 3, forkid=fork)
+        saved = requests.get
+        requests.get = fake_get_factory(paths, 3, forkid=fork)
         try:
             print("--- 1. an empty view is filled from the master")
             root = os.path.join(tmp, "results")
@@ -193,7 +195,7 @@ def main():
                   rebuilt.get("linked") == 0, rebuilt.get("linked"))
 
             print("--- 3. no master: the cached view stays, no view = fallback")
-            sync.requests.get = fake_get_factory({}, None)
+            requests.get = fake_get_factory({}, None)
             cached = sync.ensure_view(root, "Cu", [master])
             check("a cached view is used without a master",
                   cached.get("ok") is True and cached.get("height") == 3, cached)
@@ -206,7 +208,7 @@ def main():
             check("an unanswered master is not an error to crash on",
                   other.get("ok") is False and other.get("reason"), other)
         finally:
-            sync.requests.get = saved
+            requests.get = saved
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

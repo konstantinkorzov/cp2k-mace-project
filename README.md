@@ -620,6 +620,20 @@ python3 src/worker/worker-cli.py --results-dir results trust rekey \
     --url http://host:8000 --confirm
 ```
 
+**Sealed channel of the wallet (X25519 + TOFU).** The wallet reads masters
+through the same sealed envelope as workers and peers: its own X25519 node key
+lives in `results/node/wallet.json` (0600, not derived from a wallet seed) and
+each master's key is remembered on first contact in `results/wallet_trust.json`
+(TOFU, like `known_hosts`). A changed master key is refused (`SecureError`),
+never downgraded to plaintext; to re-pin, delete the entry from
+`wallet_trust.json` or put the master's key from `/admin/node-keys` (its
+`x25519:...` fingerprint is shown on the panel's Node keys card). The very first
+contact is TOFU: compare the master fingerprint out-of-band when first-use MITM
+matters. A master without `/secure/hello` (old build, 404/405/501) is read in
+plaintext until a pin exists; once pinned, no downgrade is possible.
+`webwallet.py info` returns the `transport` block (`sealed`, `trust_file`,
+`node_key_file`, `pins`).
+
 ### wallet.py / webwallet.py
 
 ```bash

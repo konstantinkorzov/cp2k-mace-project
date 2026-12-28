@@ -19,8 +19,6 @@ import os
 import re
 import sys
 
-import requests
-
 from .. import chain
 from ..chain import finality
 from ..core import money
@@ -29,6 +27,7 @@ from . import file as wallet_file
 from . import settings as wallet_settings
 from . import store as wallet_store
 from . import sync as chain_sync
+from . import transport as wallet_transport
 from .core import _element
 from .remote import _masters_info, _mempool, _mempool_rows, locked_utxos
 from .scan import (
@@ -256,8 +255,8 @@ def collect(root: str, name: str, password: str, confirmations: int,
     with ThreadPoolExecutor(max_workers=2) as pool:
         mempool_f = pool.submit(_mempool, masters, element,
                                 chain.forkid(chain_dir),
-                                _mempool_cache(root))
-        masters_f = pool.submit(_masters_info, masters, element)
+                                _mempool_cache(root), root)
+        masters_f = pool.submit(_masters_info, masters, element, root)
         mempool = mempool_f.result()
         masters_report = masters_f.result()
     if mempool:
@@ -343,6 +342,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
             "masters": masters_report,
             "mempool_count": len(mempool),
             "sync": sync_report,
+            "transport": wallet_transport.info(root),
             "dft_finality": fin_info,
             "warnings": _unique_warnings(warnings)}
 
@@ -381,7 +381,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
 
     # not found in blocks - look in the mempools of known masters
     for tid, tx in _mempool(masters, element, chain.forkid(chain_dir),
-                            _mempool_cache(root)).items():
+                            _mempool_cache(root), root).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
             payload["element"] = element
@@ -395,7 +395,8 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
 
 
 def _submit_to_masters(masters: list[str], tx: dict,
-                       timeout: float = 15.0) -> tuple[list[str], list[dict]]:
+                       timeout: float = 15.0,
+                       root: str | None = None) -> tuple[list[str], list[dict]]:
     """POST one transaction to every master at once (bounded wall time).
 
     The panel's "send to all" list may contain dead addresses: sequential 30 s
@@ -411,7 +412,8 @@ def _submit_to_masters(masters: list[str], tx: dict,
 
     def one(url: str) -> tuple[dict, bool]:
         try:
-            r = requests.post(url + "/tx/submit", json={"tx": tx}, timeout=timeout)
+            r = wallet_transport.post(url + "/tx/submit", json={"tx": tx},
+                                      timeout=timeout, root=root)
         except Exception as e:  # noqa: BLE001 - a dead master is not a refusal
             return {"url": url, "error": str(e)}, False
         try:
@@ -483,7 +485,7 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
                                      fee=fee, confirmations=confirmations,
                                      exclude=locked_utxos(
                                          masters, element, chain_dir,
-                                         _mempool_cache(root)),
+                                         _mempool_cache(root), root),
                                      to_policy=policy, secrets=secrets,
                                      include=spend,
                                      max_utxo_height=max_utxo_height)
@@ -494,7 +496,7 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
                          (", or awaiting local CP2K verification"
                           if finality_policy == "block" else "") + ")"}
 
-    accepted_by, attempts = _submit_to_masters(masters, tx)
+    accepted_by, attempts = _submit_to_masters(masters, tx, root=root)
 
     answer = {"ok": bool(accepted_by), "txid": tx["txid"], "tx": tx,
               "accepted_by": accepted_by, "attempts": attempts,

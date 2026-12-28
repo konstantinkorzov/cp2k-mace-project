@@ -19,6 +19,8 @@ import tempfile
 import threading
 import time
 
+import requests
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
 
@@ -77,8 +79,8 @@ def test_remote_mempool():
             return _Resp(200, {"txid": tx["txid"], "tx": tx})
         return _Resp(404, {})
 
-    saved = remote.requests.get
-    remote.requests.get = fake_get
+    saved = requests.get
+    requests.get = fake_get
     try:
         with tempfile.TemporaryDirectory() as tmp:
             cache = os.path.join(tmp, "wallet", "mempool.json")
@@ -92,7 +94,7 @@ def test_remote_mempool():
             check("the public id list is asked every poll",
                   calls["list"] == 2, calls)
     finally:
-        remote.requests.get = saved
+        requests.get = saved
 
 
 def test_remote_bodies_parallel():
@@ -117,8 +119,8 @@ def test_remote_bodies_parallel():
                                       "inputs": [], "outputs": []}})
         return _Resp(404, {})
 
-    saved = remote.requests.get
-    remote.requests.get = fake_get
+    saved = requests.get
+    requests.get = fake_get
     try:
         t0 = time.monotonic()
         cache = {}
@@ -132,20 +134,20 @@ def test_remote_bodies_parallel():
         check("parallel fetch stays below sequential time",
               elapsed < 0.8, round(elapsed, 3))
     finally:
-        remote.requests.get = saved
+        requests.get = saved
 
 
 def test_hostile_mempool():
     """A hostile/broken master mempool answer must not crash the wallet view."""
     print("\n--- hostile mempool responses are ignored ---")
-    saved = remote.requests.get
+    saved = requests.get
     try:
         def fake_get(url, timeout=None, **_kw):
             if url.endswith("/tx/mempool?full=1"):
                 return _Resp(200, {"txs": "not-a-list", "txids": {"x": 1}})
             return _Resp(404, {})
 
-        remote.requests.get = fake_get
+        requests.get = fake_get
         got = remote._mempool(["http://evil:8000"], "Cu", None)
         check("non-dict/non-list mempool payload is ignored", got == {}, got)
 
@@ -159,11 +161,11 @@ def test_hostile_mempool():
                 ]})
             return _Resp(404, {})
 
-        remote.requests.get = fake_bad_tx
+        requests.get = fake_bad_tx
         got2 = remote._mempool(["http://evil:8000"], "Cu", None)
         check("malformed mempool transactions are dropped", got2 == {}, got2)
     finally:
-        remote.requests.get = saved
+        requests.get = saved
     bad = {"t": {"inputs": "bad", "outputs": [None]}}
     try:
         rows = remote._mempool_rows(bad, {}, set())

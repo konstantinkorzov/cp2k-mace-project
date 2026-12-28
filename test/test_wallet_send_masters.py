@@ -13,6 +13,8 @@ import os
 import sys
 import threading
 
+import requests
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
@@ -44,7 +46,11 @@ class Resp:
 
 def main():
     print("--- 1. accepted masters are reported even when others are dead ---")
-    saved = wallet_web.requests.post
+    # The wallet probes /secure/hello first; a legacy master answers 404 and
+    # is read over plaintext (this test is about the POST fan-out).
+    saved_get = requests.get
+    requests.get = lambda url, timeout=None: Resp(404, {})
+    saved = requests.post
     seen = []
     try:
         def fake_post(url, json=None, timeout=None):
@@ -59,7 +65,7 @@ def main():
                 return Resp(429, {"status": "busy"}, text="slow")
             raise ConnectionError("connection refused")
 
-        wallet_web.requests.post = fake_post
+        requests.post = fake_post
         tx = {"txid": "aa" * 32}
         accepted, attempts = wallet_web._submit_to_masters(
             ["http://good1:8000/", "http://good2:8000", "http://busy:8000",
@@ -94,7 +100,7 @@ def main():
                 return Resp(200, {"status": "accepted"})
             return Resp(200, {"status": "accepted"})
 
-        wallet_web.requests.post = slow_post
+        requests.post = slow_post
         accepted, attempts = wallet_web._submit_to_masters(
             ["http://slow1:8000", "http://slow2:8000"], tx)
         check("both slow masters were in flight at the same time",
@@ -106,7 +112,8 @@ def main():
         check("empty list gives empty results",
               accepted == [] and attempts == [], (accepted, attempts))
     finally:
-        wallet_web.requests.post = saved
+        requests.post = saved
+        requests.get = saved_get
 
     print(f"\nTOTAL={TOTAL} FAILED={FAILED}")
     return 0 if FAILED == 0 else 1

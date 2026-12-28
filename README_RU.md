@@ -607,6 +607,19 @@ python3 src/worker/worker-cli.py --results-dir results trust rekey \
     --url http://host:8000 --confirm
 ```
 
+**Защищённый канал кошелька (X25519 + TOFU).** Кошелёк читает мастеров через
+тот же sealed-конверт, что воркеры и пиры: собственный X25519-ключ узла — в
+`results/node/wallet.json` (0600, не выводится из seed кошелька), ключ каждого
+мастера запоминается при первом контакте в `results/wallet_trust.json` (TOFU,
+как `known_hosts`). Смена ключа мастера — отказ (`SecureError`), без отката в
+plaintext; для перепина удалите запись из `wallet_trust.json` или впишите ключ
+из `/admin/node-keys` (отпечаток `x25519:...` в панели, карточка Node keys).
+Самый первый контакт — TOFU: сверьте отпечаток мастера вне канала, если важна
+защита от MITM на первом обращении. Мастер без `/secure/hello` (старая сборка,
+404/405/501) читается по plaintext до появления пина; как только пин есть,
+даунгрейд невозможен. `webwallet.py info` отдаёт блок `transport` (`sealed`,
+`trust_file`, `node_key_file`, `pins`).
+
 ### wallet.py / webwallet.py
 
 ```bash

@@ -38,12 +38,12 @@ class IdentityError(RuntimeError):
 
 
 def path_for(results_root: str, role: str, name: str | None = None) -> str:
-    """Where the node key of `role` (master / worker) lives.
+    """Where the node key of `role` (master / wallet / worker) lives.
 
-    The master is one per results root; workers are told apart by their name
-    (the same label the panel and the logs use). The name is sanitised for the
-    filesystem and suffixed with a hash, so two names that differ only in
-    punctuation get different files.
+    The master and the wallet are one per results root; workers are told apart
+    by their name (the same label the panel and the logs use). The name is
+    sanitised for the filesystem and suffixed with a hash, so two names that
+    differ only in punctuation get different files.
     """
     role = str(role or "").strip().lower()
     if not ROLE_RE.match(role):
@@ -51,6 +51,8 @@ def path_for(results_root: str, role: str, name: str | None = None) -> str:
     base = os.path.join(results_root, "node")
     if role == "master":
         return os.path.join(base, "master.json")
+    if role == "wallet":
+        return os.path.join(base, "wallet.json")
     label = str(name or role)
     slug = re.sub(r"[^A-Za-z0-9._-]", "_", label)[:40] or "node"
     tag = hashlib.sha256(label.encode("utf-8")).hexdigest()[:8]

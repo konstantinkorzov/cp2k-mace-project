@@ -11,11 +11,10 @@ import math
 import os
 import time
 
-import requests
-
 from .. import chain
 from ..core import durable
 from ..core import log as applog
+from . import transport as wallet_transport
 from .scan import OutputRef
 
 # A remote master hands mempool BODIES to loopback only (`full=1` is a memory
@@ -30,10 +29,10 @@ CACHE_TTL_SEC = 3600
 CACHE_MAX = 256
 
 
-def _master_chain(url: str) -> dict | None:
+def _master_chain(url: str, root: str | None = None) -> dict | None:
     """Element and chain identity of the master, or None if it did not answer."""
     try:
-        r = requests.get(url + "/chain/height", timeout=3)
+        r = wallet_transport.get(url + "/chain/height", timeout=3, root=root)
         if r.status_code != 200:
             return None
         data = r.json() or {}
@@ -43,10 +42,10 @@ def _master_chain(url: str) -> dict | None:
         return None
 
 
-def _fetch_body(url: str, txid: str) -> dict:
+def _fetch_body(url: str, txid: str, root: str | None = None) -> dict:
     """One mempool body by id (public endpoint); {} when it is not there."""
     try:
-        r = requests.get(f"{url}/tx/by-id/{txid}", timeout=3)
+        r = wallet_transport.get(f"{url}/tx/by-id/{txid}", timeout=3, root=root)
         if r.status_code != 200:
             return {}
         tx = (r.json() or {}).get("tx")
@@ -103,7 +102,8 @@ def _save_cache(path: str | None, cache: dict) -> None:
 
 
 def _remote_bodies(url: str, txids, cache: dict,
-                   budget: int, deadline: float | None = None
+                   budget: int, deadline: float | None = None,
+                   root: str | None = None
                    ) -> tuple[list[dict], int]:
     """Bodies of a remote mempool: cached ones, then new ones by id in parallel.
 
@@ -135,7 +135,7 @@ def _remote_bodies(url: str, txids, cache: dict,
     pool = ThreadPoolExecutor(
         max_workers=max(1, min(BODY_FETCH_WORKERS, len(missing))))
     try:
-        futures = {pool.submit(_fetch_body, url, tid): tid
+        futures = {pool.submit(_fetch_body, url, tid, root): tid
                    for tid in missing}
         done, pending = wait(futures, timeout=remaining)
         for fut in done:
@@ -155,7 +155,8 @@ def _remote_bodies(url: str, txids, cache: dict,
 
 
 def _mempool(masters: list[str] | None, element: str | None = None,
-             forkid: str | None = None, cache_path: str | None = None) -> dict:
+             forkid: str | None = None, cache_path: str | None = None,
+             root: str | None = None) -> dict:
     """
     Merged mempool of masters of ONE chain: txid -> tx.
 
@@ -175,7 +176,7 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     # costs one 3 s timeout, not one per master and not an extra mempool
     # timeout after it (the wallet panel has a 20 s command deadline).
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
-        identities = list(ex.map(_master_chain, urls))
+        identities = list(ex.map(lambda u: _master_chain(u, root), urls))
     live: list[str] = []
     for url, remote in zip(urls, identities):
         # An unanswered /chain/height does not prove the mempool endpoint is
@@ -195,7 +196,8 @@ def _mempool(masters: list[str] | None, element: str | None = None,
             # panel next to the master). A remote master answers with txids
             # only, and that is enough: the bodies are fetched by id below, so
             # the wallet does not need a master on ITS host.
-            r = requests.get(url + "/tx/mempool?full=1", timeout=3)
+            r = wallet_transport.get(url + "/tx/mempool?full=1", timeout=3,
+                                     root=root)
             if r.status_code != 200:
                 return [], []
             data = r.json()
@@ -222,7 +224,7 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     for url, (bodies, txids) in zip(live, fetched):
         if not bodies and txids:
             bodies, used = _remote_bodies(url, txids, cache, budget,
-                                          deadline=deadline)
+                                          deadline=deadline, root=root)
             budget -= used
         for tx in bodies:
             clean = _clean_mempool_tx(tx)
@@ -308,7 +310,8 @@ def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
 
 
 def _masters_info(masters: list[str] | None,
-                  element: str | None = None) -> list[dict]:
+                  element: str | None = None,
+                  root: str | None = None) -> list[dict]:
     """Live masters of the selected chain (masters of other elements ignored)."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -318,7 +321,8 @@ def _masters_info(masters: list[str] | None,
 
     def _one(url: str) -> dict:
         try:
-            r = requests.get(url + "/chain/height", timeout=3)
+            r = wallet_transport.get(url + "/chain/height", timeout=3,
+                                     root=root)
             h = r.json() if r.status_code == 200 else None
             if element is not None and h and h.get("element") not in (None, element):
                 return {"skip": True}
@@ -337,11 +341,12 @@ def _masters_info(masters: list[str] | None,
 def locked_utxos(masters: list[str] | None,
                  element: str | None = None,
                  element_dir: str | None = None,
-                 cache_path: str | None = None) -> set[tuple[str, int]]:
+                 cache_path: str | None = None,
+                 root: str | None = None) -> set[tuple[str, int]]:
     """Outputs already spent in mempools: they must not be spent again."""
     locked: set[tuple[str, int]] = set()
     identity = chain.forkid(element_dir) if element_dir else None
-    for tx in _mempool(masters, element, identity, cache_path).values():
+    for tx in _mempool(masters, element, identity, cache_path, root).values():
         try:
             inputs = tx.get("inputs") if isinstance(tx, dict) else None
             if not isinstance(inputs, list):
