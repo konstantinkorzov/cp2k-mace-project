@@ -14,6 +14,7 @@ const update = require('./update');
 const { configJsonText } = require('./config_text');
 const cfgOverlay = require('./config_overlay');
 const knownMasters = require('./known_masters');
+const masterCleanup = require('./master_cleanup');
 
 // ==================== helpers ====================
 
@@ -191,28 +192,103 @@ async function masterInfo(rec) {
     };
 }
 
+function staleMasterHosts(now = Date.now()) {
+    const hosts = new Set();
+    for (const url of knownMasters.stale(knownMasters.load(), now)) {
+        const h = masterCleanup.hostOf(url);
+        if (h) hosts.add(h);
+    }
+    return hosts;
+}
+
+function filterAddresses(list, hosts) {
+    if (!Array.isArray(list) || !hosts || !hosts.size) return list || [];
+    return list.filter((u) => !hosts.has(masterCleanup.hostOf(u)));
+}
+
+/** Hosts still in the recent address book (loopback is always kept). */
+function visibleMasterHosts(now = Date.now()) {
+    const recent = knownMasters.evict(knownMasters.load(), now);
+    return new Set(Object.keys(recent).map(masterCleanup.hostOf)
+        .filter(Boolean));
+}
+
+function filterProcessAddresses(list, recentHosts) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((u) => {
+        const h = masterCleanup.hostOf(u);
+        if (!h || knownMasters.isLocalHost(h)) return true;
+        return recentHosts.has(h);
+    });
+}
+
 async function onOverview(req, res) {
     try {
-        const all = procs.list();
+        const stale = staleMasterHosts();
+        const recent = visibleMasterHosts();
+        const all = procs.list().map((p) => Object.assign({}, p, {
+            masters: filterProcessAddresses(p.masters, recent),
+            peers: filterProcessAddresses(p.peers, recent),
+        }));
         const masters = [];
         for (const rec of all.filter((r) => r.kind === 'master' && r.alive)) {
             try {
-                masters.push(Object.assign({}, rec, { info: await masterInfo(rec) }));
+                const info = await masterInfo(rec);
+                if (info) info.peers = filterAddresses(info.peers, stale);
+                masters.push(Object.assign({}, rec, { info }));
             } catch (e) {
                 masters.push(Object.assign({}, rec, { info: null }));
             }
         }
+        const external = (await procs.discoverMasters(8000, 8010)).map((m) =>
+            Object.assign({}, m, { peers: filterAddresses(m.peers, stale) }));
         res.json({
             ok: true,
             processes: all,
             masters,
-            external: await procs.discoverMasters(8000, 8010),
+            external,
             dirs: procs.knownResultsDirs(),
             root: procs.ROOT,
         });
     } catch (e) {
         bad(res, 500, String(e));
     }
+}
+
+/** Remove addresses from every saved list and tell the live local masters. */
+async function forgetEverywhere(urls) {
+    const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+    if (!list.length) return { changed: [] };
+    const paths = global.paths || {};
+    const root = paths.PROJECT_ROOT || procs.ROOT;
+    const resultsRoot = paths.RESULTS_DIR || path.join(root, 'results');
+    let res = { changed: [] };
+    try {
+        res = masterCleanup.forget(list, {
+            root,
+            resultsRoot,
+            configPath: paths.CONFIG_PATH || path.join(root, 'src', 'config.json'),
+            overlayPath: paths.CONFIG_OVERLAY_PATH
+                || path.join(resultsRoot, 'config.local.json'),
+        });
+        if (res.changed && res.changed.length) {
+            console.log('[network] forgot ' + list.join(', ')
+                + ': ' + res.changed.join(', '));
+        }
+    } catch (e) {
+        console.log('[network] settings cleanup failed:', String(e));
+    }
+    try { procs.forgetAddresses(list); } catch (e) { /* best effort */ }
+    for (const rec of procs.list().filter((r) => r.kind === 'master' && r.alive)) {
+        for (const url of list) {
+            try {
+                await postJson(
+                    `http://127.0.0.1:${rec.port}/admin/peers?url=${encodeURIComponent(url)}`,
+                    null, 'DELETE');
+            } catch (e) { /* the master may be restarting */ }
+        }
+    }
+    return res;
 }
 
 // ---------- Start/stop ----------
@@ -343,6 +419,19 @@ function configuredPeers() {
     }
 }
 
+/** Peer URLs saved by the master (peers.json): tracked even without a master. */
+function storedPeerUrls() {
+    try {
+        const dir = (global.paths && global.paths.RESULTS_DIR)
+            || path.join(procs.ROOT, 'results');
+        const data = JSON.parse(fs.readFileSync(path.join(dir, 'peers.json'), 'utf8'));
+        return Array.isArray(data)
+            ? data.map((u) => String(u).trim()).filter(Boolean) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
 async function onNetwork(req, res) {
     try {
         const found = new Map();      // url -> entry
@@ -372,11 +461,14 @@ async function onNetwork(req, res) {
         // from config.json and the address book of remembered masters. The
         // wallet (and the worker list) must keep working when the master on
         // this host is down - one reachable master anywhere is enough.
-        for (const url of configuredPeers()) {
+        for (const [url, source] of [
+            ...configuredPeers().map((u) => [u, 'config.json']),
+            ...storedPeerUrls().map((u) => [u, 'peers.json']),
+        ]) {
             const clean = normaliseUrl(url);
             if (clean && !found.has(clean)) {
                 found.set(clean, {
-                    url: clean, source: 'config.json', ok: false,
+                    url: clean, source, ok: false,
                     height: null, peers: 0,
                 });
             }
@@ -426,10 +518,20 @@ async function onNetwork(req, res) {
             if (h) { entry.ok = true; entry.height = h.height; }
         }
 
-        // 5. The address book: refresh only what answered, keep the rest.
-        const live = {};
-        for (const [url, entry] of found) if (entry.ok) live[url] = entry;
-        const book = knownMasters.merge(knownMasters.load(), live, Date.now());
+        // 5. The address book: refresh what answered, keep the rest and
+        // count the first failure of an unreachable address. An address that
+        // has been unreachable for two days is forgotten everywhere and is
+        // not returned to the panel or gossiped any more.
+        const nowMs = Date.now();
+        const before = knownMasters.load();
+        const states = {};
+        for (const [url, entry] of found) {
+            states[url] = { ok: Boolean(entry.ok), height: entry.height,
+                source: entry.source };
+        }
+        const book = knownMasters.merge(before, states, nowMs);
+        const staleUrls = knownMasters.stale(before, nowMs)
+            .filter((url) => !Object.prototype.hasOwnProperty.call(book, url));
         for (const [url, rec] of Object.entries(book)) {
             if (found.has(url)) continue;
             found.set(url, {
@@ -441,6 +543,33 @@ async function onNetwork(req, res) {
             knownMasters.save(book);
         } catch (e) {
             console.log('[network] could not write the address book:', String(e));
+        }
+        try {
+            const keepHosts = new Set([...Object.keys(book), ...found.keys()]
+                .map(masterCleanup.hostOf).filter(Boolean));
+            const paths = global.paths || {};
+            const root = paths.PROJECT_ROOT || procs.ROOT;
+            const resultsRoot = paths.RESULTS_DIR || path.join(root, 'results');
+            const pruned = masterCleanup.pruneOrphanPins(
+                { root, resultsRoot }, keepHosts);
+            if (pruned.length) {
+                console.log('[network] pruned orphan trust pins: '
+                    + pruned.join(', '));
+            }
+        } catch (e) { /* orphan pins are cosmetic; never break /api/network */ }
+        if (staleUrls.length) {
+            await forgetEverywhere(staleUrls);
+            const goneHosts = new Set(staleUrls.map(masterCleanup.hostOf)
+                .filter(Boolean));
+            for (const [url, entry] of [...found.entries()]) {
+                if (!entry.ok && goneHosts.has(masterCleanup.hostOf(url))) {
+                    found.delete(url);
+                }
+            }
+            for (const [masterUrl, list] of peerLists.entries()) {
+                peerLists.set(masterUrl,
+                    filterAddresses(list, goneHosts));
+            }
         }
 
         // 6. Gossip (local masters only: adding a peer needs the admin token,
@@ -505,6 +634,7 @@ async function onNetworkForget(req, res) {
         const url = normaliseUrl((req.body || {}).url);
         if (!url) return bad(res, 400, 'url required');
         knownMasters.save(knownMasters.forget(knownMasters.load(), url));
+        await forgetEverywhere([url]);
         res.json({ ok: true });
     } catch (e) {
         bad(res, 500, String(e));
@@ -527,6 +657,11 @@ async function onMasterTrust(req, res) {
         let data = null;
         try { data = JSON.parse(r.body); } catch (e) { data = null; }
         if (r.status === 200 && data) {
+            const stale = staleMasterHosts();
+            if (Array.isArray(data.pins) && stale.size) {
+                data.pins = data.pins.filter(
+                    (pin) => !stale.has(masterCleanup.hostOf(pin.url)));
+            }
             return res.json(Object.assign({ ok: true }, data));
         }
         if (r.status === 404) {
@@ -604,6 +739,11 @@ async function onWorkerTrust(req, res) {
     try {
         const out = await runPython(
             ['src/worker/worker-cli.py', 'trust', 'list'], {}, 15000);
+        const stale = staleMasterHosts();
+        if (out && Array.isArray(out.pins) && stale.size) {
+            out.pins = out.pins.filter(
+                (pin) => !stale.has(masterCleanup.hostOf(pin.url)));
+        }
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));

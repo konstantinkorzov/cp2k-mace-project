@@ -39,6 +39,7 @@ class AdminContext:
     catch_up: Callable
     tr: Callable
     trf: Callable
+    forget_peer: Callable | None = None
 
 
 _CTX: Any = None
@@ -347,6 +348,12 @@ def admin_peer_del(url: str):
              if _CTX.normalize_peer(p) != target]
     _CTX.cfg["peers"] = peers
     _CTX.persist_peers(peers)
+    forget = getattr(_CTX, "forget_peer", None)
+    if callable(forget):
+        try:
+            forget(target)
+        except Exception:  # noqa: BLE001 - cleanup must not break the reply
+            pass
     log.event(f"[Master] - peer {target}", event="admin.peer_removed", peer=target)
     return {"status": "ok", "peers": peers}
 

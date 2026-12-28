@@ -79,6 +79,7 @@ from dftnet.master import (
     state,
     state_quota,
     sync,
+    peer_cleanup,
     template_wiring,
     trusted_masters,
     tx_gossip,
@@ -671,6 +672,22 @@ def _persist_peers(peers: list[str]):
         json.dump(peers, f, ensure_ascii=False, indent=2)
 
 
+def _forget_peer_settings(url: str) -> None:
+    """Drop an unreachable address from every saved list (two-day rule)."""
+    try:
+        res = peer_cleanup.forget_peer(
+            url, CONFIG, config_path=CONFIG_PATH,
+            overlay_path=config_load.overlay_path(RESULTS_ROOT))
+    except Exception as e:  # noqa: BLE001 - cleanup must not break the node
+        log.event(f"[Peer] {url}: settings cleanup failed: {e}",
+                  event="peer.cleanup_failed", level="warn", peer=url)
+        return
+    changed = res.get("changed") or []
+    if changed:
+        log.event(f"[Peer] {url}: removed from {', '.join(changed)}",
+                  event="peer.forgotten_settings", level="info", peer=url)
+
+
 # The head of the node's chain; the live CONFIG object is bound, so
 # --results-dir applied after import is respected.
 LOCAL_HEAD = lambda: chain_mod.local_head(CONFIG["output_dir"])  # noqa: E731
@@ -870,7 +887,8 @@ PEER_LOOP = peerloop.app_loop(
     cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
     bad_peer=_bad_peer, persist_peers=_persist_peers,
     local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake(),  # type: ignore[has-type]
-    pull_tx=TX_PULL.kick, trusted_claims=_kick_trusted_claims)
+    pull_tx=TX_PULL.kick, trusted_claims=_kick_trusted_claims,
+    forget_peer=_forget_peer_settings)
 
 
 # Push sync: send our blocks to peers that are behind (see dftnet.master.push).
@@ -982,6 +1000,7 @@ admin_routes.use(admin_routes.AdminContext(
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
     peer_client=_peer_client,
+    forget_peer=_forget_peer_settings,
     catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,

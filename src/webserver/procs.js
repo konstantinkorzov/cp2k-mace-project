@@ -714,6 +714,39 @@ function resetWorker(id) {
     return { ok: true, pid, working: false, cleared };
 }
 
+function masterHost(raw) {
+    let s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    if (s.startsWith('push:')) s = s.slice(5).trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s;
+    try {
+        return String(new URL(s).hostname || '').toLowerCase();
+    } catch (e) {
+        return s.split(/[:/]/)[0].toLowerCase();
+    }
+}
+
+/** Remove unreachable addresses from every live process record (memory + disk). */
+function forgetAddresses(urls) {
+    const hosts = new Set((Array.isArray(urls) ? urls : [urls])
+        .map(masterHost).filter(Boolean));
+    if (!hosts.size) return false;
+    const gone = (value) => hosts.has(masterHost(value));
+    let changed = false;
+    for (const rec of processes.values()) {
+        for (const key of ['masters', 'peers']) {
+            if (!Array.isArray(rec[key])) continue;
+            const kept = rec[key].filter((u) => !gone(u));
+            if (kept.length !== rec[key].length) {
+                rec[key] = kept;
+                changed = true;
+            }
+        }
+    }
+    if (changed) saveRegistry();
+    return changed;
+}
+
 function publicRecord(rec) {
     return {
         id: rec.id,
@@ -967,6 +1000,7 @@ module.exports = {
     knownResultsDirs,
     latestCp2kLog,
     discoverMasters,
+    forgetAddresses,
     getJson,
     configuredMasterPort,
     pickPort,

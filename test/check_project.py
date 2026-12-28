@@ -339,6 +339,7 @@ def step_offline_tests():
                           ("test_wallet_send_masters.py", 60),
                           ("test_checkpoints.py", 60),
                           ("test_trusted_masters.py", 60),
+                          ("test_peer_cleanup.py", 60),
                           ("test_local_config_overlay.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
@@ -359,7 +360,7 @@ def step_offline_tests():
                   "test_one_master.js", "test_one_mace.js", "test_worker_card.js",
                   "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_getjson.js", "test_known_masters.js",
-                  "test_panel_boot.js",
+                  "test_master_cleanup.js", "test_panel_boot.js",
                   "test_peer_rekey.js", "test_worker_rekey.js",
                   "test_config_text.js", "test_password_auth.js")
     if not shutil.which("node"):

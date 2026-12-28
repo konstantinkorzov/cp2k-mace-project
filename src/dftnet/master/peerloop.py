@@ -11,13 +11,14 @@ Money and blocks are not touched here: a candidate or a new address is only an
 address, and nothing is written to the chain by this module.
 """
 
+import json
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from ..core import log, netpolicy, quarantine
+from ..core import durable, log, netpolicy, quarantine
 from ..transport import seen, selfinfo
 from . import gossip, peer_http
 from . import peers as peer_liveness
@@ -41,9 +42,12 @@ PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
 PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
 PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
 PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
-# A dead peer is quarantined for 300, 600, 1200, 3600, 5200, 10400 s and
-# then removed from the peer list; one answer clears its counter.
+# A dead peer is quarantined with the growing backoff; it is removed only
+# after PEER_DOWN_REMOVE_SEC (two days) of continuous silence. One answer
+# clears both the counter and the downtime timer.
 PEER_QUARANTINE_SCHEDULE = quarantine.NO_RESPONSE_BACKOFF
+PEER_DOWN_REMOVE_SEC = quarantine.REMOVE_AFTER_SEC
+DOWN_FILE = "peer_downtime.json"
 # Shared with the worker master list: the same error texts count as "no answer".
 _NO_RESPONSE_MARKERS = quarantine.NO_RESPONSE_MARKERS
 # How many master addresses are accepted from a worker submission and how often
@@ -74,7 +78,9 @@ class PeerLoop:
                  local_height: Callable[[], int] | None = None,
                  wake_push: Callable[[], None] | None = None,
                  pull_tx: Callable[[], None] | None = None,
-                 trusted_claims: Callable[[], None] | None = None) -> None:
+                 trusted_claims: Callable[[], None] | None = None,
+                 forget_peer: Callable[[str], None] | None = None,
+                 downtime_file: str | None = None) -> None:
         self.cfg = cfg
         self.client = client
         self.secure = secure
@@ -95,6 +101,13 @@ class PeerLoop:
         # only served with the block bytes, so a block accepted from another
         # peer never showed it. Optional, like the other background hooks.
         self.trusted_claims = trusted_claims
+        # Called after a peer is dropped for two days of silence: removes the
+        # address from the other saved lists (config overlay, trust, candidates).
+        self.forget_peer = forget_peer
+        self._downtime_path = downtime_file
+        if self._downtime_path is None and self.cfg.get("results_root"):
+            self._downtime_path = os.path.join(
+                str(self.cfg["results_root"]), DOWN_FILE)
         # Our own address may arrive from gossip in any form; the identity of
         # the peer (its signed hello) settles it. One sweep, then it is gone.
         self._self_checked = False
@@ -139,23 +152,76 @@ class PeerLoop:
     def _is_no_response(message) -> bool:
         return quarantine.is_no_response(message)
 
+    def _down(self) -> dict[str, float]:
+        """First failure time per peer (persisted across restarts)."""
+        down = getattr(self, "_down_since", None)
+        if down is None:
+            down = {}
+            path = getattr(self, "_downtime_path", None)
+            if path:
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        raw = json.load(f)
+                    if isinstance(raw, dict):
+                        for key, value in raw.items():
+                            try:
+                                down[peer_liveness.normalize(str(key))] = float(value)
+                            except (TypeError, ValueError):
+                                continue
+                except (OSError, ValueError):
+                    pass
+            self._down_since = down
+        return down
+
+    def _save_down(self) -> None:
+        path = getattr(self, "_downtime_path", None)
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._down(), f, ensure_ascii=False, indent=2)
+            durable.atomic_replace(tmp, path)
+        except OSError:
+            pass
+
+    def _note_down(self, norm: str, now: float) -> float:
+        """Remember when a peer was first seen failing; return that time."""
+        down = self._down()
+        first = down.get(norm)
+        if first is None:
+            first = float(now)
+            down[norm] = first
+            self._save_down()
+        return float(first)
+
+    def _clear_down(self, norm: str) -> None:
+        down = self._down()
+        if down.pop(norm, None) is not None:
+            self._save_down()
+
     def quarantine_no_response(self, peer: str, why: str = "",
                                now: float | None = None) -> bool:
         """Quarantine a peer that did not answer; True when it is removed.
 
-        The delay grows 300 -> 600 -> 1200 -> 3600 -> 5200 -> 10400 s; after
-        the last round the peer is removed from cfg['peers'] and peers.json.
-        One line per transition keeps the master log quiet.
+        The address is kept for two days: the backoff grows and is capped at
+        the last step until PEER_DOWN_REMOVE_SEC has passed since the first
+        failure (persisted in results/peer_downtime.json across restarts).
+        Only then is it removed from cfg['peers'], peers.json and the other
+        saved address lists through forget_peer.
         """
         now = time.time() if now is None else now
         norm = peer_liveness.normalize(str(peer))
         levels = self._levels()
+        first = self._note_down(norm, now)
+        elapsed = float(now) - float(first)
         level = int(levels.get(norm, 0)) + 1
-        wait = quarantine.backoff_for_level(level, PEER_QUARANTINE_SCHEDULE)
-        if wait is None:
+        if elapsed >= float(PEER_DOWN_REMOVE_SEC):
             levels.pop(norm, None)
             self._fails_map().pop(norm, None)
             self._removed().add(norm)
+            self._clear_down(norm)
             peers = list(self.cfg.get("peers") or [])
             kept = [p for p in peers
                     if peer_liveness.normalize(str(p)) != norm]
@@ -168,6 +234,13 @@ class PeerLoop:
                     except Exception as e:  # noqa: BLE001
                         log.event(f"[Peer] ! peers.json after removal: {e}",
                                   event="peer.persist_failed", level="warn")
+            forget = getattr(self, "forget_peer", None)
+            if callable(forget):
+                try:
+                    forget(norm)
+                except Exception as e:  # noqa: BLE001
+                    log.event(f"[Peer] {norm}: settings cleanup: {e}",
+                              event="peer.cleanup_failed", level="warn")
             try:
                 self.bad_peers.pop(norm, None)
             except (AttributeError, TypeError) as e:
@@ -175,9 +248,17 @@ class PeerLoop:
                           event="peer.quarantine_cleanup", level="debug")
             log.event(
                 f"[Peer] {norm}: did not answer ({str(why or 'no answer')[:120]}) "
-                f"after {level - 1} quarantine round(s) - removed from the peer list",
+                f"for {int(elapsed // 3600)} h - removed from the peer list and settings",
                 event="peer.removed", level="warn", peer=norm)
             return True
+        wait = quarantine.backoff_for_level(level, PEER_QUARANTINE_SCHEDULE)
+        if wait is None:
+            # The ladder ran out before the two days: stay quarantined in its
+            # last step, but not past the removal moment.
+            last = int(PEER_QUARANTINE_SCHEDULE[-1]) if PEER_QUARANTINE_SCHEDULE else 10400
+            remaining = max(60, int(PEER_DOWN_REMOVE_SEC - elapsed))
+            wait = min(last, remaining)
+            level = max(1, len(PEER_QUARANTINE_SCHEDULE))
         levels[norm] = level
         try:
             self.bad_peers.mark(norm, wait)
@@ -185,7 +266,8 @@ class PeerLoop:
             self.bad_peers.mark(norm, float(wait))
         log.event(
             f"[Peer] {norm}: did not answer ({str(why or 'no answer')[:120]}) "
-            f"- quarantine {wait} s (level {level}/{len(PEER_QUARANTINE_SCHEDULE)})",
+            f"- quarantine {wait} s (level {level}/{len(PEER_QUARANTINE_SCHEDULE)}"
+            f", down {int(elapsed // 3600)} h)",
             event="peer.quarantined", level="warn", peer=norm)
         return False
 
@@ -195,6 +277,7 @@ class PeerLoop:
         self.liveness.mark_ok(norm)
         self._fails_map().pop(norm, None)
         self._removed().discard(norm)
+        self._clear_down(norm)
         if self._levels().pop(norm, None):
             log.event(f"[Peer] {norm}: answers again - quarantine cleared",
                       event="peer.recovered", level="info", peer=norm)
@@ -347,6 +430,7 @@ class PeerLoop:
                 else:
                     self.mark_fail(peer)
                     norm = peer_liveness.normalize(peer)
+                    self._note_down(norm, now)
                     fails = self._fails_map().get(norm, 0) + 1
                     self._fails_map()[norm] = fails
                     level = int(self._levels().get(norm, 0))

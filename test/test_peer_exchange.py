@@ -10,6 +10,7 @@ No network. Run: python3 test/test_peer_exchange.py
 """
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -303,12 +304,33 @@ def main():
                       (level, loop._levels(), dict(bad)))
             bad["http://dead:8000"] = time.time() - 1
             loop.ping_peers()
-            check("after the last round the peer is removed and persisted",
+            check("the ladder end keeps the peer quarantined before two days",
+                  "http://dead:8000" in loop.cfg["peers"]
+                  and loop._levels().get("http://dead:8000") == 6
+                  and 0 < bad["http://dead:8000"] - time.time() <= 10400,
+                  (loop.cfg["peers"], loop._levels(), dict(bad)))
+            check("the first failure time is persisted for a restart",
+                  os.path.exists(os.path.join(root, "peer_downtime.json"))
+                  and "http://dead:8000" in loop._down(), loop._down())
+            forgotten = []
+            loop.forget_peer = lambda u: forgotten.append(u)
+            loop._down()["http://dead:8000"] = (
+                time.time() - peerloop.PEER_DOWN_REMOVE_SEC - 1)
+            bad["http://dead:8000"] = time.time() - 1
+            loop.ping_peers()
+            check("after two days of silence the peer is removed and persisted",
                   "http://dead:8000" not in loop.cfg["peers"]
                   and "http://good:8000" in loop.cfg["peers"]
                   and persisted and "http://dead:8000" not in persisted[-1]
-                  and "http://dead:8000" not in bad,
-                  (loop.cfg["peers"], persisted[-1:] if persisted else []))
+                  and "http://dead:8000" not in bad
+                  and forgotten == ["http://dead:8000"],
+                  (loop.cfg["peers"], persisted[-1:] if persisted else [],
+                   forgotten))
+            check("the removed peer leaves the downtime book too",
+                  "http://dead:8000" not in loop._down()
+                  and "http://dead:8000" not in json.load(
+                      open(os.path.join(root, "peer_downtime.json"))),
+                  loop._down())
             check("a removed peer is not re-added by gossip",
                   "http://dead:8000" in loop._removed())
         finally:
