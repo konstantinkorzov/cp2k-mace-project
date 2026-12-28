@@ -167,6 +167,10 @@ class DftStatus:
 
     def cp2k_verified(self, seq: int, block_id: str | None = None) -> bool:
         """Was this exact block verified by CP2K here (not a checkpoint/trust)?"""
+        # The genesis has no DFT result: it is verified by construction, even
+        # if the checkpoint prefix marked it as a trusted-checkpoint record.
+        if int(seq) == 1:
+            return True
         # No status file: the legacy chain was accepted by code that ran CP2K
         # on every block - treat it as verified for the claim.
         if not self.exists:

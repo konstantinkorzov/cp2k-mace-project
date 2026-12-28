@@ -163,6 +163,16 @@ def main():
                   st.cp2k_verified(2, bid) is False)
             check("another block id never matches", st.cp2k_verified(2, "b" * 64)
                   is False)
+            # The genesis has no DFT result: always a valid CP2K claim, even
+            # when the checkpoint prefix marked its record as checkpoint.
+            st.mark(1, "e" * 64, True, source="checkpoint")
+            check("the genesis is a CP2K claim even from a checkpoint record",
+                  st.cp2k_verified(1, "e" * 64) is True
+                  and st.is_trusted(1, "e" * 64) is True,
+                  st.get(1))
+            st.mark(1, "e" * 64, False, source="peer")
+            check("the genesis stays verified without a status record",
+                  st.cp2k_verified(1, "e" * 64) is True, st.get(1))
 
         print("--- 3. fetch_block carries the sender's claim ---")
         bid = "b" * 64
@@ -284,7 +294,7 @@ def main():
         print("--- 5. /chain/block stamps its own CP2K verification ---")
         with tempfile.TemporaryDirectory() as tmp:
             d = os.path.join(tmp, "Cu")
-            blocks, by = make_chain(d, 2)
+            blocks, by = make_chain(d, 3)
             ids = {s: str(b["block_id"]) for s, b in by.items()}
             st = dft_status.DftStatus(d)
             st.mark(2, ids[2], True, source="local")
@@ -295,11 +305,53 @@ def main():
             check("a CP2K-verified block carries the flag with its block id",
                   resp.headers.get("x-cp2k-verified") == ids[2],
                   dict(resp.headers))
+            check("the flag is exactly the block id (no quotes or spaces)",
+                  len(str(resp.headers.get("x-cp2k-verified"))) == 64
+                  and str(resp.headers.get("x-cp2k-verified"))
+                  == str(chain.read_header(by[2]["path"])["block_id"]),
+                  resp.headers.get("x-cp2k-verified"))
+            resp = chain_routes.chain_block(3, None)
+            check("an unverified block has no flag",
+                  "x-cp2k-verified" not in resp.headers,
+                  dict(resp.headers))
+            # Genesis: the checkpoint marks 1 as trusted, yet it is verified.
+            st.mark(1, ids[1], True, source="checkpoint")
+            resp = chain_routes.chain_block(1, None)
+            check("the genesis carries the flag with its own block id",
+                  resp.headers.get("x-cp2k-verified") == ids[1],
+                  dict(resp.headers))
             st.mark(2, ids[2], True, source="checkpoint")
             resp = chain_routes.chain_block(2, None)
             check("a checkpoint-trusted block does not claim CP2K",
                   "x-cp2k-verified" not in resp.headers,
                   dict(resp.headers))
+            st.mark(2, ids[2], True, source="trusted:10.0.0.5")
+            resp = chain_routes.chain_block(2, None)
+            check("a trusted-master block does not claim CP2K",
+                  "x-cp2k-verified" not in resp.headers,
+                  dict(resp.headers))
+            # A legacy chain without dft_status.json claims every block.
+            d_legacy = os.path.join(tmp, "legacy", "Cu")
+            make_chain(d_legacy, 2)
+            legacy_st = dft_status.DftStatus(d_legacy)
+            check("the legacy status file is really absent",
+                  not os.path.exists(legacy_st.path))
+            chain_routes._CTX = SimpleNamespace(
+                cfg={"element": "Cu", "output_dir": d_legacy,
+                     "dft_status": legacy_st},
+                chain=chain)
+            resp = chain_routes.chain_block(2, None)
+            check("a legacy chain without a status file still claims CP2K",
+                  resp.headers.get("x-cp2k-verified") == ids[2],
+                  dict(resp.headers))
+            # The lazy verifier writes mark(..., True, ...) after CP2K, which
+            # is what makes the header appear for an old block.
+            lazy_src = open(os.path.join(
+                ROOT, "src", "dftnet", "master", "lazy_verify.py"),
+                encoding="utf-8").read()
+            check("the lazy verifier marks a block verified after CP2K",
+                  'status.mark(seq, block.get("block_id"), True, source=source)'
+                  in lazy_src, "mark call missing")
 
         print("--- 6. /chain/push forwards the verified parameter ---")
         seen = {}

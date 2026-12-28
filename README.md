@@ -801,8 +801,11 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   IPs of masters whose CP2K claim is trusted locally. A master stamps a block
   it verified with CP2K (`X-CP2K-Verified: <block_id>` on `/chain/block`,
   `verified=<block_id>` on push); a receiver that lists the source IP marks the
-  block verified without running CP2K. Empty by default; local policy, not
-  consensus.
+  block verified without running CP2K. The header is sent only for the exact
+  `block_id` verified by CP2K here (not `checkpoint`/`trusted:*`); the genesis
+  counts as verified and a legacy chain without `dft_status.json` claims its
+  blocks. A reverse proxy in front of port 8000 must pass `X-CP2K-Verified`
+  through. Empty by default; local policy, not consensus.
 - **Transport** is encrypted off loopback: per-node X25519 key in
   `<results>/node/` (not derived from a wallet), X25519 → HKDF-SHA256 →
   AES-256-GCM with AAD and replay window. Keys are pinned on first contact
