@@ -309,6 +309,88 @@ def test_retry_ladder():
         final_dft.existing_wfn = orig_exist
 
 
+def test_legacy_convergence():
+    print("--- legacy final records: MAX_SCF without convergence = failed ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "Cu13_mace_n13_abc.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"scf_converged": False, "scf_steps": None}, f)
+        with open(os.path.join(tmp, "Cu13_mace_n13_abc.out"), "w",
+                  encoding="utf-8") as f:
+            f.write("  199 OT SD       0.80E-01   20.0     3.0E-05   -625.0 -3.0E-06\n"
+                    "  200 OT SD       0.80E-01   20.0     3.0E-05   -625.0 -3.0E-06\n"
+                    " *** SCF run NOT converged ***\n")
+        st = final_dft.legacy_scf_state(tmp, 13)
+        check("the project JSON reports non-convergence",
+              st.get("converged") is False and st.get("steps") == 200, str(st))
+        results = {13: {"final": {"ok": True, "n": 13, "energy_ev": -1.0,
+                                  "elapsed_sec": 3200.0, "scf_steps": 200},
+                        "final_e_per_atom": -1.0}}
+        changed = final_dft.reconcile_final_convergence(
+            results, tmp, log=lambda _s: None)
+        fin = results[13]["final"]
+        check("the legacy ok=True is rewritten to failed",
+              changed == 1 and fin.get("ok") is False
+              and fin.get("scf_converged") is False, str(fin))
+        check("the failure names the step limit",
+              "SCF did not converge (200 steps)" in str(fin.get("error")),
+              str(fin.get("error")))
+        check("the formation energy per atom is dropped",
+              "final_e_per_atom" not in results[13])
+        check("a second pass changes nothing",
+              final_dft.reconcile_final_convergence(
+                  results, tmp, log=lambda _s: None) == 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "Cu12_mace_n12_ok.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"scf_converged": True, "scf_steps": 90}, f)
+        results = {12: {"final": {"ok": True, "n": 12, "elapsed_sec": 2000.0},
+                        "final_e_per_atom": -1.2}}
+        changed = final_dft.reconcile_final_convergence(
+            results, tmp, log=lambda _s: None)
+        fin = results[12]["final"]
+        check("a converged legacy run stays done and is backfilled",
+              changed == 1 and fin.get("ok") is True
+              and fin.get("scf_converged") is True
+              and fin.get("scf_steps") == 90, str(fin))
+        check("its formation energy is kept",
+              results[12].get("final_e_per_atom") == -1.2)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "Cu14_mace_n14_x.out"), "w",
+                  encoding="utf-8") as f:
+            f.write("   64 OT DIIS     0.80E-01   20.0     1.0E-05   -10.0 -1.0E-06\n"
+                    "   65 OT SD       0.80E-01   20.0     1.0E-05   -10.0 -1.0E-06\n"
+                    " *** SCF run NOT converged ***\n")
+        st = final_dft.legacy_scf_state(tmp, 14)
+        check("the CP2K log is the fallback for non-convergence",
+              st.get("converged") is False and st.get("steps") == 65, str(st))
+        results = {14: {"final": {"ok": True, "n": 14},
+                        "final_e_per_atom": -1.0}}
+        changed = final_dft.reconcile_final_convergence(
+            results, tmp, log=lambda _s: None)
+        check("the log-only failure is rewritten to failed too",
+              changed == 1 and results[14]["final"]["ok"] is False
+              and "final_e_per_atom" not in results[14],
+              str(results[14]["final"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        st = final_dft.legacy_scf_state(tmp, 14)
+        results = {14: {"final": {"ok": True, "n": 14}}}
+        check("without project files convergence stays unknown and unchanged",
+              st.get("converged") is None
+              and final_dft.reconcile_final_convergence(
+                  results, tmp, log=lambda _s: None) == 0
+              and results[14]["final"]["ok"] is True)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = {9: {"final": {"ok": True, "n": 9, "scf_converged": True}},
+                   "10": {"final": {"ok": True, "n": 10, "scf_converged": False}}}
+        changed = final_dft.reconcile_final_convergence(
+            results, tmp, log=lambda _s: None)
+        check("new records are respected: true stays done, false becomes failed",
+              results[9]["final"]["ok"] is True
+              and results["10"]["final"]["ok"] is False and changed == 1,
+              str(results))
+
+
 def test_cp2k_pause():
     print("--- pause: SIGSTOP/SIGCONT and the timeout clock ---")
     try:
@@ -447,6 +529,7 @@ def main():
     test_nonconverged_is_failure()
     test_existing_wfn_resume()
     test_retry_ladder()
+    test_legacy_convergence()
     test_cp2k_pause()
     test_run_mace_helpers()
     print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")

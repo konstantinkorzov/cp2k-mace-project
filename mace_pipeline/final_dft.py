@@ -192,6 +192,137 @@ def existing_wfn(coords, species, multiplicity, element, out_dir, n,
     return None
 
 
+def _newest_project_file(out_dir: str, n: int, suffix: str) -> str | None:
+    """Newest CP2K project file of size n (<Element><n>_mace_n<n>_<hash>)."""
+    tag = f"_mace_n{int(n)}_"
+    try:
+        names = [name for name in os.listdir(out_dir)
+                 if tag in name and name.endswith(suffix)
+                 and not name.startswith("final_n")
+                 and not name.endswith(".failed.json")]
+    except OSError:
+        return None
+    if not names:
+        return None
+    paths = [os.path.join(out_dir, name) for name in names]
+    paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return paths[0]
+
+
+def _scf_tail(out_dir: str, n: int) -> str:
+    """Last 64 KiB of the CP2K output of size n (empty when there is none)."""
+    path = _newest_project_file(out_dir, n, ".out")
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _steps_in_tail(tail: str) -> int | None:
+    """Last SCF step number printed by CP2K in the tail (OT or diagonalization)."""
+    import re
+    rows = re.findall(r"^\s*(\d+)\s+(?:OT\s+\S+|\S+/Diag\.)", tail,
+                      flags=re.MULTILINE)
+    return int(rows[-1]) if rows else None
+
+
+def legacy_scf_state(out_dir: str, n: int) -> dict:
+    """Convergence of a final run recorded before `scf_converged` was stored.
+
+    The old final_n<n>.json said ok=True and scf_steps but no scf_converged:
+    CP2K with IGNORE_CONVERGENCE_FAILURE exits 0 after MAX_SCF ("SCF run NOT
+    converged"), and the old code accepted it. The worker's own project JSON
+    (<Element><n>_mace_n<n>_<hash>.json) and the CP2K output have the truth.
+    Returns {"converged": True/False/None, "steps": int|None}.
+    """
+    import re
+    json_state = None
+    path = _newest_project_file(out_dir, n, ".json")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("scf_converged"), bool):
+                steps = data.get("scf_steps")
+                json_state = {"converged": data["scf_converged"],
+                              "steps": int(steps) if steps is not None else None}
+        except (OSError, ValueError, TypeError):
+            json_state = None
+    tail = _scf_tail(out_dir, n)
+    if json_state is not None:
+        if json_state["steps"] is None:
+            # A non-converged run has no "SCF run converged in N steps": the
+            # step count is the last SCF row of the output (the MAX_SCF limit).
+            steps = _steps_in_tail(tail)
+            if steps is None:
+                m = re.search(r"SCF run converged in\s+(\d+)\s+steps", tail)
+                steps = int(m.group(1)) if m else None
+            json_state["steps"] = steps
+        return json_state
+    if "SCF run NOT converged" in tail:
+        return {"converged": False, "steps": _steps_in_tail(tail)}
+    m = re.search(r"SCF run converged in\s+(\d+)\s+steps", tail)
+    if m:
+        return {"converged": True, "steps": int(m.group(1))}
+    return {"converged": None, "steps": None}
+
+
+def reconcile_final_convergence(results: dict, out_dir: str, log=print) -> int:
+    """Mark final CP2K records whose SCF did not converge as failed.
+
+    A record written before `scf_converged` existed can say ok=True after CP2K
+    hit MAX_SCF ("SCF run NOT converged"). Such a result must be shown as
+    failed with Retry, not as a finished calculation. Also repairs a record
+    that already carries scf_converged=False next to ok=True. Returns the
+    number of records changed (the caller persists the checkpoint).
+    """
+    changed = 0
+    for key, row in list(results.items()):
+        if not isinstance(row, dict):
+            continue
+        fin = row.get("final")
+        if not isinstance(fin, dict):
+            continue
+        try:
+            n = int(fin.get("n") if fin.get("n") is not None else key)
+        except (TypeError, ValueError):
+            continue
+        steps = fin.get("scf_steps")
+        if fin.get("scf_converged") is False:
+            if fin.get("ok"):
+                fin["ok"] = False
+                fin["error"] = ("final CP2K failed (SCF did not converge"
+                                + (f" ({steps} steps)" if steps else "") + ")")
+                row.pop("final_e_per_atom", None)
+                changed += 1
+                log(f"  final CP2K n={n}: marked failed - the SCF did not converge")
+            continue
+        if not (fin.get("ok") and fin.get("scf_converged") is None):
+            continue
+        state = legacy_scf_state(out_dir, n)
+        if state.get("converged") is None:
+            continue
+        steps = state.get("steps") or steps
+        fin["scf_converged"] = bool(state["converged"])
+        if steps is not None:
+            fin["scf_steps"] = int(steps)
+        if not state["converged"]:
+            fin["ok"] = False
+            fin["error"] = ("final CP2K failed (SCF did not converge"
+                            + (f" ({steps} steps)" if steps else "") + ")")
+            row.pop("final_e_per_atom", None)
+            log(f"  final CP2K n={n}: legacy result marked failed - "
+                "the SCF did not converge (MAX_SCF limit)")
+        changed += 1
+    return changed
+
+
 def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
               n: int, timeout_sec: int, log) -> dict:
     """Deterministic diagonalization from the converged state: gap and spectrum."""
@@ -264,6 +395,7 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
             cached = json.load(f)
         if (not force_recompute and not restart_wfn
                 and cached.get("hash") == ghash and cached.get("ok")
+                and cached.get("scf_converged") is not False
                 and cached.get("species") == [str(s) for s in species]
                 and int(cached.get("multiplicity") or 0) == int(multiplicity)
                 and int(cached.get("charge") or 0) == int(charge)):

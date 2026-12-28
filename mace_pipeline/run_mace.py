@@ -937,6 +937,12 @@ def main():
             state.update(extra)
             mace_checkpoint.save_state(state_file, state)
 
+        try:
+            import final_dft as final_dft_mod_r
+            if final_dft_mod_r.reconcile_final_convergence(results, fd_dir_r):
+                persist_r("final_dft")
+        except Exception as e:  # noqa: BLE001 - the retry still runs
+            print(f"  ! final convergence check skipped: {e}")
         for n_want in wanted:
             retry_one_final(n_want, results, chain_frames, element, fd_dir_r,
                             cfg, system_info, iso_map, fd_max_r, state,
@@ -1245,6 +1251,11 @@ def main():
             import final_dft as final_dft_mod
             fd_dir = os.path.join(cfg["output_dir"], "dft_final",
                                   str(element).replace(os.sep, "_"))
+            # A final record written before `scf_converged` existed may say
+            # ok=True after MAX_SCF without convergence: repair it to failed
+            # so the report and the panel offer Retry.
+            if final_dft_mod.reconcile_final_convergence(results, fd_dir):
+                persist("final_dft")
             pause_file = mace_control.pause_path(cfg["output_dir"], element)
             retry_file = mace_control.retry_path(cfg["output_dir"], element)
 

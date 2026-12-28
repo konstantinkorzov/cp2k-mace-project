@@ -21,6 +21,7 @@ const ROOT = path.join(__dirname, '..');
 const DIR_REL = path.join('logs', 'mace_final_unit_' + process.pid);
 const OUT = path.join(ROOT, DIR_REL);
 const EXTRA_OUT = path.join(ROOT, DIR_REL + '_extra');
+const LEGACY_OUT = path.join(ROOT, DIR_REL + '_legacy');
 
 let failures = 0;
 
@@ -34,7 +35,7 @@ function check(name, cond, detail) {
 }
 
 function cleanup() {
-    for (const dir of [OUT, EXTRA_OUT]) {
+    for (const dir of [OUT, EXTRA_OUT, LEGACY_OUT]) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* none */ }
     }
 }
@@ -131,6 +132,49 @@ try {
     const none = procs.maceFinal({ outputDir: DIR_REL, element: 'Absent' });
     check('a missing checkpoint yields an empty table, not an error',
         none.ok === true && none.rows.length === 0 && none.paused === false);
+
+    // 3b) legacy records: ok=true written after MAX_SCF without convergence
+    const fdDir = path.join(LEGACY_OUT, 'dft_final', 'Unit');
+    fs.mkdirSync(fdDir, { recursive: true });
+    fs.writeFileSync(path.join(fdDir, 'Unit11_mace_n11_d00d.out'),
+        '   64 OT DIIS     0.80E-01   20.0     1.0E-05   -10.0 -1.0E-06\n'
+        + '   65 OT SD       0.80E-01   20.0     1.0E-05   -10.0 -1.0E-06\n'
+        + ' *** SCF run NOT converged ***\n');
+    fs.writeFileSync(path.join(fdDir, 'Unit12_mace_n12_cafe.json'),
+        JSON.stringify({ scf_converged: true, scf_steps: 42 }));
+    fs.writeFileSync(path.join(fdDir, 'Unit13_mace_n13_beef.json'),
+        JSON.stringify({ scf_converged: false, scf_steps: null }));
+    fs.writeFileSync(path.join(fdDir, 'Unit13_mace_n13_beef.out'),
+        '  199 OT SD       0.80E-01   20.0     3.0E-05   -625.0 -3.0E-06\n'
+        + '  200 OT SD       0.80E-01   20.0     3.0E-05   -625.0 -3.0E-06\n'
+        + ' *** SCF run NOT converged ***\n');
+    fs.writeFileSync(path.join(LEGACY_OUT, 'mace_state_Unit.json'), JSON.stringify({
+        complete: false, stage: 'final_dft', data_max: 14, updated_at: 1700000001,
+        results: {
+            11: { geometry: [[0, 0, 0]], final: { ok: true, n: 11, elapsed_sec: 90 } },
+            12: { geometry: [[0, 0, 0]], final: { ok: true, n: 12, elapsed_sec: 100 } },
+            13: { geometry: [[0, 0, 0]], final: {
+                ok: true, n: 13, elapsed_sec: 3200, scf_steps: 200 } },
+            14: { geometry: [[0, 0, 0]], final: {
+                ok: true, n: 14, elapsed_sec: 50, scf_converged: true } },
+        },
+    }));
+    const legacy = procs.maceFinal({
+        outputDir: path.join('logs', path.basename(LEGACY_OUT)), element: 'Unit' });
+    const l11 = legacy.rows.find((r) => r.n === 11);
+    const l12 = legacy.rows.find((r) => r.n === 12);
+    const l13 = legacy.rows.find((r) => r.n === 13);
+    const l14 = legacy.rows.find((r) => r.n === 14);
+    check('a legacy record whose CP2K log says NOT converged is failed',
+        l11 && l11.status === 'failed' && l11.retryable === true
+        && /did not converge \(65 steps\)/.test(l11.error), JSON.stringify(l11));
+    check('a legacy record whose project JSON is converged stays done',
+        l12 && l12.status === 'done' && l12.retryable === false, JSON.stringify(l12));
+    check('a legacy ok=true after MAX_SCF is shown as failed with Retry',
+        l13 && l13.status === 'failed' && l13.retryable === true
+        && /did not converge \(200 steps\)/.test(l13.error), JSON.stringify(l13));
+    check('a new-format converged record is not re-read from files',
+        l14 && l14.status === 'done' && l14.retryable === false, JSON.stringify(l14));
 
     // 4) retry while a pipeline runs: queued request file, not a second process
     const logDir = path.join(ROOT, 'logs', 'processes');

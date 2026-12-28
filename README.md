@@ -1034,7 +1034,10 @@ dropped). **Resume MACE** removes the flag.
 interrupted / pending), time and the current rung. Rows come from the
 checkpoint (`results[n].final`, `final_progress`, `current`). A non-converged
 SCF (MAX_SCF reached without "SCF run converged") is now a failure
-(`ok=false`), not a result. A failed row has a **Retry** button
+(`ok=false`), not a result. The same rule applies to old records without
+`scf_converged` (a previous code could write them): on checkpoint load and
+in the panel table they are checked against the CP2K project JSON/log
+(`SCF run NOT converged`) and become failed rows with **Retry**. A failed row has a **Retry** button
 (`POST /api/mace/retry`): the retry walks `final_dft.RETRY_LADDER` - restart
 from the left `-RESTART.wfn` with the `FULL_ALL` preconditioner, CG with
 `2PNT`, a smearing preparation (3000 K, `DIRECT_P_MIXING`, a density guess

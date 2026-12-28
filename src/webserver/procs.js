@@ -665,6 +665,68 @@ function maceSetPause(opts = {}) {
     return { ok: true, paused: fs.existsSync(file), element: target.element };
 }
 
+/** Convergence of a legacy final CP2K run (a record written before
+ * `scf_converged` existed): read the worker's project JSON or the CP2K log
+ * of that size. Returns { converged: true|false|null, steps: number|null }. */
+function legacyScfState(fdDir, n) {
+    let names;
+    try { names = fs.readdirSync(fdDir); } catch (e) { return { converged: null, steps: null }; }
+    const tag = `_mace_n${Number(n)}_`;
+    const pick = (suffix) => {
+        const files = names.filter((name) => name.includes(tag)
+                && name.endsWith(suffix) && !name.startsWith('final_n')
+                && !name.endsWith('.failed.json'))
+            .map((name) => {
+                const full = path.join(fdDir, name);
+                let mtime = 0;
+                try { mtime = fs.statSync(full).mtimeMs; } catch (e) { mtime = 0; }
+                return { full, mtime };
+            })
+            .sort((a, b) => b.mtime - a.mtime);
+        return files.length ? files[0].full : null;
+    };
+    let tail = '';
+    const outPath = pick('.out');
+    if (outPath) {
+        try {
+            const st = fs.statSync(outPath);
+            const len = Math.min(st.size, 65536);
+            const buf = Buffer.alloc(len);
+            const fd = fs.openSync(outPath, 'r');
+            try {
+                fs.readSync(fd, buf, 0, len, st.size - len);
+            } finally {
+                fs.closeSync(fd);
+            }
+            tail = buf.toString('utf8');
+        } catch (e) { tail = ''; }
+    }
+    const stepsInTail = () => {
+        // Last SCF step row of the output = the MAX_SCF limit when the run
+        // ended with "SCF run NOT converged" (no "converged in N steps").
+        const rows = [...tail.matchAll(/^\s*(\d+)\s+(?:OT\s+\S+|\S+\/Diag\.)/gm)];
+        return rows.length ? (Number(rows[rows.length - 1][1]) || null) : null;
+    };
+    const jsonPath = pick('.json');
+    if (jsonPath) {
+        try {
+            const d = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+            if (d && typeof d.scf_converged === 'boolean') {
+                const steps = Number(d.scf_steps);
+                return { converged: d.scf_converged,
+                         steps: Number.isFinite(steps) && steps > 0
+                             ? steps : stepsInTail() };
+            }
+        } catch (e) { /* fall through to the CP2K log */ }
+    }
+    if (/SCF run NOT converged/i.test(tail)) {
+        return { converged: false, steps: stepsInTail() };
+    }
+    const m = tail.match(/SCF run converged in\s+(\d+)\s+steps/i);
+    if (m) return { converged: true, steps: Number(m[1]) || null };
+    return { converged: null, steps: null };
+}
+
 /** Progress table of the final CP2K runs, read from the checkpoint. */
 function maceFinal(opts = {}) {
     const target = maceTarget(opts);
@@ -721,6 +783,20 @@ function maceFinal(opts = {}) {
             rung = fin.rung ? String(fin.rung) : rung;
             if (!attempts && Array.isArray(fin.retry_history)) {
                 attempts = fin.retry_history.length;
+            }
+            if (fin.ok && fin.scf_converged === undefined) {
+                // Legacy record (written before scf_converged was stored): a
+                // run that hit MAX_SCF without "SCF run converged" said ok
+                // there. Show it as failed with Retry, not as a result.
+                const fdDir = path.join(target.outputDir, 'dft_final',
+                    String(target.element).replace(/[\\/]/g, '_'));
+                const st = legacyScfState(fdDir, n);
+                if (st.converged === false) {
+                    status = 'failed';
+                    error = 'final CP2K failed (SCF did not converge'
+                        + (st.steps ? ` (${st.steps} steps)` : '') + ')';
+                    rung = rung || 'consensus';
+                }
             }
         }
         if (current && Number(current.n) === n) {
