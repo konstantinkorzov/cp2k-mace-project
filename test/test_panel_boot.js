@@ -201,6 +201,11 @@ function main() {
             reqSrc.includes("'/api/worker/reset'"));
         check('the panel exposes the master CP2K log endpoint',
             reqSrc.includes("'/api/master/cp2k/log'"));
+        check('the worker CP2K log excludes the master verification logs',
+            /latestCp2kLog\(dir, tail, \{ exclude: \['master_cp2k'\] \}\)/
+                .test(reqSrc));
+        check('the worker CP2K card has its own title',
+            html.includes('Worker CP2K log') || html.includes('CP2K лог воркера'));
         check('the panel exposes /api/explorer/search',
             reqSrc.includes("'/api/explorer/search'"));
         check('the explorer calls the API with the query',

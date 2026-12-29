@@ -396,10 +396,15 @@ function onProcessLog(req, res) {
 }
 
 function onCp2kLog(req, res) {
+    // The Worker tab console: worker CP2K runs only - the master's
+    // verification output lives under master_cp2k/ and has its own card
+    // (onMasterCp2kLog). Without this the newer master run showed up in the
+    // Worker tab as if it were the worker's calculation.
     try {
         const dir = req.query.dir || (global.paths && global.paths.RESULTS_DIR);
         const tail = Math.min(parseInt(req.query.tail, 10) || 64 * 1024, 512 * 1024);
-        res.json(Object.assign({ ok: true }, procs.latestCp2kLog(dir, tail)));
+        res.json(Object.assign({ ok: true },
+            procs.latestCp2kLog(dir, tail, { exclude: ['master_cp2k'] })));
     } catch (e) {
         bad(res, 404, e.message || String(e));
     }

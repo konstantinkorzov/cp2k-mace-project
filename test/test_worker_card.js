@@ -103,6 +103,42 @@ try {
     }
 }
 
+// CP2K log separation: the Worker tab must not pick the master's verification
+// output (results/<element>/master_cp2k/*.out) even when it is newer.
+{
+    const base = fs.mkdtempSync(path.join(procs.ROOT, '__tmp_cp2k_logs_'));
+    try {
+        const dir = path.join(base, 'Cu');
+        fs.mkdirSync(path.join(dir, 'master_cp2k'), { recursive: true });
+        const workerOut = path.join(dir, 'Cu12_worker.out');
+        const masterOut = path.join(dir, 'master_cp2k', 'peer_635.out');
+        fs.writeFileSync(workerOut, 'worker cp2k\n');
+        fs.writeFileSync(masterOut, 'master verify cp2k\n');
+        const now = Date.now() / 1000;
+        fs.utimesSync(workerOut, now - 600, now - 600);
+        fs.utimesSync(masterOut, now, now);
+        const workerView = procs.latestCp2kLog(base, 4096,
+            { exclude: ['master_cp2k'] });
+        const masterView = procs.latestCp2kLog(base, 4096,
+            { subdir: 'master_cp2k' });
+        const both = procs.latestCp2kLog(base, 4096);
+        check('the worker CP2K log ignores master_cp2k even when newer',
+            Boolean(workerView.file)
+            && path.basename(workerView.file) === 'Cu12_worker.out',
+            workerView.file);
+        check('the master CP2K log reads master_cp2k only',
+            Boolean(masterView.file)
+            && path.basename(masterView.file) === 'peer_635.out',
+            masterView.file);
+        check('without a filter the newest .out is still picked',
+            Boolean(both.file) && path.basename(both.file) === 'peer_635.out',
+            both.file);
+    } finally {
+        try { fs.rmSync(base, { recursive: true, force: true }); }
+        catch (e) { /* none */ }
+    }
+}
+
 // The filter shown in the Worker tab must be the filter of the LIVE process
 // (argv), not the default Cu: the panel registry used to lose elementFilter
 // when the panel restarted while the worker still ran --element-filter Ag.

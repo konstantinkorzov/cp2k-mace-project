@@ -452,7 +452,8 @@
       </div>
 
       <div class="card">
-        <h2><%= T("CP2K log") %></h2>
+        <h2><%= T("Worker CP2K log") %></h2>
+        <div class="muted" style="margin-top:-4px"><%= T("The worker's own CP2K runs only; master verification runs are on the Master tab.") %></div>
         <div class="row" style="margin-bottom:8px">
           <div><select id="cp2k-dir"></select></div>
           <div style="flex:0 0 auto"><button class="btn secondary" id="cp2k-refresh"><%= T("Refresh") %></button></div>
