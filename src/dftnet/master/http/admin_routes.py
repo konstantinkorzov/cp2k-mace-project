@@ -92,15 +92,26 @@ def _wallet_or_refuse():
 def admin_status():
     with _CTX.lock:
         workers = []
+        now = time.time()
         for wid, rec in sorted(_CTX.state.registered_workers.items()):
+            reg_at = rec.get("registered_at")
+            last = rec.get("last_seen")
             workers.append({
                 "worker_id": wid,
                 "name": rec.get("name"),
                 "pubkey": (rec.get("pubkey_hash") or "")[:16],
+                "address": str(rec.get("pubkey_hash") or ""),
+                "node_id": str(rec.get("node_id") or ""),
+                "protocol": str(rec.get("protocol") or ""),
+                "version": str(rec.get("version") or ""),
+                "payout_proven": bool(rec.get("payout_proven")),
+                "registered_at": reg_at,
                 "active_task": None,
-                "age_sec": None,
-                "last_seen_sec": (round(time.time() - rec["last_seen"], 1)
-                                  if rec.get("last_seen") else None),
+                "age_sec": (round(now - float(reg_at), 1)
+                            if reg_at else None),
+                "last_seen": last,
+                "last_seen_sec": (round(now - float(last), 1)
+                                  if last else None),
             })
         return {
             "paused": _CTX.state.paused,

@@ -206,7 +206,8 @@ class Workers:
     def register(self, name, pubkey_hash, public_key, *, verified: bool,
                  ip, now: float, max_workers: int, session_max: int,
                  forget_sec: float, requeue, drop, reasons, node_id=None,
-                 max_per_address: int = 0, payout_proven: bool = True):
+                 max_per_address: int = 0, payout_proven: bool = True,
+                 protocol: str | None = None, version: str | None = None):
         """
         Register or reconnect a worker; returns the response body.
 
@@ -220,10 +221,14 @@ class Workers:
             worker_id = self.state.worker_by_identity[identity]
             rec = reg[worker_id]
             was_proven = rec.get("payout_proven") is True
+            seen_version = str(version)[:64] if version else rec.get("version")
+            seen_protocol = str(protocol)[:32] if protocol else rec.get("protocol")
             rec.update({"last_seen": now,
                         "name": name or rec.get("name"),
                         "public_key": public_key or rec.get("public_key"),
-                        "payout_proven": bool(was_proven or payout_proven)})
+                        "payout_proven": bool(was_proven or payout_proven),
+                        "protocol": seen_protocol,
+                        "version": seen_version})
             if ip:
                 rec["ip"] = str(ip)
             session = self.session(worker_id, session_max)
@@ -270,6 +275,9 @@ class Workers:
             # IP is needed by the acceptance quota: re-creating a key (new
             # worker_id) must not bypass the limit from one machine.
             "ip": str(ip or ""),
+            # Software build reported at registration (panel card).
+            "protocol": str(protocol or "")[:32],
+            "version": str(version or "")[:64],
         }
         if verified and identity:
             self.state.worker_by_identity[identity] = worker_id
@@ -325,6 +333,7 @@ class RegistrationContext:
 def register(registry: "Workers", name, pubkey_hash, public_key, *,
              verified: bool = False, ip: str | None = None,
              node_id: str | None = None, payout_proven: bool = True,
+             protocol: str | None = None, version: str | None = None,
              ctx: RegistrationContext, now: float | None = None) -> dict:
     """Register or reconnect a worker under the master's queue lock.
 
@@ -344,6 +353,7 @@ def register(registry: "Workers", name, pubkey_hash, public_key, *,
         return registry.register(
             name, pubkey_hash, public_key, verified=verified, ip=ip,
             node_id=node_id, payout_proven=payout_proven,
+            protocol=protocol, version=version,
             max_per_address=ctx.max_per_address,
             now=time.time() if now is None else now,
             max_workers=ctx.max_workers, session_max=ctx.session_max,

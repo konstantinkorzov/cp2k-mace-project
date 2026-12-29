@@ -86,6 +86,7 @@ def register_worker(reg: WorkerRegistration, request: Request = None):  # type: 
     return _CTX.register_worker(reg.name, reg.pubkey_hash, reg.public_key,
                             verified=True, node_id=node_id,
                             payout_proven=proven,
+                            protocol=reg.protocol, version=reg.version,
                             ip=_CTX.client_ip(request) if request is not None else None)
 
 

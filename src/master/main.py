@@ -534,7 +534,9 @@ def _drop_worker_locked(worker_id: str, reason: str = "") -> None:
 def _register_worker(name: str | None, pubkey_hash: str | None,
                      public_key: str | None, verified: bool = False,
                      requeue: bool = True, ip: str | None = None,
-                     node_id: str | None = None, payout_proven: bool = True) -> dict:
+                     node_id: str | None = None, payout_proven: bool = True,
+                     protocol: str | None = None,
+                     version: str | None = None) -> dict:
     """Worker registration under the queue lock (dftnet.master.workers).
 
     verified=True - the worker signed a one-time nonce: without it worker_id
@@ -543,8 +545,8 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
     try:
         return workers.register(
             _WORKERS, name, pubkey_hash, public_key, verified=verified, ip=ip,
-            node_id=node_id, payout_proven=payout_proven,
-            ctx=workers.RegistrationContext(
+            node_id=node_id, payout_proven=payout_proven, protocol=protocol,
+            version=version, ctx=workers.RegistrationContext(
                 lock=_STATE.task_queue_lock,
                 max_workers=LIMITS.max_registered_workers,
                 max_per_address=LIMITS.max_workers_per_address,

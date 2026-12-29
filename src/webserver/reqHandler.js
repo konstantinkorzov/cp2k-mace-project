@@ -199,6 +199,7 @@ async function masterInfo(rec) {
         completed: queue ? queue.completed : null,
         failed: queue ? queue.failed : null,
         workers: status ? (status.workers || []).length : null,
+        workersList: status ? (status.workers || []) : [],
         paused: status ? status.paused : null,
         reward: status ? (status.reward_address || null) : null,
         peers: peers ? (peers.peers || []) : [],

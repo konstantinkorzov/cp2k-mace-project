@@ -334,6 +334,7 @@ def step_offline_tests():
                           ("test_audit_2026_12_21.py", 60),
                           ("test_template_relevance.py", 120),
                           ("test_worker_resume.py", 120),
+                          ("test_worker_info.py", 60),
                           ("test_metrics.py", 60),
                           ("test_update_settings.py", 60),
                           ("test_explorer.py", 60),

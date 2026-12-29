@@ -188,17 +188,24 @@ function main() {
                           'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
                           'm-cp2k-log', 'w-element-filter',
                           'exq', 'ex-search', 'ex-status', 'ex-result',
-                          'ex-recent', 'ex-chain']) {
+                          'ex-recent', 'ex-chain',
+                          'workers-modal', 'workers-info', 'workers-close',
+                          'wk-hint']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
             !markupIds.has('wal-content'), 'wal-content found in the markup');
+        check('the registered workers count is clickable',
+            /button class="link-btn" data-workers-port=/.test(html)
+            && html.includes('showWorkersModal'));
         check('the final DFT checkbox is checked by default',
             /id="mace-final-dft"[^>]*\bchecked\b/.test(markup), 'not checked');
         const reqSrc = fs.readFileSync(
             path.join(ROOT, 'src', 'webserver', 'reqHandler.js'), 'utf8');
         check('the panel exposes /api/worker/reset',
             reqSrc.includes("'/api/worker/reset'"));
+        check('the panel passes the registered workers list to the page',
+            reqSrc.includes('workersList'));
         check('the panel exposes the master CP2K log endpoint',
             reqSrc.includes("'/api/master/cp2k/log'"));
         check('the worker CP2K log excludes the master verification logs',

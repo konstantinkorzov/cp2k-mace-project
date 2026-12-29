@@ -20,7 +20,8 @@ from typing import Any, Callable
 import requests
 
 from ..core import netpolicy
-from ..protocol import crypto
+from ..core import version as build_version
+from ..protocol import consensus, crypto
 from ..protocol.tx import policy_addresses, policy_pays_alone
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
@@ -125,8 +126,14 @@ def _register_once(reg_url: str, name: str, pubkey_hash: str, public_key: str,
     itself is public (/queue-status), tasks are not issued by it.
     Returns {"worker_id", "session", ...} or None.
     """
-    payload: dict[str, Any] = {"name": name, "pubkey_hash": pubkey_hash,
-                               "public_key": public_key}
+    payload: dict[str, Any] = {
+        "name": name, "pubkey_hash": pubkey_hash,
+        "public_key": public_key,
+        # The master shows the worker's protocol and software subversion in
+        # its registered-workers card (telemetry, not consensus).
+        "protocol": consensus.PROTOCOL_VERSION,
+        "version": build_version.software_version(),
+    }
     http = _http()
     if wallet is not None:
         # the one-time nonce also goes through the encrypted channel (it is the proof)

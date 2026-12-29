@@ -74,6 +74,11 @@
   button.btn.secondary, a.btn.secondary { background: #edf2f7; color: var(--ink); border-color: var(--line); }
   button.btn.danger { background: var(--red); }
   button.btn:disabled { opacity: .55; cursor: default; }
+  button.link-btn {
+    background: none; border: 0; padding: 0; cursor: pointer; font: inherit;
+    color: var(--accent); text-decoration: underline;
+  }
+  button.link-btn code { color: inherit; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
   .pill.ok { background: #e6fffa; color: var(--green); }
   .pill.off { background: #edf2f7; color: var(--muted); }
@@ -618,6 +623,17 @@
   </div>
 </div>
 
+<div class="modal" id="workers-modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="wk-title" style="max-width:900px">
+    <h3 id="wk-title"><%= T("Registered workers") %></h3>
+    <p class="muted" id="wk-hint" style="margin:0 0 8px"></p>
+    <div id="workers-info" style="max-height:60vh; overflow:auto"></div>
+    <div class="actions">
+      <button class="btn secondary" id="workers-close"><%= T("Close") %></button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="update-modal" hidden>
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="up-title">
     <h3 id="up-title"><%= T("New version on GitHub") %></h3>
@@ -1129,7 +1145,7 @@ function renderMasters(all, alive, external) {
           <span>${t('height')} <code>${numText(info.height)}</code></span>
           <span>${t('queue')} <code>${numText(info.pending)}</code></span>
           <span>${t('active')} <code>${numText(info.active)}</code></span>
-          <span>${t('workers')} <code>${numText(info.workers)}</code></span>
+          <span>${t('workers')} <button class="link-btn" data-workers-port="${p.port}" title="${esc(t('show the registered workers'))}"><code>${numText(info.workers)}</code></button></span>
           ${info.reward ? `<span>${t('reward address')} <code class="mono" style="font-size:11px">${esc(info.reward)}</code></span>` : ''}` : ''}
         </div>
         <h3>${t('Peers (the worker will see them)')}</h3>
@@ -1152,6 +1168,13 @@ function renderMasters(all, alive, external) {
   });
   $$('[data-master-trust-refresh]', box).forEach((b) => b.addEventListener(
     'click', () => refreshMasterTrust(b.dataset.masterTrustRefresh)));
+  $$('[data-workers-port]', box).forEach((b) => b.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const port = Number(b.dataset.workersPort);
+    const entry = (overview.masters || []).find((m) => Number(m.port) === port);
+    const list = (entry && entry.info && entry.info.workersList) || [];
+    showWorkersModal(port, list);
+  }));
 
   $$('[data-stop]', box).forEach((b) => b.addEventListener('click', async () => {
     if (!confirm(t('Stop the process?'))) return;
@@ -2698,6 +2721,57 @@ $('#recovery-copy').addEventListener('click', async () => {
   toast(ok ? t('phrase copied') : t('could not copy the phrase'));
 });
 $('#recovery-close').addEventListener('click', closeRecovery);
+
+/* ==================== registered workers of a master ==================== */
+
+function closeWorkersModal() {
+  const modal = document.getElementById('workers-modal');
+  if (modal) modal.hidden = true;
+}
+
+function showWorkersModal(port, workers) {
+  const modal = document.getElementById('workers-modal');
+  const box = document.getElementById('workers-info');
+  const hint = document.getElementById('wk-hint');
+  if (!modal || !box) return;
+  const list = Array.isArray(workers) ? workers : [];
+  if (hint) {
+    hint.textContent = t('master port') + ' ' + port + ' - '
+      + list.length + ' ' + t('workers');
+  }
+  const fmtTs = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '-';
+    return new Date(n * 1000).toLocaleString();
+  };
+  if (!list.length) {
+    box.innerHTML = '<span class="muted">' + esc(t('no registered workers')) + '</span>';
+  } else {
+    const rows = list.map((w) => `<tr>
+      <td><code>${esc(w.worker_id || '')}</code>${w.name ? `<div class="muted">${esc(w.name)}</div>` : ''}</td>
+      <td>${esc(fmtTs(w.registered_at))}</td>
+      <td class="mono" style="word-break:break-all;font-size:11px">${esc(w.address || '-')}</td>
+      <td><code>${esc(w.protocol || '?')}</code></td>
+      <td><code>${esc(w.version || '?')}</code></td>
+      <td>${esc(fmtTs(w.last_seen))}</td>
+    </tr>`).join('');
+    box.innerHTML = `<table class="tbl"><thead><tr>
+      <th>${esc(t('Worker'))}</th>
+      <th>${esc(t('Registered'))}</th>
+      <th>${esc(t('Address'))}</th>
+      <th>${esc(t('Protocol'))}</th>
+      <th>${esc(t('Version'))}</th>
+      <th>${esc(t('Last seen'))}</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+  }
+  modal.hidden = false;
+}
+
+const workersCloseBtn = document.getElementById('workers-close');
+if (workersCloseBtn) workersCloseBtn.addEventListener('click', closeWorkersModal);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('#workers-modal').hidden) closeWorkersModal();
+});
 
 function walletStatus(data) {
   return `<span class="ok">${esc(data.wallet.name)} - ${esc(data.element)} - ${t('height')} ${numText(data.height)}</span>`

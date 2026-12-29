@@ -24,6 +24,9 @@ class WorkerRegistration(BaseModel):
     # worker holds its keys). False: pool-style claim - public_key is the node
     # key that signed the nonce, the address is only checked for validity.
     payout_proven: bool = True
+    # Software build of the worker (not consensus): shown in the panel card.
+    protocol: str | None = None
+    version: str | None = None
 
 
 class TxSubmit(BaseModel):
