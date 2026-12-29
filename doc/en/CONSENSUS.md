@@ -162,12 +162,14 @@ The quota for a size is defined with `s = (n − n0) / step + 1` and
 `n0 = max(2, formula_size)`:
 
 ```
-q(s) = min(80, round(10 * s^1.5))
+q(s) = round(10 * s^1.5)
 ```
 
-For Cu: n=2 → 10, n=3 → 28, n=4 → 52, n=5 → 80, n≥6 → 80. Compounds use the same
-row in formula units (Al2O3: n=5 → 10, 10 → 28, 15 → 52, 20 → 80). A size is
-closed when `count(n) ≥ q(s)` and does not reopen.
+The quota grows monotonically with the size and has no flat cap: for Cu n=2 → 10,
+n=3 → 28, n=4 → 52, n=5 → 80, n=6 → 112, n=7 → 147, n=8 → 185, n=9 → 226,
+n=10 → 270, ... (the size cap is n=2000). Compounds use the same row in formula
+units (Al2O3: n=5 → 10, 10 → 28, 15 → 52, 20 → 80, 25 → 112). A size is closed
+when `count(n) ≥ q(s)` and does not reopen.
 
 The choice among the first three open sizes (floor, +1, +2) with probabilities
 50/25/25 is master policy, not consensus.

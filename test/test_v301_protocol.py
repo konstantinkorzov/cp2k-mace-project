@@ -162,14 +162,21 @@ def geometry_tests():
 
 def quota_tests():
     print("--- quotas (row B) ---")
-    cu = {2: 10, 3: 28, 4: 52, 5: 80, 6: 80, 10: 80}
+    cu = {2: 10, 3: 28, 4: 52, 5: 80, 6: 112, 7: 147, 8: 185, 9: 226,
+          10: 270}
     for n, want in cu.items():
         got = consensus.size_slots(n)
         check(f"Cu n={n}: {want} slots", got == want, got)
-    al = {5: 10, 10: 28, 15: 52, 20: 80, 25: 80}
+    al = {5: 10, 10: 28, 15: 52, 20: 80, 25: 112, 30: 147}
     for n, want in al.items():
         got = consensus.size_slots(n, 5)
         check(f"Al2O3 n={n}: {want} slots", got == want, got)
+    check("the quota grows monotonically with the size (no flat cap)",
+          all(consensus.size_slots(n) < consensus.size_slots(n + 1)
+              for n in range(2, 60))
+          and consensus.size_slots(2000) > consensus.size_slots(100),
+          (consensus.size_slots(5), consensus.size_slots(6),
+           consensus.size_slots(2000)))
     check("a non-multiple of the formula has no slots",
           consensus.size_slots(6, 5) == 0)
     check("a size below the minimum has no slots",

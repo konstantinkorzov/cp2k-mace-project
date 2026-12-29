@@ -987,12 +987,13 @@ TEMPLATE_WINDOW_BLOCKS = 10
 # by element pair) differs by at most this much; mirrors and permutations
 # are the same structure on purpose (protocol/fingerprint.py).
 NOVELTY_DELTA_ANG = 0.1
-# Quotas come from the v30 stage sizes: blocks = round(10 * s^1.5), so the
-# first four sizes get 10, 28, 52, 80 results, and every later size is capped
-# at the same 80. Non-exponential on purpose: the goal is to reach large n.
+# Quotas come from the v30 stage sizes: blocks = round(10 * s^1.5).
+# The quota grows monotonically with the size (10, 28, 52, 80, 112, 147,
+# 185, 226, 270, ...): a larger cluster always has more slots than a smaller
+# one, without a flat cap (the old cap of 80 closed every size >= 5 at the
+# same count and stopped making room for larger n).
 SIZE_SLOT_BASE_BLOCKS = 10
 SIZE_SLOT_EXPONENT = 1.5
-SIZE_SLOT_CAP = 80
 
 
 def size_slots(n_atoms: int, formula_size: int = 1) -> int:
@@ -1009,7 +1010,7 @@ def size_slots(n_atoms: int, formula_size: int = 1) -> int:
         return 0
     s = (n_atoms - first) // step + 1
     grown = int(round(SIZE_SLOT_BASE_BLOCKS * (s ** SIZE_SLOT_EXPONENT)))
-    return int(min(SIZE_SLOT_CAP, max(SIZE_SLOT_BASE_BLOCKS, grown)))
+    return int(max(SIZE_SLOT_BASE_BLOCKS, grown))
 
 
 def first_open_size(counts: dict, *, start: int = 0, step: int = 1) -> int:

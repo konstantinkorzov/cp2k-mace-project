@@ -367,10 +367,11 @@ useful and prevent flooding:
   the last (up to) 11 blocks, within one day of the previous block and at most
   two hours ahead of the local clock.
 - **Size quotas.** A size closes when the number of accepted results for it
-  reaches `min(80, round(10·s^1.5))`, where `s = (n − n₀)/step + 1` and
-  `n₀ = max(2, formula_size)`; for Cu this gives 10, 28, 52 and 80 results for
-  n = 2…5. The floor for a block is the first open size at or above the
-  scheduled size.
+  reaches `round(10·s^1.5)`, where `s = (n − n₀)/step + 1` and
+  `n₀ = max(2, formula_size)`; for Cu this gives 10, 28, 52, 80, 112, 147, ...
+  results for n = 2, 3, 4, 5, 6, 7, ... — the quota grows monotonically with the
+  size (no flat cap; the size limit is n = 2000). The floor for a block is the
+  first open size at or above the scheduled size.
 - **Novelty.** A structure fingerprint (composition, charge, multiplicity and
   sorted interatomic distances by element pair, tolerance 0.1 Å) must be new
   in the chain prefix and in offers and results in flight. Duplicates are not
@@ -963,7 +964,7 @@ quality that no single laboratory could reproduce alone.
 | `MAX_TASK_ATOMS` | 2000 |
 | `TEMPLATE_WINDOW_BLOCKS` | 10 |
 | `NOVELTY_DELTA_ANG` | 0.1 Å |
-| size quota | `min(80, round(10·s^1.5))` |
+| size quota | `round(10·s^1.5)` (grows with n, no cap) |
 | target block time | 600 s, epoch 10 blocks, +1 atom step, 15 % margin |
 | state verification | SCF convergence within 3 steps (OT) / 6 (SMEAR) |
 | fork choice | CP2K-verified work `Σ n_atoms³` above the common ancestor; tip-down verification; early switch when verified work > ours; no absolute window or newborn/stale exceptions |

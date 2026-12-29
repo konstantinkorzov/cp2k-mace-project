@@ -206,10 +206,13 @@ def dim_quota_tests():
     check("the two shares add up to the consensus quota", all(
         mt.dim_slots(n, 2) + mt.dim_slots(n, 3) == consensus.size_slots(n)
         for n in range(2, 12)))
-    check("Cu quotas: n=5 is 40/40, n=8 is 32/48, n=9 is 24/56",
+    check("Cu quotas: n=5 is 40/40, n=8 is 74/111, n=9 is 68/158",
           (mt.dim_slots(5, 2), mt.dim_slots(5, 3)) == (40, 40)
-          and (mt.dim_slots(8, 2), mt.dim_slots(8, 3)) == (32, 48)
-          and (mt.dim_slots(9, 2), mt.dim_slots(9, 3)) == (24, 56))
+          and (mt.dim_slots(8, 2), mt.dim_slots(8, 3)) == (74, 111)
+          and (mt.dim_slots(9, 2), mt.dim_slots(9, 3)) == (68, 158),
+          ((mt.dim_slots(5, 2), mt.dim_slots(5, 3)),
+           (mt.dim_slots(8, 2), mt.dim_slots(8, 3)),
+           (mt.dim_slots(9, 2), mt.dim_slots(9, 3))))
     counts = {(5, 2): 37, (5, 3): 43}
     check("the 3D share is closed once it is full",
           mt.dim_quota_open(5, 2, counts)
@@ -223,7 +226,9 @@ def dim_quota_tests():
     check("a disallowed dim is never listed (a 3d policy stays 3D)",
           mt.open_dims(8, [3], {(8, 3): mt.dim_slots(8, 3)}) == [])
     check("both shares full: no dim for this size",
-          mt.open_dims(8, [2, 3], {(8, 2): 32, (8, 3): 48}) == [])
+          mt.open_dims(8, [2, 3], {(8, 2): mt.dim_slots(8, 2),
+                                   (8, 3): mt.dim_slots(8, 3)}) == [],
+          (mt.dim_slots(8, 2), mt.dim_slots(8, 3)))
     check("an unknown dim is not open",
           not mt.dim_quota_open(4, 4, {}))
     check("reservations add to the dim counts",
@@ -301,7 +306,7 @@ def min_size_tests():
     rules = policy_rules("auto", block_seq=1)
     rules["min_size_only"] = True
     rules["floor_n"] = 8
-    rules["counts"] = {8: 80}
+    rules["counts"] = {8: consensus.size_slots(8)}
     svc = service(rules)
     out = svc.issue(WORKER, roll=99)
     template = out.get("template") or {}
