@@ -93,6 +93,7 @@ CREATE INDEX IF NOT EXISTS idx_oaddr ON output_addresses(address, system);
 
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 DIGITS = re.compile(r"^[0-9]{1,12}$")
+SYSTEM_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
 _KEYS = ("blocks", "transactions", "tx_inputs", "tx_outputs",
          "output_addresses", "meta")
 
@@ -120,6 +121,118 @@ def _emit(payload: dict) -> None:
 def _default_root() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(os.path.dirname(os.path.dirname(here)), "results")
+
+
+def _system_arg(system: str | None) -> str | None:
+    """Validated chain (system) name; empty means all chains."""
+    name = str(system or "").strip()
+    if not name:
+        return None
+    if not SYSTEM_RE.match(name) or name in (".", ".."):
+        raise ValueError(f"invalid chain name: {name!r}")
+    return name
+
+
+def _default_system() -> str:
+    """The chain of this node from src/config.json (system.name)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))
+    try:
+        with open(os.path.join(repo, "src", "config.json"),
+                  encoding="utf-8") as f:
+            cfg = json.load(f)
+        sysv = cfg.get("system")
+        if isinstance(sysv, dict) and "value" in sysv:
+            sysv = sysv.get("value")
+        name = str((sysv or {}).get("name") or "").strip() \
+            if isinstance(sysv, dict) else ""
+        if name and SYSTEM_RE.match(name) and name not in (".", ".."):
+            return name
+    except (OSError, ValueError):
+        return "Cu"
+    return "Cu"
+
+
+def _blocks_height(where: str) -> int:
+    try:
+        if not os.path.isdir(os.path.join(where, "blocks")):
+            return 0
+        return max(0, int(chain.next_seq(where)) - 1)
+    except Exception:  # noqa: BLE001 - a broken directory is "empty"
+        return 0
+
+
+def _chain_view_dir(root: str, system: str, local: str | None = None) -> str:
+    """The freshest trusted copy of one chain.
+
+    The wallet keeps its own view in results/.wallet/chain/<system>, synced
+    from reachable masters; results/<system> is the local master's copy that
+    freezes when the master is stopped. Use the view when it is longer and of
+    the same genesis, otherwise the local chain (audit feedback: Explorer
+    showed Cu at 528 while the wallet already had 100+ more blocks).
+    """
+    local = local or os.path.join(root, system)
+    view = os.path.join(root, ".wallet", "chain", system)
+    vh = _blocks_height(view)
+    lh = _blocks_height(local)
+    if vh <= 0 or vh <= lh:
+        return local
+    try:
+        lf = chain.forkid(local) if lh else None
+        vf = chain.forkid(view)
+    except Exception:  # noqa: BLE001
+        return local
+    if lf and vf and lf != vf:
+        return local
+    return view
+
+
+def _chain_dir_for(root: str, system: str,
+                   masters: list[str] | None = None,
+                   *, refresh: bool = False) -> str:
+    """Directory to read one chain from, optionally refreshed from masters."""
+    local = os.path.join(root, system)
+    if refresh and masters:
+        try:
+            from .wallet import sync as wallet_sync
+            report = wallet_sync.ensure_view(root, system, list(masters),
+                                             local_dir=local)
+            where = str(report.get("dir") or "")
+            if report.get("ok") and where:
+                # A cached/empty view must never hide the local chain.
+                if _blocks_height(where) > 0 and _blocks_height(where) >= int(
+                        report.get("height") or 0):
+                    return where
+        except Exception:  # noqa: BLE001 - the local chain is the fallback
+            return _chain_view_dir(root, system, local)
+    return _chain_view_dir(root, system, local)
+
+
+def chains(results_root: str) -> dict:
+    """Chains (systems) available under results, with their display height."""
+    root = os.path.abspath(results_root or _default_root())
+    names = []
+    seen = set()
+    for name, _dir in discover_chains(root):
+        names.append(name)
+        seen.add(name)
+    view_root = os.path.join(root, ".wallet", "chain")
+    try:
+        view_names = sorted(os.listdir(view_root))
+    except OSError:
+        view_names = []
+    for name in view_names:
+        if (name.startswith(".") or name in seen
+                or not os.path.isdir(os.path.join(view_root, name, "blocks"))):
+            continue
+        names.append(name)
+        seen.add(name)
+    out = []
+    for name in sorted(names):
+        where = _chain_view_dir(root, name, os.path.join(root, name))
+        out.append({"name": name, "height": _blocks_height(where)})
+    return {"ok": True, "kind": "chains",
+            "element": _default_system(), "chains": out}
 
 
 def discover_chains(results_root: str) -> list:
@@ -302,9 +415,20 @@ def _index_block(con: sqlite3.Connection, system: str, blk: dict) -> None:
              json.dumps(tx, ensure_ascii=False, separators=(",", ":"))))
 
 
-def sync_index(con: sqlite3.Connection, results_root: str) -> dict:
-    """Bring the SQLite index in line with the block files (incremental)."""
-    chains = discover_chains(results_root)
+def sync_index(con: sqlite3.Connection, results_root: str,
+               dir_overrides: dict | None = None) -> dict:
+    """Bring the SQLite index in line with the block files (incremental).
+
+    `dir_overrides` maps a system to the directory to index for it (the
+    wallet's synced chain view instead of the local master copy); other
+    systems keep their results/<system> directories.
+    """
+    found = discover_chains(results_root)
+    overrides = dict(dir_overrides or {})
+    chains = [(name, overrides.pop(name, d)) for name, d in found]
+    for name, d in sorted(overrides.items()):
+        if os.path.isdir(os.path.join(d, "blocks")):
+            chains.append((name, d))
     present = {name for name, _dir in chains}
     for row in con.execute("SELECT DISTINCT system FROM blocks").fetchall():
         system = str(row[0])
@@ -575,9 +699,15 @@ def _address_system(con: sqlite3.Connection, system: str,
 
 
 def _address_result(con: sqlite3.Connection, query: str,
-                    address: str) -> dict:
+                    address: str, system: str | None = None) -> dict:
     systems = []
-    for row in con.execute("SELECT DISTINCT system FROM blocks ORDER BY system"):
+    if system:
+        rows = con.execute(
+            "SELECT DISTINCT system FROM blocks WHERE system=? "
+            "ORDER BY system", (system,))
+    else:
+        rows = con.execute("SELECT DISTINCT system FROM blocks ORDER BY system")
+    for row in rows:
         one = _address_system(con, str(row[0]), address)
         if one is not None:
             systems.append(one)
@@ -585,15 +715,20 @@ def _address_result(con: sqlite3.Connection, query: str,
             "found": bool(systems), "systems": systems}
 
 
-def _search_indexed(con: sqlite3.Connection, query: str) -> dict:
+def _search_indexed(con: sqlite3.Connection, query: str,
+                    system: str | None = None) -> dict:
+    clause = " AND system=?" if system else ""
+    extra = (system,) if system else ()
     if HEX64.match(query):
         low = query.lower()
         row = con.execute(
-            "SELECT * FROM transactions WHERE txid=? LIMIT 1", (low,)).fetchone()
+            "SELECT * FROM transactions WHERE txid=?" + clause + " LIMIT 1",
+            (low,) + extra).fetchone()
         if row is not None:
             return {"ok": True, **_tx_result(con, row, query)}
         block = con.execute(
-            "SELECT * FROM blocks WHERE block_id=? LIMIT 1", (low,)).fetchone()
+            "SELECT * FROM blocks WHERE block_id=?" + clause + " LIMIT 1",
+            (low,) + extra).fetchone()
         if block is not None:
             return {"ok": True, **_block_result(con, block, query)}
         return {"ok": True, "kind": "not_found", "query": query}
@@ -601,11 +736,11 @@ def _search_indexed(con: sqlite3.Connection, query: str) -> dict:
         if not chain.is_address(query):
             return {"ok": False, "code": "bad_address",
                     "error": "invalid address checksum"}
-        return {"ok": True, **_address_result(con, query, query)}
+        return {"ok": True, **_address_result(con, query, query, system)}
     if DIGITS.match(query):
         rows = con.execute(
-            "SELECT * FROM blocks WHERE seq=? ORDER BY system",
-            (int(query),)).fetchall()
+            "SELECT * FROM blocks WHERE seq=?" + clause + " ORDER BY system",
+            (int(query),) + extra).fetchall()
         if not rows:
             return {"ok": True, "kind": "not_found", "query": query}
         results = [_block_result(con, row, query) for row in rows]
@@ -618,21 +753,30 @@ def _search_indexed(con: sqlite3.Connection, query: str) -> dict:
                      "a dft1 address"}
 
 
-def search(results_root: str, query: str) -> dict:
-    """One explorer lookup: tx hash, block hash/number or wallet address."""
+def search(results_root: str, query: str, system: str | None = None,
+           masters: list[str] | None = None) -> dict:
+    """One explorer lookup in the selected chain (all chains when system=None)."""
     q = str(query or "").strip()
     if not q:
         return {"ok": False, "code": "empty", "error": "enter a query"}
     if len(q) > 200:
         return {"ok": False, "code": "too_long", "error": "query is too long"}
+    try:
+        name = _system_arg(system)
+    except ValueError as e:
+        return {"ok": False, "code": "bad_system", "error": str(e)}
     root = os.path.abspath(results_root or _default_root())
     db_path = os.path.join(root, "explorer.db")
     try:
         with _FileLock(db_path + ".lock"):
             con = open_index(db_path)
             try:
-                sync_index(con, root)
-                return _search_indexed(con, q)
+                if name:
+                    where = _chain_dir_for(root, name, masters)
+                    sync_index(con, root, {name: where})
+                else:
+                    sync_index(con, root)
+                return _search_indexed(con, q, name)
             finally:
                 con.close()
     except Exception as e:  # noqa: BLE001 - a lookup answer, not a crash
@@ -640,8 +784,17 @@ def search(results_root: str, query: str) -> dict:
                 "error": f"{type(e).__name__}: {e}"}
 
 
-def recent(results_root: str, limit: int = 10) -> dict:
-    """The newest indexed blocks across all chains (Explorer start table)."""
+def recent(results_root: str, limit: int = 10, system: str | None = None,
+           masters: list[str] | None = None) -> dict:
+    """The newest indexed blocks of the selected chain (all when system=None).
+
+    With `masters` the wallet's chain view is refreshed first, so a stopped
+    local master no longer freezes the Explorer at its old height.
+    """
+    try:
+        name = _system_arg(system)
+    except ValueError as e:
+        return {"ok": False, "code": "bad_system", "error": str(e)}
     root = os.path.abspath(results_root or _default_root())
     db_path = os.path.join(root, "explorer.db")
     try:
@@ -652,13 +805,22 @@ def recent(results_root: str, limit: int = 10) -> dict:
         with _FileLock(db_path + ".lock"):
             con = open_index(db_path)
             try:
-                sync_index(con, root)
-                rows = con.execute(
-                    "SELECT * FROM blocks ORDER BY "
-                    "COALESCE(created_at_sec, 0) DESC, seq DESC, system ASC "
-                    "LIMIT ?", (limit,)).fetchall()
+                if name:
+                    where = _chain_dir_for(root, name, masters, refresh=True)
+                    sync_index(con, root, {name: where})
+                    rows = con.execute(
+                        "SELECT * FROM blocks WHERE system=? ORDER BY "
+                        "COALESCE(created_at_sec, 0) DESC, seq DESC LIMIT ?",
+                        (name, limit)).fetchall()
+                else:
+                    sync_index(con, root)
+                    rows = con.execute(
+                        "SELECT * FROM blocks ORDER BY "
+                        "COALESCE(created_at_sec, 0) DESC, seq DESC, "
+                        "system ASC LIMIT ?", (limit,)).fetchall()
                 blocks = [_block_dict(con, r) for r in rows]
-                return {"ok": True, "kind": "recent", "blocks": blocks}
+                return {"ok": True, "kind": "recent", "element": name,
+                        "blocks": blocks}
             finally:
                 con.close()
     except Exception as e:  # noqa: BLE001 - a lookup answer, not a crash
@@ -669,19 +831,28 @@ def recent(results_root: str, limit: int = 10) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Local chain explorer (JSON)")
     ap.add_argument("action", nargs="?", default="search",
-                    choices=["search", "sync", "recent"],
+                    choices=["search", "sync", "recent", "chains"],
                     help="search (default): answer one query; sync: update "
-                         "index; recent: newest blocks")
+                         "index; recent: newest blocks; chains: list chains")
     ap.add_argument("--results-root", default=None,
                     help="results directory (default: <repo>/results)")
     ap.add_argument("--query", default=None,
                     help="transaction hash, block hash/number or address")
     ap.add_argument("--limit", type=int, default=10,
                     help="how many blocks the recent action returns (1..50)")
+    ap.add_argument("--element", "--system", dest="element", default=None,
+                    help="chain (system) to read; default: all chains")
+    ap.add_argument("--master", action="append", default=None,
+                    help="master URL that may feed the wallet chain view")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.results_root or _default_root())
+    if args.action == "chains":
+        out = chains(root)
+        _emit(out)
+        return 0 if out.get("ok") else 1
     if args.action == "recent":
-        out = recent(root, args.limit)
+        out = recent(root, args.limit, system=args.element,
+                     masters=args.master)
         _emit(out)
         return 0 if out.get("ok") else 1
     if args.action == "sync":
@@ -698,6 +869,7 @@ def main(argv=None) -> int:
                    "error": f"{type(e).__name__}: {e}"}
         _emit(out)
         return 0 if out.get("ok") else 1
-    out = search(root, args.query if args.query is not None else "")
+    out = search(root, args.query if args.query is not None else "",
+                 system=args.element, masters=args.master)
     _emit(out)
     return 0 if out.get("ok") else 1

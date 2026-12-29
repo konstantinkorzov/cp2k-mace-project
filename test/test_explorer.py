@@ -165,6 +165,59 @@ def main():
               rc == 0 and parsed.get("kind") == "recent"
               and [b.get("seq") for b in parsed.get("blocks") or []] == [4, 3],
               (rc, buf.getvalue()[:120]))
+
+        print("--- chain selection and the fresh wallet view")
+        ch = explorer.chains(results)
+        heights = {c["name"]: c["height"] for c in ch.get("chains") or []}
+        check("chains lists the available chains with heights",
+              ch.get("ok") is True and ch.get("kind") == "chains"
+              and heights.get("Cu") == 4 and ch.get("element") == "Cu",
+              (ch.get("element"), heights))
+        only_cu = explorer.recent(results, limit=10, system="Cu")
+        check("recent of one chain shows only that chain",
+              only_cu.get("ok") is True
+              and all(b.get("system") == "Cu"
+                      for b in only_cu.get("blocks") or [])
+              and [b.get("seq") for b in only_cu.get("blocks") or []] == [4, 3, 2, 1],
+              [b.get("seq") for b in only_cu.get("blocks") or []])
+        check("search is limited to the selected chain",
+              explorer.search(results, txid0, system="Cu").get("ok") is True
+              and explorer.search(results, txid0, system="Fe")
+              .get("kind") == "not_found")
+        check("an invalid chain name is refused",
+              explorer.recent(results, system="../Cu").get("code") == "bad_system"
+              and explorer.search(results, "1", system="Cu/../Fe")
+              .get("code") == "bad_system")
+
+        # The wallet keeps its own synced view (results/.wallet/chain/<sys>):
+        # a stopped local master must not freeze the Explorer at 528 when the
+        # view already has more blocks.
+        view_root = os.path.join(results, ".wallet", "chain")
+        os.makedirs(view_root, exist_ok=True)
+        view = os.path.join(view_root, "Cu")
+        shutil.copytree(el, view)
+        v301.append_block(view, worker=worker, assembler=assembler, n=3,
+                          nonce=14)
+        fresh = explorer.recent(results, limit=1, system="Cu")
+        check("the fresh wallet view wins over the stale local chain",
+              [b.get("seq") for b in fresh.get("blocks") or []] == [5]
+              and fresh.get("blocks", [{}])[0].get("system") == "Cu",
+              [b.get("seq") for b in fresh.get("blocks") or []])
+        check("chains reports the view height",
+              {c["name"]: c["height"] for c in explorer.chains(results)
+               .get("chains") or []}.get("Cu") == 5)
+        check("search finds a block that exists only in the view",
+              explorer.search(results, "5", system="Cu")
+              .get("block", {}).get("seq") == 5)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = explorer.main(["chains", "--results-root", results])
+        parsed = json.loads(buf.getvalue())
+        check("the CLI chains action prints the chain list",
+              rc == 0 and parsed.get("kind") == "chains"
+              and any(c.get("name") == "Cu" and c.get("height") == 5
+                      for c in parsed.get("chains") or []),
+              (rc, buf.getvalue()[:120]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")

@@ -188,7 +188,7 @@ function main() {
                           'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
                           'm-cp2k-log', 'w-element-filter',
                           'exq', 'ex-search', 'ex-status', 'ex-result',
-                          'ex-recent']) {
+                          'ex-recent', 'ex-chain']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -212,6 +212,15 @@ function main() {
             && html.includes('id="ex-recent"')
             && /class="ex-row"[^>]*data-exq=/.test(html),
             'recent table missing');
+        check('the panel exposes /api/explorer/chains',
+            reqSrc.includes("'/api/explorer/chains'"));
+        check('the explorer has a chain selector like the wallet',
+            html.includes("api('/api/explorer/chains')")
+            && html.includes('id="ex-chain"'));
+        check('explorer recent and search send the selected chain',
+            html.includes("{ query: q, element }")
+            && /api\('\/api\/explorer\/recent', \{[\s\S]{0,120}element,/
+                .test(html));
         check('the panel forces a GitHub update check on page load',
             /checkUpdate\(true\)\;/.test(html)
             && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));

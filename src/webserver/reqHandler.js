@@ -149,7 +149,9 @@ exports.handle = function (app) {
     app.post('/api/wallet/confirmations', onWalletConfirmations);
 
     // local block explorer
+    app.get('/api/explorer/chains', onExplorerChains);
     app.get('/api/explorer/recent', onExplorerRecent);
+    app.post('/api/explorer/recent', onExplorerRecent);
     app.get('/api/explorer/search', onExplorerSearch);
     app.post('/api/explorer/search', onExplorerSearch);
 
@@ -1194,15 +1196,37 @@ async function onWalletTx(req, res) {
 
 // ---------- Block explorer ----------
 
-// Newest blocks of the local chain(s): the start table under the search bar.
+// Chains (elements) available in the results directory, with heights.
+async function onExplorerChains(req, res) {
+    try {
+        const args = ['src/explorer/explorer.py', 'chains',
+            '--results-root', global.paths.RESULTS_DIR];
+        const out = await runPython(args, {}, 60000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+// Newest blocks of the selected chain: the start table under the search bar.
 async function onExplorerRecent(req, res) {
     try {
-        let limit = parseInt((req.query && req.query.limit) || 10, 10);
+        const body = req.body || {};
+        const query = req.query || {};
+        let limit = parseInt(body.limit || query.limit || 10, 10);
         if (!Number.isFinite(limit)) limit = 10;
         limit = Math.max(1, Math.min(limit, 50));
         const args = ['src/explorer/explorer.py', 'recent',
             '--results-root', global.paths.RESULTS_DIR,
             '--limit', String(limit)];
+        const element = String(body.element || query.element || '').trim();
+        if (element) args.push('--element', element);
+        // Masters may feed the wallet chain view (same list as the Wallet tab).
+        const masters = Array.isArray(body.masters) ? body.masters : [];
+        for (const url of masters.slice(0, 32)) {
+            const u = String(url || '').trim();
+            if (u) args.push('--master', u);
+        }
         const out = await runPython(args, {}, 60000);
         res.json(out);
     } catch (e) {
@@ -1212,16 +1236,19 @@ async function onExplorerRecent(req, res) {
 
 async function onExplorerSearch(req, res) {
     // Read-only lookup over the local chain files (SQLite index explorer.db):
-    // transaction hash, block hash/number or wallet address.
+    // transaction hash, block hash/number or wallet address of ONE chain.
     try {
         const body = req.body || {};
         const query = String((body && body.query)
             || (req.query && (req.query.q || req.query.query)) || '').trim();
         if (!query) return bad(res, 400, 'query required');
         if (query.length > 200) return bad(res, 400, 'query is too long');
+        const element = String((body && body.element)
+            || (req.query && req.query.element) || '').trim();
         const args = ['src/explorer/explorer.py', 'search',
             '--results-root', global.paths.RESULTS_DIR,
             '--query', query];
+        if (element) args.push('--element', element);
         const out = await runPython(args, {}, 60000);
         res.json(out);
     } catch (e) {

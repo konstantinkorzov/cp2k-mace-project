@@ -558,6 +558,12 @@
     <p class="muted" style="margin-top:-4px">
       <%= T("Enter a transaction hash, a block hash (or block number) or a wallet address. The explorer reads the local chain and keeps a fast SQLite index in explorer.db.") %>
     </p>
+    <div class="row" style="margin-bottom:8px">
+      <div>
+        <label><%= T("Chain") %></label>
+        <select id="ex-chain"></select>
+      </div>
+    </div>
     <div class="row">
       <div style="flex:1 1 520px">
         <input type="text" id="exq" spellcheck="false" autocomplete="off"
@@ -846,7 +852,7 @@ $$('nav.tabs button').forEach((btn) => {
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
-    if (activeTab === 'explorer') { explorerRecent(); }
+    if (activeTab === 'explorer') { refreshExplorerChains(); explorerRecent(); }
   });
 });
 
@@ -3936,6 +3942,44 @@ function exAddressResult(data) {
   return head + cards;
 }
 
+function explorerMasters() {
+  try {
+    return typeof walletMasters === 'function' ? walletMasters() : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function applyExplorerChains(chains, current) {
+  const sel = document.getElementById('ex-chain');
+  if (!sel) return;
+  const keep = sel.value || current || 'Cu';
+  const byName = new Map((chains || []).map((c) => [c.name, c]));
+  const rows = [];
+  for (const el of ELEMENT_LIST) {
+    const c = byName.get(el.symbol);
+    rows.push(`<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})`
+      + (c ? ` - ${numText(c.height)} ${blocksWord(c.height)}`
+           : ' - ' + t('no chain yet')) + '</option>');
+    byName.delete(el.symbol);
+  }
+  for (const c of byName.values()) {
+    rows.push(`<option value="${esc(c.name)}">${esc(c.name)} - ${numText(c.height)} ${blocksWord(c.height)}</option>`);
+  }
+  sel.innerHTML = rows.join('') || '<option value="">' + t('no chains') + '</option>';
+  const opts = Array.from(sel.options || []);
+  if (keep && opts.some((o) => o.value === keep)) sel.value = keep;
+  else if (opts.length) sel.value = opts[0].value;
+}
+
+async function refreshExplorerChains() {
+  const sel = document.getElementById('ex-chain');
+  if (!sel) return;
+  const data = await api('/api/explorer/chains');
+  if (!data || data.ok === false) return;
+  applyExplorerChains(data.chains || [], data.element || null);
+}
+
 function exRecentTable(blocks) {
   const rows = (blocks || []).map((b) => {
     const sys = b.system ? `<span class="muted">${esc(b.system)}</span> ` : '';
@@ -3962,13 +4006,20 @@ function exRecentTable(blocks) {
 async function explorerRecent() {
   const box = document.getElementById('ex-recent');
   if (!box) return;
-  const data = await api('/api/explorer/recent');
+  const sel = document.getElementById('ex-chain');
+  const element = (sel && sel.value) ? sel.value : null;
+  const data = await api('/api/explorer/recent', {
+    element,
+    masters: explorerMasters(),
+  });
   if (!data || data.ok === false) {
     const msg = (data && data.error) || t('Search failed');
     box.innerHTML = `<span class="muted">${esc(msg)}</span>`;
     return;
   }
   box.innerHTML = exRecentTable(data.blocks || []);
+  // The chain view may have grown while syncing: refresh the chain heights.
+  refreshExplorerChains();
 }
 
 async function explorerSearch() {
@@ -3983,13 +4034,16 @@ async function explorerSearch() {
   }
   if (status) status.textContent = t('Searching the chain...');
   box.innerHTML = '';
-  const data = await api('/api/explorer/search', { query: q });
+  const chainSel = document.getElementById('ex-chain');
+  const element = (chainSel && chainSel.value) ? chainSel.value : null;
+  const data = await api('/api/explorer/search', { query: q, element });
   if (status) status.textContent = '';
   if (!data || data.ok === false) {
     const map = {
       empty: t('Enter a query'),
       too_long: t('The query is too long'),
       bad_address: t('Invalid address (checksum mismatch)'),
+      bad_system: t('Invalid chain name'),
       bad_format: t('Enter a transaction hash, block hash/number or dft1... address'),
       index_error: t('Index error'),
     };
@@ -4011,7 +4065,15 @@ function wireExplorer() {
   if (input) input.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') explorerSearch();
   });
-  explorerRecent();
+  const chain = document.getElementById('ex-chain');
+  if (chain) chain.addEventListener('change', () => {
+    const box = document.getElementById('ex-result');
+    if (box) box.innerHTML = '';
+    const status = document.getElementById('ex-status');
+    if (status) status.textContent = '';
+    explorerRecent();
+  });
+  refreshExplorerChains().then(() => explorerRecent());
 }
 
 document.addEventListener('click', (ev) => {
@@ -4092,6 +4154,7 @@ async function loadElements() {
     // before a wallet is opened show the same list as the master has
     applyChains([], null);
   }
+  refreshExplorerChains();
 }
 
 // suggest the master port from the settings (config.json -> port) and show the
