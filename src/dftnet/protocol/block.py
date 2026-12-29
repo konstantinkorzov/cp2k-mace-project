@@ -109,10 +109,15 @@ def tx_shape_problems(tx) -> list[str]:
             problems.append(rc.problem(rc.TX_SHAPE, f"{key} is not a list"))
     if problems:
         return problems
-    if tx.get("version") != consensus.TX_VERSION:
+    # Strict type: Python's `8.0 == 8` (and `True == 1`) let a float version
+    # through shape checks while Wire encodes int and float with different
+    # tags, so the txid differs from the canonical one (audit 2026-12-29,
+    # A-2).
+    version = tx.get("version")
+    if type(version) is not int or version != consensus.TX_VERSION:
         problems.append(rc.problem(
             rc.TX_SHAPE,
-            f"version {tx.get('version')!r} != {consensus.TX_VERSION}"))
+            f"version {version!r} != {consensus.TX_VERSION}"))
     if "pq" in tx and tx.get("type") == "coinbase":
         problems.append(rc.problem(
             rc.TX_SHAPE, "coinbase: a pq list is not allowed"))

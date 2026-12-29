@@ -643,6 +643,10 @@ def test_audit_2026_12_19_round2():
     # A-3 / A-8: every geometry generator rejects huge and NaN coordinates.
     class _Queue:
         fingerprints = lambda self: []  # noqa: E731
+        # TemplateService._queued_item iterates queue.items() (a real
+        # templates.ResultQueue has it); the stale stub stopped the suite in
+        # the middle (audit 2026-12-29, A-3).
+        items = lambda self: []  # noqa: E731
 
     rules = {"counts": {}, "floor_n": 2, "formula_size": 1,
              "allowed_bases": {BASE}, "known": [], "head_id": BASE,
@@ -1342,6 +1346,23 @@ def test_audit_2026_12_19_round5():
           (sess.trust_env, proxy_blocked), attack=True)
 
 
+def test_audit_2026_12_29():
+    """Regressions for the 2026-12-29 independent audit: A-2 strict version."""
+    base = {"type": "transfer", "inputs": [], "outputs": [],
+            "forkid": "ab" * 32}
+    for bad in (8.0, True, "8", None):
+        probs = chain.tx_shape_problems(dict(base, version=bad))
+        check(f"A-2: tx version {bad!r} is TX_SHAPE",
+              rc.has_code(probs, rc.TX_SHAPE)
+              and any("version" in str(p) for p in probs),
+              [str(p) for p in probs][:2], attack=True)
+    ok_probs = chain.tx_shape_problems(
+        dict(base, version=consensus.TX_VERSION))
+    check("A-2: integer TX_VERSION still passes the shape check",
+          not any("version" in str(p) for p in ok_probs),
+          [str(p) for p in ok_probs][:2])
+
+
 def verify_mod_check_txs(txs, retries=0):
     """Import shim: _check_txs lives in chain.verify."""
     from importlib import import_module
@@ -1379,6 +1400,7 @@ def main_run():
     test_audit_2026_12_19_round3()
     test_audit_2026_12_19_round4()
     test_audit_2026_12_19_round5()
+    test_audit_2026_12_29()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

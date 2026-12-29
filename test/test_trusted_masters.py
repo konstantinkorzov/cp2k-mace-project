@@ -39,6 +39,14 @@ from config_loader import Config  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
+
+
+def _raises_value_error(status, seq, block_id):
+    try:
+        status.mark_trusted(seq, block_id, source="peer")
+        return False
+    except ValueError:
+        return True
 ADDRESS = ("dft1qf07kl36v5kngrlqt7wdx0uemj93zyseygandtuvvqwuv3s0qmv"
            "3x8jv0v8")
 TRUSTED_IP = "10.0.0.5"
@@ -594,6 +602,60 @@ def main():
                   and bool(res5.get("errors"))
                   and st4.is_verified(2, ids4[2]) is False,
                   (res5, st4.get(2)))
+
+            # A-1 (audit 2026-12-29): the local CP2K of block 2 finishes while
+            # the claim request is in flight; the trusted claim must not
+            # replace the local record (cp2k_verified stays True).
+            d5 = os.path.join(tmp, "Cu5")
+            blocks5, by5 = make_chain(d5, 3)
+            ids5 = {seq: str(b["block_id"]) for seq, b in by5.items()}
+            st5 = dft_status.DftStatus(d5)
+            st5.mark(1, ids5[1], True, source="local")
+            st5.mark(2, ids5[2], False, source="peer")
+            st5.mark(3, ids5[3], False, source="peer")
+
+            def race_claims(_peer, seq):
+                if int(seq) == 2:
+                    # the local CP2K run completes in this window
+                    st5.mark(2, ids5[2], True, source="peer")
+                return ids5.get(int(seq), "")
+
+            res_race = sync_mod.refresh_trusted_claims(
+                TRUSTED_URL, cfg=cfg_t, blocks=blocks5, status=st5,
+                fetch_claim=race_claims)
+            rec2 = st5.get(2) or {}
+            check("A-1: a claim arriving after local CP2K keeps the local record",
+                  res_race.get("checked") == 2 and res_race.get("marked") == 1
+                  and rec2.get("source") == "peer"
+                  and st5.cp2k_verified(2, ids5[2]) is True
+                  and st5.is_trusted(2, ids5[2]) is False
+                  and st5.is_trusted(3, ids5[3]) is True,
+                  (res_race, rec2, st5.cp2k_verified(2, ids5[2])))
+            check("A-1: mark_trusted refuses a verified local record",
+                  st5.mark_trusted(2, ids5[2],
+                                   source="trusted:10.0.0.9") is False
+                  and st5.cp2k_verified(2, ids5[2]) is True, st5.get(2))
+            check("A-1: mark_trusted upgrades a checkpoint record",
+                  st5.mark(3, ids5[3], True, source="checkpoint") is None
+                  and st5.mark_trusted(3, ids5[3],
+                                       source="trusted:10.0.0.9",
+                                       reason="again") is True
+                  and str(st5.get(3).get("source")) == "trusted:10.0.0.9",
+                  st5.get(3))
+            st5.mark(3, ids5[3], False, source="peer")
+            written = st5.mark_many(
+                [(1, ids5[1], True, "cp2k prefix"),
+                 (2, ids5[2], True, "cp2k prefix"),
+                 (3, ids5[3], True, "cp2k prefix")], source="checkpoint")
+            check("A-1: mark_many(checkpoint) skips verified local records",
+                  written == 1 and st5.cp2k_verified(2, ids5[2]) is True
+                  and st5.is_trusted(2, ids5[2]) is False
+                  and str(st5.get(1).get("source")) == "local"
+                  and st5.is_trusted(3, ids5[3]) is True,
+                  (written, st5.get(1), st5.get(2), st5.get(3)))
+            check("A-1: mark_trusted only accepts trusted sources",
+                  _raises_value_error(st5, 2, ids5[2]),
+                  "peer source must be refused")
 
         print("--- 10. catch_up_chain prefers a trusted master on a tie ---")
         chosen = []

@@ -634,6 +634,13 @@ function maceTarget(opts = {}) {
             )).element || 'Cu');
         } catch (e) { element = 'Cu'; }
     }
+    // Same rule as startMace: `element` becomes a path component and an argv
+    // entry in every MACE function (maceFinal/maceRetry/maceSetPause). ".."
+    // passed the old sanitizer and pointed fdDir at dft_final/.. (audit
+    // 2026-12-29, H8).
+    if (!ELEMENT_RE.test(String(element))) {
+        throw new Error('invalid system name (latin letters/digits/._-)');
+    }
     const safe = String(element).replace(/[^A-Za-z0-9_.-]/g, '_') || 'system';
     let outputDir = null;
     try {
@@ -803,8 +810,7 @@ function maceFinal(opts = {}) {
             started_at: current.started_at || null,
         };
     }
-    const fdDir = path.join(target.outputDir, 'dft_final',
-        String(target.element).replace(/[\\/]/g, '_'));
+    const fdDir = path.join(target.outputDir, 'dft_final', target.safe);
     const sizes = Object.keys(results).map(Number)
         .filter((n) => Number.isInteger(n) && n > 0)
         .sort((a, b) => a - b);

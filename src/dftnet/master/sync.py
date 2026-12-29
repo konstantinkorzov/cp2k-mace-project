@@ -335,8 +335,14 @@ def refresh_trusted_claims(peer: str, *, cfg: dict, blocks: list[dict],
             break
         out["checked"] += 1
         if claim == bid:
-            status.mark(seq, bid, True, source=source,
-                        reason="cp2k claim of a trusted master")
+            # The local CP2K of this block may finish while the claim request
+            # is in flight: mark_trusted refuses, under the status lock, to
+            # replace a verified local record of the same block with a trusted
+            # claim (audit 2026-12-29, A-1). `marked` counts only records
+            # actually written.
+            wrote = status.mark_trusted(
+                seq, bid, source=source,
+                reason="cp2k claim of a trusted master")
             # Stop a local CP2K run on this exact block if one is in flight:
             # its result is no longer needed.
             stopped = verify_cancel.cancel(bid)
@@ -345,7 +351,8 @@ def refresh_trusted_claims(peer: str, *, cfg: dict, blocks: list[dict],
                           f"master - stopped {stopped} local CP2K run(s)",
                           event="trusted.claim_cancelled", level="info",
                           peer=peer, seq=seq, stopped=stopped)
-            out["marked"] += 1
+            if wrote:
+                out["marked"] += 1
     if out["marked"]:
         log.event(f"[Peer] {peer}: {out['marked']} block(s) marked verified "
                   f"by a trusted master's CP2K claim",

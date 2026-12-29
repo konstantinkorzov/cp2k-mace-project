@@ -289,17 +289,18 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
         # Any already verified record of THIS exact block is kept as is: a
         # local CP2K run or a peer verification must not lose its source and
         # `cp2k_verified()` claim just because the prefix matches a checkpoint
-        # (audit 2026-12-28, A-1).
+        # (audit 2026-12-28, A-1). The same rule is enforced atomically inside
+        # mark_many (a local record that appears right after this check is
+        # kept too; audit 2026-12-29, A-1).
         if (cur.get("verified")
                 and str(cur.get("block_id") or "").strip().lower() == bid):
             continue
         updates.append((seq, bid, True, "checkpoint trusted prefix"))
-    if updates:
-        status.mark_many(updates, source="checkpoint")
+    written = status.mark_many(updates, source="checkpoint") if updates else 0
     log.event(f"[Checkpoint] trusted prefix 1..{height} "
-              f"({match['block_id'][:16]}...); {len(updates)} block(s) marked - "
+              f"({match['block_id'][:16]}...); {written} block(s) marked - "
               f"CP2K re-verification skipped",
               event="chain.checkpoint_trusted", level="info",
-              height=height, block_id=match["block_id"], marked=len(updates))
+              height=height, block_id=match["block_id"], marked=written)
     return {"matched": True, "height": height, "block_id": match["block_id"],
-            "marked": len(updates), "reason": ""}
+            "marked": written, "reason": ""}

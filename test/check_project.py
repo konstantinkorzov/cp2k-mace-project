@@ -254,6 +254,7 @@ def step_project_modules():
 def step_offline_tests():
     hr("4. OFFLINE LOGIC TESTS (no CP2K)")
     for name, timeout in (("test_zero_trust.py", 600),
+                          ("attack_suite.py", 240),
                           ("test_v301_protocol.py", 120),
                           ("test_v301_block.py", 120),
                           ("test_v301_audit.py", 120),

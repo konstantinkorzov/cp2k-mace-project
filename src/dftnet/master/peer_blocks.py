@@ -257,14 +257,23 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 # A claim for this exact block: stop any other running CP2K
                 # verification of it (this thread may not be the only one).
                 verify_cancel.cancel(matched_id)
+            trusted_recorded = trusted_now
             if ctx.dft_status is not None and mark_status:
                 # The genesis has no DFT result: it is verified by construction.
-                ctx.dft_status.mark(
-                    seq, header.get("block_id"),
-                    int(seq) == 1 or trusted_now,
-                    source=(f"trusted:{trusted_host}" if trusted_now else peer),
-                    reason=("cp2k claim of a trusted master"
-                            if trusted_now else None))
+                if int(seq) == 1:
+                    ctx.dft_status.mark(seq, header.get("block_id"), True,
+                                        source=peer)
+                elif trusted_now:
+                    # Atomic: a local CP2K record of this exact block that
+                    # finished first is kept, never replaced by the claim
+                    # (audit 2026-12-29, A-1).
+                    trusted_recorded = ctx.dft_status.mark_trusted(
+                        seq, header.get("block_id"),
+                        source=f"trusted:{trusted_host}",
+                        reason="cp2k claim of a trusted master")
+                else:
+                    ctx.dft_status.mark(seq, header.get("block_id"), False,
+                                        source=peer)
             if (ctx.dft_status is not None
                     and int(seq) >= chain_checkpoints.top_height()):
                 chain_checkpoints.apply_status(element_dir, ctx.dft_status)
@@ -279,10 +288,14 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 log.event(f"[Master] ! frame export of block {seq}: {e}",
                           event="frames.export_failed", level="warn", seq=seq)
             if trusted_now:
-                log.event(f"[Peer] block {seq} from trusted master "
-                          f"{trusted_host}: CP2K claim accepted, marked verified "
-                          f"without local CP2K", event="peer.block_trusted",
-                          level="info", peer=peer, seq=seq, host=trusted_host)
+                if trusted_recorded:
+                    log.event(f"[Peer] block {seq} from trusted master "
+                              f"{trusted_host}: CP2K claim accepted, marked "
+                              f"verified without local CP2K",
+                              event="peer.block_trusted", level="info",
+                              peer=peer, seq=seq, host=trusted_host)
+                # else: the block was already verified locally (CP2K); the
+                # claim neither replaces the record nor needs a log line.
             else:
                 log.event(f"[Peer] block {seq} from {peer}: structural only, "
                           f"DFT pending", event="peer.block_structural",

@@ -230,7 +230,10 @@ believe something false at bounded cost.
   `cp2k_profile`.
 - Two-day address cleanup (`peer_cleanup.py`, `master_cleanup.js`): unreachable
   addresses are forgotten across settings/panel by normalised `host:port`;
-  loopback/private addresses are never removed.
+  loopback addresses and this node's own address are never removed. RFC1918
+  addresses (`10/8`, `172.16/12`, `192.168/16`) of OTHER nodes are ordinary
+  peers and ARE removed - pinned by `test/test_peer_cleanup.py` and
+  `test/test_master_cleanup.js` (audit 2026-12-29, Info).
 - Template results are not final while `queued`: the master keeps bounded
   outcomes by `template_hash`; `POST /template-result-status` returns
   `queued|verifying|written|dropped|rejected|unknown`; the worker persists
@@ -675,7 +678,8 @@ paths use the same rules.
   gossip/candidate caps, signed hello, peer 429/bans/cooldowns, push/pull/
   sync/reorg budgets, push `state_path` and verified claim binding, mempool
   gossip/pull limits, `/peers`/`/get_masters` information leakage, two-day
-  address cleanup (`host:port` normalization, loopback/private protection,
+  address cleanup (`host:port` normalization, loopback/own-node protection
+  (RFC1918 peers are removed),
   panel trust lists), max blocks/files/paths in sync.
 - Admin & panel: all `/admin/*` routes (status/config/peers/trust/keys/
   secure-clients/passwd/balances/sync/node-keys) auth and side effects; panel

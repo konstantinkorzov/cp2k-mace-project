@@ -228,7 +228,10 @@
   устаревший локальный `cp2k_profile`.
 - Очистка адресов за двое суток (`peer_cleanup.py`, `master_cleanup.js`):
   недоступные адреса забываются во всех настройках/панели по нормализованному
-  `host:port`; loopback/private никогда не удаляются.
+  `host:port`; loopback и собственный адрес узла никогда не удаляются.
+  RFC1918-адреса (`10/8`, `172.16/12`, `192.168/16`) ДРУГИХ узлов — обычные
+  пиры и удаляются (закреплено `test/test_peer_cleanup.py` и
+  `test/test_master_cleanup.js`; аудит 2026-12-29, Info).
 - Результаты шаблонов не финальны, пока `queued`: мастер держит ограниченный
   набор исходов по `template_hash`; `POST /template-result-status` возвращает
   `queued|verifying|written|dropped|rejected|unknown`; воркер сохраняет в outbox
@@ -688,7 +691,8 @@ blobs/<sha>.wfn`, обработка `geom_version`, канонические к
   лимиты gossip/кандидатов, подписанный hello, 429/баны/кулдауны пиров, лимиты
   push/pull/sync/reorg, привязка push `state_path` и verified claim, лимиты
   gossip/pull мемпула, утечки информации `/peers`/`/get_masters`, очистка
-  адресов за двое суток (нормализация `host:port`, защита loopback/private,
+  адресов за двое суток (нормализация `host:port`, защита loopback/своего
+  узла; RFC1918-пиры удаляются,
   trust-списки панели), лимиты блоков/файлов/путей в sync.
 - Admin и панель: аутентификация и побочные эффекты всех `/admin/*` (status/
   config/peers/trust/keys/secure-clients/passwd/balances/sync/node-keys);

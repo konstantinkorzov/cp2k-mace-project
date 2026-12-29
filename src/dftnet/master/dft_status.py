@@ -61,6 +61,25 @@ class DftStatus:
         durable.atomic_replace(tmp, self.path)
         self.exists = True
 
+    @staticmethod
+    def _is_trusted_source(source: str | None) -> bool:
+        src = str(source or "")
+        return src == "checkpoint" or src.startswith("trusted:")
+
+    @classmethod
+    def _protects_local(cls, rec: dict, block_id: str) -> bool:
+        """A verified record of THIS block that a trust shortcut must not lose.
+
+        Replacing a local CP2K (or ordinary-peer) record with a trusted claim
+        turned `cp2k_verified` false and dropped this node's own CP2K claim for
+        the block (audit 2026-12-29, A-1).
+        """
+        return bool(
+            rec.get("verified")
+            and str(rec.get("block_id") or "").strip().lower()
+            == str(block_id or "").strip().lower()
+            and not cls._is_trusted_source(rec.get("source")))
+
     def mark(self, seq: int, block_id: str, verified: bool, *,
              source: str | None = None, reason: str | None = None) -> None:
         """Record one block; a block_id change starts a fresh record."""
@@ -78,6 +97,35 @@ class DftStatus:
             self.blocks[key] = rec
             self._save()
 
+    def mark_trusted(self, seq: int, block_id: str, *,
+                     source: str, reason: str | None = None) -> bool:
+        """Record a trust shortcut (checkpoint / trusted master CP2K claim).
+
+        Atomic and monotone in trust: a verified record of the SAME block that
+        came from local CP2K or from an ordinary peer is never overwritten by
+        a trusted claim, so `cp2k_verified` and the node's own claim survive a
+        claim that arrives while the local run is finishing (audit 2026-12-29,
+        A-1). Returns False when the existing record was kept.
+        """
+        if not self._is_trusted_source(source):
+            raise ValueError(f"not a trusted source: {source!r}")
+        with self.lock:
+            key = str(int(seq))
+            old = self.blocks.get(key, {})
+            if self._protects_local(old, block_id):
+                return False
+            rec = {
+                "block_id": str(block_id),
+                "verified": True,
+                "source": str(source),
+                "checked_at": time.time(),
+            }
+            if reason:
+                rec["reason"] = str(reason)
+            self.blocks[key] = rec
+            self._save()
+            return True
+
     def mark_many(self, items: list[tuple[int, str, bool, str]],
                   source: str | None = None) -> int:
         """Apply several (seq, block_id, verified, reason) records, ONE save.
@@ -86,9 +134,19 @@ class DftStatus:
         gone (a structurally synced chain, a stale verified record); saving the
         whole map per block would be quadratic. `source` marks the origin of
         the whole batch (e.g. "checkpoint"); None keeps the old record shape.
+        A verified batch from a trusted source skips a verified record of the
+        same block that was NOT obtained by a trust shortcut (audit 2026-12-29,
+        A-1): check and write happen under one lock. Returns the number of
+        records actually written.
         """
+        trusted = self._is_trusted_source(source)
+        written = 0
         with self.lock:
             for seq, block_id, verified, reason in items:
+                key = str(int(seq))
+                old = self.blocks.get(key, {})
+                if trusted and verified and self._protects_local(old, block_id):
+                    continue
                 rec = {"block_id": str(block_id or ""),
                        "verified": bool(verified),
                        "checked_at": time.time()}
@@ -96,10 +154,11 @@ class DftStatus:
                     rec["source"] = str(source)
                 if reason:
                     rec["reason"] = str(reason)
-                self.blocks[str(int(seq))] = rec
-            if items:
+                self.blocks[key] = rec
+                written += 1
+            if written:
                 self._save()
-        return len(items)
+        return written
 
     def drop_above(self, seq: int) -> int:
         """Forget the records above `seq` (blocks removed by a rollback).

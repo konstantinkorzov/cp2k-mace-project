@@ -108,15 +108,15 @@ try {
         fin.stage === 'final_dft' && fin.updated_at === 1700000000);
 
     // 2) pause flag: create / report / remove, safe element names
-    const on = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe/2', paused: true });
+    const on = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe_2', paused: true });
     const flag = path.join(OUT, 'mace_pause_Fe_2.flag');
     check('maceSetPause(true) creates the safe-named flag',
         on.ok && on.paused === true && fs.existsSync(flag), JSON.stringify(on));
-    const pausedView = procs.maceFinal({ outputDir: DIR_REL, element: 'Fe/2' });
+    const pausedView = procs.maceFinal({ outputDir: DIR_REL, element: 'Fe_2' });
     check('maceFinal reports paused (no checkpoint for Fe/2 is still ok)',
         pausedView.ok === true && pausedView.paused === true
         && pausedView.rows.length === 0);
-    const off = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe/2', paused: false });
+    const off = procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe_2', paused: false });
     check('maceSetPause(false) removes the flag',
         off.ok && off.paused === false && !fs.existsSync(flag));
     check('a directory outside the project is refused',
@@ -278,6 +278,18 @@ try {
             }
         })();
         check('a retry without a size is refused', bad);
+        const badEl = (fn) => {
+            try { fn(); return false; } catch (e) {
+                return /invalid system name/.test(String(e.message));
+            }
+        };
+        check('maceFinal refuses a path-like element ("..")',
+            badEl(() => procs.maceFinal({ outputDir: DIR_REL, element: '..' })));
+        check('maceRetry refuses a path-like element ("..")',
+            badEl(() => procs.maceRetry({ outputDir: DIR_REL, element: '..', n: 3 })));
+        check('maceSetPause refuses a slash in the element ("Fe/2")',
+            badEl(() => procs.maceSetPause({ outputDir: DIR_REL, element: 'Fe/2',
+                paused: true })));
         stopChild();
         finish();
     }());
