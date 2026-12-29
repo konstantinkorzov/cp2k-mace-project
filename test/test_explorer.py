@@ -130,6 +130,21 @@ def main():
               explorer.search(results, "dft1notanaddress")
               .get("code") == "bad_address")
 
+        print("--- recent blocks")
+        rec = explorer.recent(results, limit=2)
+        rec_blocks = rec.get("blocks") or []
+        check("recent returns the newest blocks first",
+              rec.get("ok") is True and rec.get("kind") == "recent"
+              and [b.get("seq") for b in rec_blocks] == [4, 3],
+              [b.get("seq") for b in rec_blocks])
+        b0 = rec_blocks[0] if rec_blocks else {}
+        check("recent rows carry the explorer table fields",
+              all(k in b0 for k in ("system", "seq", "block_id",
+                                    "created_at", "n_atoms", "tx_count")),
+              sorted(b0))
+        check("recent limit is clamped to the available blocks",
+              len((explorer.recent(results, limit=50).get("blocks") or [])) == 4)
+
         print("--- CLI output is one JSON object")
         import io
         import contextlib
@@ -141,6 +156,15 @@ def main():
         parsed = json.loads(buf.getvalue())
         check("the CLI prints JSON and returns 0 on success",
               rc == 0 and parsed.get("txid") == txid0, (rc, buf.getvalue()[:120]))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = explorer.main(["recent", "--results-root", results,
+                                "--limit", "2"])
+        parsed = json.loads(buf.getvalue())
+        check("the CLI recent action prints the newest blocks",
+              rc == 0 and parsed.get("kind") == "recent"
+              and [b.get("seq") for b in parsed.get("blocks") or []] == [4, 3],
+              (rc, buf.getvalue()[:120]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")

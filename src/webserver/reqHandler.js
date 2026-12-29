@@ -149,6 +149,7 @@ exports.handle = function (app) {
     app.post('/api/wallet/confirmations', onWalletConfirmations);
 
     // local block explorer
+    app.get('/api/explorer/recent', onExplorerRecent);
     app.get('/api/explorer/search', onExplorerSearch);
     app.post('/api/explorer/search', onExplorerSearch);
 
@@ -1192,6 +1193,22 @@ async function onWalletTx(req, res) {
 }
 
 // ---------- Block explorer ----------
+
+// Newest blocks of the local chain(s): the start table under the search bar.
+async function onExplorerRecent(req, res) {
+    try {
+        let limit = parseInt((req.query && req.query.limit) || 10, 10);
+        if (!Number.isFinite(limit)) limit = 10;
+        limit = Math.max(1, Math.min(limit, 50));
+        const args = ['src/explorer/explorer.py', 'recent',
+            '--results-root', global.paths.RESULTS_DIR,
+            '--limit', String(limit)];
+        const out = await runPython(args, {}, 60000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
 
 async function onExplorerSearch(req, res) {
     // Read-only lookup over the local chain files (SQLite index explorer.db):

@@ -640,17 +640,50 @@ def search(results_root: str, query: str) -> dict:
                 "error": f"{type(e).__name__}: {e}"}
 
 
+def recent(results_root: str, limit: int = 10) -> dict:
+    """The newest indexed blocks across all chains (Explorer start table)."""
+    root = os.path.abspath(results_root or _default_root())
+    db_path = os.path.join(root, "explorer.db")
+    try:
+        limit = max(1, min(int(limit), 50))
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        with _FileLock(db_path + ".lock"):
+            con = open_index(db_path)
+            try:
+                sync_index(con, root)
+                rows = con.execute(
+                    "SELECT * FROM blocks ORDER BY "
+                    "COALESCE(created_at_sec, 0) DESC, seq DESC, system ASC "
+                    "LIMIT ?", (limit,)).fetchall()
+                blocks = [_block_dict(con, r) for r in rows]
+                return {"ok": True, "kind": "recent", "blocks": blocks}
+            finally:
+                con.close()
+    except Exception as e:  # noqa: BLE001 - a lookup answer, not a crash
+        return {"ok": False, "code": "index_error",
+                "error": f"{type(e).__name__}: {e}"}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Local chain explorer (JSON)")
     ap.add_argument("action", nargs="?", default="search",
-                    choices=["search", "sync"],
-                    help="search (default): answer one query; sync: update index")
+                    choices=["search", "sync", "recent"],
+                    help="search (default): answer one query; sync: update "
+                         "index; recent: newest blocks")
     ap.add_argument("--results-root", default=None,
                     help="results directory (default: <repo>/results)")
     ap.add_argument("--query", default=None,
                     help="transaction hash, block hash/number or address")
+    ap.add_argument("--limit", type=int, default=10,
+                    help="how many blocks the recent action returns (1..50)")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.results_root or _default_root())
+    if args.action == "recent":
+        out = recent(root, args.limit)
+        _emit(out)
+        return 0 if out.get("ok") else 1
     if args.action == "sync":
         db_path = os.path.join(root, "explorer.db")
         try:

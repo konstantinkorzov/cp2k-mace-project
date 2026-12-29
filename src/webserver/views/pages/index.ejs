@@ -90,6 +90,8 @@
   table.tbl th, table.tbl td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   table.tbl th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
   table.tbl td.num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+  table.tbl tr.ex-row { cursor: pointer; }
+  table.tbl tr.ex-row:hover td { background: #f7fafc; }
   .proc { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
   .proc .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
   .proc .head b { font-size: 13px; }
@@ -567,6 +569,10 @@
     </div>
     <div class="muted" id="ex-status" style="margin-top:6px"></div>
   </div>
+  <div class="card">
+    <h2 style="font-size:15px"><%= T("Recent blocks") %></h2>
+    <div id="ex-recent"></div>
+  </div>
   <div id="ex-result"></div>
 </section>
 
@@ -840,6 +846,7 @@ $$('nav.tabs button').forEach((btn) => {
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
+    if (activeTab === 'explorer') { explorerRecent(); }
   });
 });
 
@@ -3929,6 +3936,41 @@ function exAddressResult(data) {
   return head + cards;
 }
 
+function exRecentTable(blocks) {
+  const rows = (blocks || []).map((b) => {
+    const sys = b.system ? `<span class="muted">${esc(b.system)}</span> ` : '';
+    return `<tr class="ex-row" data-exq="${esc(b.block_id || '')}" title="${esc(t('Open block'))}">
+      <td>${sys}<code>#${esc(String(b.seq == null ? '' : b.seq))}</code></td>
+      <td class="mono" style="word-break:break-all">${esc(b.block_id || '')}</td>
+      <td><code>${esc(b.created_at || '')}</code></td>
+      <td class="num">${esc(String(b.n_atoms == null ? '-' : b.n_atoms))}</td>
+      <td class="num">${esc(String(b.tx_count == null ? '-' : b.tx_count))}</td>
+    </tr>`;
+  }).join('');
+  if (!rows) {
+    return `<span class="muted">${esc(t('No blocks in the local chain yet.'))}</span>`;
+  }
+  return `<table class="tbl"><thead><tr>
+    <th>${esc(t('Block'))}</th>
+    <th>${esc(t('Block hash'))}</th>
+    <th>${esc(t('Time'))}</th>
+    <th style="text-align:right">${esc(t('Atoms (n)'))}</th>
+    <th style="text-align:right">${esc(t('Transactions'))}</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function explorerRecent() {
+  const box = document.getElementById('ex-recent');
+  if (!box) return;
+  const data = await api('/api/explorer/recent');
+  if (!data || data.ok === false) {
+    const msg = (data && data.error) || t('Search failed');
+    box.innerHTML = `<span class="muted">${esc(msg)}</span>`;
+    return;
+  }
+  box.innerHTML = exRecentTable(data.blocks || []);
+}
+
 async function explorerSearch() {
   const input = document.getElementById('exq');
   const status = document.getElementById('ex-status');
@@ -3969,6 +4011,7 @@ function wireExplorer() {
   if (input) input.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') explorerSearch();
   });
+  explorerRecent();
 }
 
 document.addEventListener('click', (ev) => {

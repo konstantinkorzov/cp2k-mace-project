@@ -187,7 +187,8 @@ function main() {
                           'btn-mace-stop', 'mace-final-dft',
                           'm-cp2k-dir', 'm-cp2k-refresh', 'm-cp2k-file',
                           'm-cp2k-log', 'w-element-filter',
-                          'exq', 'ex-search', 'ex-status', 'ex-result']) {
+                          'exq', 'ex-search', 'ex-status', 'ex-result',
+                          'ex-recent']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
@@ -204,6 +205,13 @@ function main() {
             reqSrc.includes("'/api/explorer/search'"));
         check('the explorer calls the API with the query',
             html.includes("api('/api/explorer/search'"));
+        check('the panel exposes /api/explorer/recent',
+            reqSrc.includes("'/api/explorer/recent'"));
+        check('the explorer loads the recent blocks under the search bar',
+            html.includes("api('/api/explorer/recent'")
+            && html.includes('id="ex-recent"')
+            && /class="ex-row"[^>]*data-exq=/.test(html),
+            'recent table missing');
         check('the panel forces a GitHub update check on page load',
             /checkUpdate\(true\)\;/.test(html)
             && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));
