@@ -114,6 +114,7 @@ exports.handle = function (app) {
     app.get('/api/overview', onOverview);
     app.post('/api/master/start', onMasterStart);
     app.post('/api/worker/start', onWorkerStart);
+    app.post('/api/worker/restart', onWorkerRestart);
     app.post('/api/worker/reset', onWorkerReset);
     app.post('/api/process/stop', onProcessStop);
     app.get('/api/process/log', onProcessLog);
@@ -338,6 +339,23 @@ async function onWorkerStart(req, res) {
             rewardAddress: body.rewardAddress,
             priority: body.priority,
             masters: Array.isArray(body.masters) ? body.masters : [],
+            elementFilter: body.elementFilter,
+        });
+        res.json({ ok: true, process: rec });
+    } catch (e) {
+        bad(res, 400, e.message || String(e));
+    }
+}
+
+// Change the element filter of the running worker: stop it, start it again
+// with the same name, payout address and masters. The page asks for
+// confirmation first (a task in progress is cancelled with the process).
+async function onWorkerRestart(req, res) {
+    try {
+        const body = req.body || {};
+        const id = String(body.id || '');
+        if (!id) return bad(res, 400, 'process id required');
+        const rec = await procs.restartWorker(id, {
             elementFilter: body.elementFilter,
         });
         res.json({ ok: true, process: rec });

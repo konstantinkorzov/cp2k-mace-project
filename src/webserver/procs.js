@@ -229,6 +229,19 @@ function argList(argv, flag) {
     return out;
 }
 
+/** The element filter the worker ACTUALLY runs with (argv beats the record).
+ *
+ * The registry used to drop elementFilter on restart and the page fell back to
+ * the default Cu while the live worker still filtered Ag (it was started with
+ * --element-filter Ag). Read the live command line first; the saved record is
+ * only a fallback when /proc is not available.
+ */
+function workerFilterOf(rec) {
+    const argv = rec && rec.pid ? procCmdline(rec.pid) : null;
+    if (argv && argv.length) return argValue(argv, '--element-filter') || '';
+    return String((rec && rec.elementFilter) || '').trim();
+}
+
 function matchesProcess(pid, kind, rec) {
     const argv = procCmdline(pid);
     if (!argv) return true;   // no /proc: PID liveness is all we have
@@ -313,6 +326,7 @@ function scanKnownProcesses() {
         } else if (kind === 'worker') {
             rec.name = argValue(argv, '--name') || `worker ${pid}`;
             rec.masters = argList(argv, '--master');
+            rec.elementFilter = argValue(argv, '--element-filter') || null;
         } else {
             rec.name = 'MACE ' + (argValue(argv, '--element') || '');
             rec.args = argv.slice(argv.indexOf('mace_pipeline/run_mace.py') + 1);
@@ -358,6 +372,8 @@ function saveRegistry() {
             port: rec.port || null, dir: rec.dir || null,
             masters: rec.masters || [], peers: rec.peers || [],
             wallet: rec.wallet || null, reward_address: rec.rewardAddress || null,
+            priority: rec.priority || null,
+            elementFilter: rec.kind === 'worker' ? (workerFilterOf(rec) || null) : null,
             verbose: rec.verbose,
             args: rec.args || null, startedAt: rec.startedAt || null,
             logFile: rec.logFile || null,
@@ -383,6 +399,9 @@ function restoreProcesses() {
         if (!matchesProcess(rec.pid, rec.kind, rec)) continue;
         rec.adopted = true;
         rec.rewardAddress = rec.rewardAddress || rec.reward_address || null;
+        if (rec.kind === 'worker') {
+            rec.elementFilter = workerFilterOf(rec) || rec.elementFilter || null;
+        }
         if (!rec.logFile) rec.logFile = path.join(LOG_DIR, rec.id + '.log');
         processes.set(rec.id, rec);
         bumpCounter(rec.id);
@@ -546,6 +565,44 @@ async function startWorker(opts = {}) {
             + ` the log says:\n${tail}`);
     }
     return publicRecord(rec);
+}
+
+/** Restart a running worker with another element filter (same name, payout
+ *  and masters). The old process and its CP2K child are stopped first; the
+ *  call refuses when the worker does not exit in time. */
+async function restartWorker(id, opts = {}) {
+    const rec = find(id);
+    if (!rec || rec.kind !== 'worker') throw new Error('worker not found');
+    if (!isAlive(rec.pid)) throw new Error('the worker is not running');
+    const elementFilter = String(opts.elementFilter || '').trim();
+    if (elementFilter && !ELEMENT_RE.test(elementFilter)) {
+        throw new Error('the element filter must be an element symbol (Au, Cu, Fe, ...)');
+    }
+    const argv = procCmdline(rec.pid) || [];
+    const name = rec.name || argValue(argv, '--name') || 'worker1';
+    const rewardAddress = rec.rewardAddress
+        || argValue(argv, '--reward-address') || '';
+    const masters = (Array.isArray(rec.masters) && rec.masters.length)
+        ? rec.masters.slice() : argList(argv, '--master');
+    const priority = rec.priority || null;
+    if (!rewardAddress) {
+        throw new Error('the reward address of the running worker is unknown');
+    }
+    if (!masters.length) {
+        throw new Error('the master list of the running worker is unknown');
+    }
+    const oldPid = rec.pid;
+    stop(id);
+    const deadline = Date.now() + 12000;
+    while (isAlive(oldPid) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (isAlive(oldPid)) {
+        throw new Error('the worker did not stop in 12 s - not restarting');
+    }
+    processes.delete(id);
+    saveRegistry();
+    return startWorker({ name, rewardAddress, priority, masters, elementFilter });
 }
 
 const ELEMENT_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
@@ -1060,6 +1117,9 @@ function publicRecord(rec) {
         // The worker card shows where its reward goes and which master is pinned.
         priority: rec.priority || null,
         rewardAddress: rec.rewardAddress || null,
+        // The live --element-filter of a worker ("" / null means any element).
+        elementFilter: rec.kind === 'worker'
+            ? (workerFilterOf(rec) || null) : null,
         peers: rec.peers || [],
         args: rec.args || null,
         // Which system a worker computes now (null for masters and MACE).
@@ -1299,6 +1359,8 @@ module.exports = {
     readWorkerStatus,
     resetWorker,
     startWorker,
+    restartWorker,
+    workerFilterOf,
     startMace,
     readLog,
     knownResultsDirs,

@@ -239,6 +239,14 @@ function main() {
             /elementFilter\s*:/.test(html), 'elementFilter not in start call');
         check('the panel passes elementFilter to the worker process',
             reqSrc.includes('elementFilter: body.elementFilter'));
+        check('the panel exposes /api/worker/restart',
+            reqSrc.includes("'/api/worker/restart'"));
+        check('the worker filter shows the live process and restarts on change',
+            html.includes('syncWorkerFilterFromRunning')
+            && html.includes("api('/api/worker/restart'")
+            && html.includes('Restart the worker with the new element filter?')
+            && /confirm\(t\('Restart the worker with the new element filter\?/.test(html),
+            'filter sync/restart missing');
         const procsSrc = fs.readFileSync(
             path.join(ROOT, 'src', 'webserver', 'procs.js'), 'utf8');
         check('the worker process gets --element-filter',

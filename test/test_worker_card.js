@@ -16,6 +16,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const procs = require('../src/webserver/procs.js');
 
 let failures = 0;
@@ -76,6 +77,34 @@ try {
 } finally {
     try { fs.unlinkSync(FILE); } catch (e) { /* already gone */ }
     try { fs.rmdirSync(DIR); } catch (e) { /* not empty or gone */ }
+}
+
+// The filter shown in the Worker tab must be the filter of the LIVE process
+// (argv), not the default Cu: the panel registry used to lose elementFilter
+// when the panel restarted while the worker still ran --element-filter Ag.
+function sleepMs(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+const fake = spawn('python3', ['-c', 'import time; time.sleep(30)',
+    'src/worker/template_worker.py', '--name', 'filter-test',
+    '--reward-address', 'dft1test', '--element-filter', 'Ag'],
+    { detached: true, stdio: 'ignore' });
+try {
+    let waited = 0;
+    while (!fs.existsSync(`/proc/${fake.pid}/cmdline`) && waited < 2000) {
+        sleepMs(10);
+        waited += 10;
+    }
+    check('the live worker filter is read from its command line',
+        procs.workerFilterOf({ pid: fake.pid }) === 'Ag',
+        procs.workerFilterOf({ pid: fake.pid }));
+    check('the saved record is the fallback when /proc is gone',
+        procs.workerFilterOf({ pid: 999999999, elementFilter: 'Fe' }) === 'Fe');
+    check('no filter means any element',
+        procs.workerFilterOf({ pid: 999999999 }) === '');
+} finally {
+    try { process.kill(-fake.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+    try { fake.kill('SIGKILL'); } catch (e) { /* gone */ }
 }
 
 console.log(failures ? `FAILED (${failures})` : 'OK');

@@ -849,7 +849,7 @@ $$('nav.tabs button').forEach((btn) => {
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
     if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshMasterNodeKey(); refreshWorkerTrust(); refreshSecureClients(); refreshMasterCp2k(); }
-    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
+    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); syncWorkerFilterFromRunning(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
     if (activeTab === 'explorer') { refreshExplorerChains(); explorerRecent(); }
@@ -888,6 +888,7 @@ async function refreshOverview() {
   if (activeTab === 'master') refreshVerified();
   renderMasters(masters, data.masters, external);
   renderWorkers(workers);
+  syncWorkerFilterFromRunning();
   renderMace(mace);
   fillDirSelects(data.dirs);
   refreshLogSelects(masters, workers, mace);
@@ -1223,6 +1224,7 @@ function renderWorkers(all) {
         <span>${t('masters: ')}<code>${esc((p.masters || []).map(shortUrl).join(', ') || '-')}</code></span>
         ${p.priority ? `<span>${t('priority: ')}<code>${esc(shortUrl(p.priority))}</code></span>` : ''}
         ${p.rewardAddress ? `<span>${t('reward address')} <code class="mono" style="font-size:11px">${esc(p.rewardAddress)}</code></span>` : ''}
+        <span>${t('Element filter')}: <code>${esc(p.elementFilter || t('Any element'))}</code></span>
       </div>
       <div class="actions">
         ${p.alive ? `<button class="btn secondary" data-reset="${p.id}">${t('Reset task')}</button>` : ''}
@@ -2202,8 +2204,35 @@ $('#w-add-manual').addEventListener('click', async () => {
   await refreshNetwork();
 });
 
-$('#w-element-filter').addEventListener('change', () => {
+$('#w-element-filter').addEventListener('change', async () => {
   workerFilterTouched = true;
+  const sel = $('#w-element-filter');
+  const worker = runningWorkerProcess();
+  if (!sel || !worker) return;   // no worker: the choice is used at the next start
+  const next = String(sel.value || '');
+  const prev = String(worker.elementFilter || '');
+  if (next === prev) return;
+  const from = prev || t('Any element');
+  const to = next || t('Any element');
+  if (!confirm(t('Restart the worker with the new element filter? A task in progress will be cancelled.')
+      + `\n\n${from} -> ${to}`)) {
+    sel.value = prev;
+    return;
+  }
+  const msg = $('#w-msg');
+  if (msg) msg.innerHTML = `<span class="muted">${esc(t('the worker is restarting'))}</span>`;
+  const r = await api('/api/worker/restart', {
+    id: worker.id,
+    elementFilter: next || null,
+  });
+  if (!r || !r.ok) {
+    if (msg) msg.innerHTML = `<span class="err">${esc((r && r.error) || t('could not start the worker'))}</span>`;
+    sel.value = prev;
+    refreshOverview();
+    return;
+  }
+  if (msg) msg.innerHTML = `<span class="ok">${esc(t('the worker restarted with the new filter'))}</span>`;
+  await refreshOverview();
 });
 $('#m-element').addEventListener('change', syncWorkerFilterDefault);
 
@@ -4109,8 +4138,33 @@ let ELEMENT_LIST = [];
 // (same project, same system). Once the operator picks another value it stays
 // until the page is reopened; the worker gets it on start.
 let workerFilterTouched = false;
+
+/** The local worker process that is alive now (the first one), or null. */
+function runningWorkerProcess() {
+  const all = (overview && overview.processes) || [];
+  return all.find((p) => p.kind === 'worker' && p.alive) || null;
+}
+
+/** Show the filter the running worker ACTUALLY has in the dropdown.
+ *
+ * The registry used to lose elementFilter on a panel restart, so the page
+ * showed the default Cu while the worker still ran --element-filter Ag.
+ */
+function syncWorkerFilterFromRunning() {
+  const sel = $('#w-element-filter');
+  if (!sel) return;
+  const worker = runningWorkerProcess();
+  if (!worker) return;
+  const cur = String(worker.elementFilter || '');
+  const opts = Array.from(sel.options || []);
+  if (!opts.some((o) => o.value === cur)) {
+    sel.innerHTML += `<option value="${esc(cur)}">${esc(cur || t('Any element'))}</option>`;
+  }
+  sel.value = cur;
+}
+
 function syncWorkerFilterDefault() {
-  if (workerFilterTouched) return;
+  if (workerFilterTouched || runningWorkerProcess()) return;
   const filter = $('#w-element-filter');
   const master = $('#m-element');
   if (!filter || !master) return;
@@ -4141,6 +4195,7 @@ async function loadElements() {
     if (opts.some((o) => o.value === current)) wfilter.value = current;
     else if (opts.length) wfilter.value = '';
     syncWorkerFilterDefault();
+    syncWorkerFilterFromRunning();
   }
   const mace = $('#mace-element');
   if (mace) {
