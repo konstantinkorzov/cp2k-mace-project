@@ -1505,8 +1505,14 @@ function refreshLogSelects(masters, workers, mace) {
     el.innerHTML = list.length
       ? list.map((p) => `<option value="${p.id}">${esc(p.name)}${p.alive ? '' : ' (' + t('stopped') + ')'}</option>`).join('')
       : '<option value="">-</option>';
-    if (cur && list.some((p) => p.id === cur)) el.value = cur;
-    else if (list.length) logs[kind].id = list[0].id;
+    const next = (cur && list.some((p) => p.id === cur))
+      ? cur : (list.length ? list[0].id : '');
+    if (next !== logs[kind].id) {
+      logs[kind].id = next;
+      logs[kind].offset = 0;
+      if (kind === 'worker') resetWorkerProgress();
+    }
+    if (next) el.value = next;
   };
   fill('#master-log-select', masters, 'master');
   fill('#worker-log-select', workers, 'worker');

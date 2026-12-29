@@ -121,7 +121,10 @@ function configuredMasterPort() {
 
 function start(rec, cmd, args, extraEnv) {
     const logFile = path.join(LOG_DIR, rec.id + '.log');
-    const fd = fs.openSync(logFile, 'a');
+    // A reused id (worker-4.log from an old run) must not keep the old text at
+    // the top: log discovery looks for the start line, and the appended log
+    // showed another run in the Worker log (no current SCF projection).
+    const fd = fs.openSync(logFile, 'w');
     fs.writeSync(fd, `\n=== ${new Date().toISOString()} start: ${cmd} ${args.join(' ')}\n`);
 
     const child = spawn(cmd, args, {
@@ -271,27 +274,36 @@ function bumpCounter(id) {
 function guessLog(needles) {
     const parts = (needles || []).filter(Boolean);
     if (!parts.length) return null;
-    let best = null;
+    const files = [];
     try {
         for (const name of fs.readdirSync(LOG_DIR)) {
             if (!name.endsWith('.log')) continue;
             const file = path.join(LOG_DIR, name);
-            let text = '';
             try {
-                const fd = fs.openSync(file, 'r');
-                const buf = Buffer.alloc(4096);
-                const n = fs.readSync(fd, buf, 0, buf.length, 0);
-                fs.closeSync(fd);
-                text = buf.slice(0, n).toString('utf8');
-            } catch (e) { continue; }
-            if (!parts.every((p) => text.includes(p))) continue;
-            const st = fs.statSync(file);
-            if (!best || st.mtimeMs > best.mtime) {
-                best = { file, mtime: st.mtimeMs, name };
-            }
+                files.push({ file, name, mtime: fs.statSync(file).mtimeMs });
+            } catch (e) { /* gone */ }
         }
-    } catch (e) { /* no log directory */ }
-    return best;
+    } catch (e) {
+        return null;
+    }
+    // Newest first: the live log is the most recently written one. The whole
+    // file is searched (up to 8 MB): an old appended log carried its start
+    // line far past the first 4 KB, which used to make the panel pick a stale
+    // worker-1.log from another day.
+    files.sort((a, b) => b.mtime - a.mtime);
+    for (const f of files) {
+        let text = '';
+        try {
+            const size = Math.min(fs.statSync(f.file).size, 8 * 1024 * 1024);
+            const fd = fs.openSync(f.file, 'r');
+            const buf = Buffer.alloc(size);
+            const n = fs.readSync(fd, buf, 0, size, 0);
+            fs.closeSync(fd);
+            text = buf.slice(0, n).toString('utf8');
+        } catch (e) { continue; }
+        if (parts.every((p) => text.includes(p))) return f;
+    }
+    return null;
 }
 
 /** Processes of this project that /proc shows but the registry does not. */
@@ -402,6 +414,14 @@ function restoreProcesses() {
         if (rec.kind === 'worker') {
             rec.elementFilter = workerFilterOf(rec) || rec.elementFilter || null;
         }
+        // Re-resolve the log from the live command line: a saved logFile could
+        // point at a stale file left by an older process with the same id.
+        const liveLog = guessLog(rec.kind === 'master'
+            ? ['src/master/main.py', rec.port ? `--port ${rec.port}` : '']
+            : rec.kind === 'worker'
+                ? ['src/worker/template_worker.py', `--name ${rec.name}`]
+                : ['mace_pipeline/run_mace.py']);
+        if (liveLog) rec.logFile = liveLog.file;
         if (!rec.logFile) rec.logFile = path.join(LOG_DIR, rec.id + '.log');
         processes.set(rec.id, rec);
         bumpCounter(rec.id);
@@ -1346,6 +1366,7 @@ module.exports = {
     ROOT,
     list,
     adoptNewProcesses,
+    guessLog,
     find,
     stop,
     startMaster,

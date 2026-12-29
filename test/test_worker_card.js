@@ -79,6 +79,30 @@ try {
     try { fs.rmdirSync(DIR); } catch (e) { /* not empty or gone */ }
 }
 
+// Log discovery: the start line of a reused log lies past the first 4 KB, and
+// an older log must not win over the newest matching one.
+{
+    const dir = path.join(procs.ROOT, 'logs', 'processes');
+    fs.mkdirSync(dir, { recursive: true });
+    const oldFile = path.join(dir, '__zz_old.log');
+    const newFile = path.join(dir, '__zz_new.log');
+    try {
+        fs.writeFileSync(oldFile, 'AAA src/worker/template_worker.py --name test --element-filter Ag\n');
+        fs.writeFileSync(newFile, 'old content of another run\n'.repeat(400)
+            + 'AAA src/worker/template_worker.py --name test --element-filter Cu\n');
+        const now = Date.now() / 1000;
+        fs.utimesSync(oldFile, now - 3600, now - 3600);
+        fs.utimesSync(newFile, now, now);
+        const found = procs.guessLog(['AAA', 'src/worker/template_worker.py']);
+        check('guessLog searches the whole file and picks the newest log',
+            Boolean(found) && found.name === '__zz_new.log',
+            found && found.name);
+    } finally {
+        try { fs.unlinkSync(oldFile); } catch (e) { /* none */ }
+        try { fs.unlinkSync(newFile); } catch (e) { /* none */ }
+    }
+}
+
 // The filter shown in the Worker tab must be the filter of the LIVE process
 // (argv), not the default Cu: the panel registry used to lose elementFilter
 // when the panel restarted while the worker still ran --element-filter Ag.
