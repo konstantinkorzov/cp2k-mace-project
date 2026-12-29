@@ -114,6 +114,8 @@ class PeerLoop:
         # Last heights seen by ping_peers: get-task uses them to avoid handing
         # out work for a head that is about to be replaced by a sync block.
         self._peer_heights: dict[str, int | None] = {}
+        # norm URL -> {"version", "protocol", "seen"} from the last ping.
+        self._peer_versions: dict[str, dict] = {}
         self._last_local_height: int | None = None
         self._gossip_lock = threading.Lock()
         self._worker_gossip_hits: list[float] = []
@@ -345,6 +347,10 @@ class PeerLoop:
         """Heights from the last ping (a copy; monitoring does no I/O)."""
         return dict(self._peer_heights)
 
+    def last_peer_versions(self) -> dict[str, dict]:
+        """Software versions the peers reported in their last ping answers."""
+        return {k: dict(v) for k, v in self._peer_versions.items()}
+
     def drop_self_peers(self) -> list[str]:
         """Remove peers that answer as THIS node (our own address from gossip).
 
@@ -414,21 +420,45 @@ class PeerLoop:
                     info = r.json() or {}
                     if info.get("element") == self.cfg["element"]:
                         try:
-                            return peer, True, int(info.get("height", 0))
+                            height = int(info.get("height", 0))
                         except (TypeError, ValueError):
-                            return peer, True, None
+                            height = None
+                        return peer, True, height, info
             except Exception:  # noqa: BLE001
                 pass
-            return peer, False, None
+            return peer, False, None, None
 
         ok = ahead = behind = 0
         heights: dict[str, int | None] = {}
         with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
-            for peer, alive, height in ex.map(_one, peers):
+            for peer, alive, height, info in ex.map(_one, peers):
                 if alive:
                     self.mark_ok(peer)
                     ok += 1
-                    heights[peer_liveness.normalize(peer)] = height
+                    norm = peer_liveness.normalize(peer)
+                    heights[norm] = height
+                    if isinstance(info, dict):
+                        seen_version = str(info.get("version") or "")
+                        seen_protocol = str(info.get("protocol") or "")
+                        prev = self._peer_versions.get(norm) or {}
+                        if seen_version or seen_protocol:
+                            if (seen_version
+                                    and seen_version != prev.get("version")
+                                    ) or (seen_protocol
+                                          and seen_protocol
+                                          != prev.get("protocol")):
+                                log.event(
+                                    f"[Peer] {peer}: software "
+                                    f"{seen_version or '?'} "
+                                    f"(protocol {seen_protocol or '?'})",
+                                    event="peer.version", level="info",
+                                    peer=peer, version=seen_version,
+                                    protocol=seen_protocol)
+                            self._peer_versions[norm] = {
+                                "version": seen_version,
+                                "protocol": seen_protocol,
+                                "seen": now,
+                            }
                     if local is not None and height is not None:
                         if height > local:
                             ahead += 1

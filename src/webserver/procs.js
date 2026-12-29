@@ -1300,6 +1300,7 @@ async function discoverMasters(from = 8000, to = 8010) {
             height: h.height,
             head: h.head_sha256,
             protocol: h.protocol || null,
+            version: h.version || null,
             pending: queue ? queue.pending : null,
             active: queue ? queue.active : null,
             peers: peers ? (peers.peers || []) : [],

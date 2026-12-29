@@ -18,6 +18,7 @@ from fastapi import HTTPException, Request
 from dftnet import chain as chain_mod
 from dftnet.core import log
 from dftnet.core import reasons as rc
+from dftnet.core import version as build_version
 from dftnet.master import tx_gossip
 from dftnet.protocol import consensus
 
@@ -309,6 +310,9 @@ def chain_height(request: Request = None, element: str | None = None):  # type: 
     # only the element (audit 6e0b05f, M-01).
     return {"element": wanted, "height": h, "head_sha256": sha,
             "protocol": consensus.PROTOCOL_VERSION,
+            # The software subversion of the responder (git tag of the
+            # commit, e.g. v32.0.65): carried by every ping, not consensus.
+            "version": build_version.software_version(),
             # From the chain, not from the config: a master that bootstrapped
             # from a peer serves the identity of THAT chain.
             "forkid": _CTX.chain.forkid(element_dir)}
@@ -841,7 +845,9 @@ def peers_public(request: Request = None):  # type: ignore[assignment]
                                        "per minute", n=_CTX.peers_per_min()))
     height, _sha = _CTX.local_head()
     peers = [str(p) for p in (_CTX.cfg.get("peers") or []) if str(p).strip()]
-    return {"element": _CTX.cfg["element"], "height": height, "peers": peers}
+    return {"element": _CTX.cfg["element"], "height": height, "peers": peers,
+            "protocol": consensus.PROTOCOL_VERSION,
+            "version": build_version.software_version()}
 
 
 @app.get("/get_masters")
@@ -869,4 +875,6 @@ def get_masters(request: Request = None, element: str | None = None,  # type: ig
     limit = max(1, min(int(limit or 8), 32))
     h, _sha = _CTX.local_head()
     return {"element": _CTX.cfg["element"], "height": h,
+            "protocol": consensus.PROTOCOL_VERSION,
+            "version": build_version.software_version(),
             "masters": alive[:limit]}

@@ -1090,6 +1090,7 @@ function renderMasters(all, alive, external) {
       <div class="kv">
         <span>${t('element')} <code>${esc(e.element)}</code></span>
         <span>${t('protocol')} <code>${esc(e.protocol || '?')}</code></span>
+        ${e.version ? `<span>${t('version')} <code>${esc(e.version)}</code></span>` : ''}
         <span>${t('height')} <code>${numText(e.height)}</code></span>
         <span>${t('queue')} <code>${numText(e.pending)}</code></span>
         <span>${t('active')} <code>${numText(e.active)}</code></span>
@@ -1124,6 +1125,7 @@ function renderMasters(all, alive, external) {
           <span>${t('folder')} <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
           ${info && info.element ? `<span>${t('element')} <b class="mono">${esc(info.element)}</b></span>` : ''}
           ${info ? `<span>${t('protocol')} <code>${esc(info.protocol || '?')}</code></span>
+          ${info.version ? `<span>${t('version')} <code>${esc(info.version)}</code></span>` : ''}
           <span>${t('height')} <code>${numText(info.height)}</code></span>
           <span>${t('queue')} <code>${numText(info.pending)}</code></span>
           <span>${t('active')} <code>${numText(info.active)}</code></span>
@@ -1806,6 +1808,7 @@ function renderNetwork() {
       <span style="flex:1 1 auto; min-width:0">
         <span class="mono">${esc(shortUrl(n.url))}</span>
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
+        ${n.version ? `<span class="pill off" title="${esc(t('software version'))}">${esc(n.version)}</span>` : ''}
         <span class="muted">${esc(n.remembered ? t('remembered, not answering now') : (n.source || ''))}</span>
       </span>
       <button class="icon-btn ${prio === n.url ? 'on' : ''}"

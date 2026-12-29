@@ -632,6 +632,8 @@
   "Worker CP2K log": "CP2K лог воркера",
   "The worker's own CP2K runs only; master verification runs are on the Master tab.": "Только собственные запуски CP2K воркера; проверки мастера — на вкладке Мастер.",
   "Invalid chain name": "Неверное имя цепи",
+  "version": "версия",
+  "software version": "версия ПО",
   "Restart the worker with the new element filter? A task in progress will be cancelled.": "Перезапустить воркера с новым фильтром элемента? Текущая задача, если выполняется, будет отменена.",
   "the worker is restarting": "воркер перезапускается",
   "the worker restarted with the new filter": "воркер перезапущен с новым фильтром",

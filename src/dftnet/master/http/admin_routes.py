@@ -14,6 +14,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 
 from dftnet.core import log
+from dftnet.core import version as build_version
 from dftnet.master import acceptance, verify_bar
 from dftnet.protocol import consensus
 from dftnet.wallet import settings as wallet_settings
@@ -104,6 +105,7 @@ def admin_status():
         return {
             "paused": _CTX.state.paused,
             "protocol": consensus.PROTOCOL_VERSION,
+            "version": build_version.software_version(),
             "element": _CTX.cfg["element"],
             # Where THIS master's share of the emission goes: the configured
             # reward address (pool role) or the wallet's latest key (legacy).

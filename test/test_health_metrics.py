@@ -22,6 +22,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from fastapi import HTTPException  # noqa: E402
 
+from dftnet.core import version as build_version  # noqa: E402
 from dftnet.master.http import health_routes  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 from dftnet.protocol.block import format_block_time  # noqa: E402
@@ -67,7 +68,7 @@ class FakeChain:
 
 
 def wire(tmp, blocks, *, height, head="id", peers=None, tstats=None,
-         paused=False, now=None, fail=False):
+         paused=False, now=None, fail=False, peer_versions=None):
     stamp = float(now if now is not None else time.time())
     health_routes.use(health_routes.HealthContext(
         cfg={"output_dir": tmp, "element": "Cu"},
@@ -76,7 +77,8 @@ def wire(tmp, blocks, *, height, head="id", peers=None, tstats=None,
         peer_heights=lambda: dict(peers or {}),
         template_stats=lambda: dict(tstats or {}),
         paused=lambda: paused,
-        now=lambda: stamp))
+        now=lambda: stamp,
+        peer_versions=lambda: dict(peer_versions or {})))
 
 
 def test_health_and_alerts():
@@ -88,7 +90,9 @@ def test_health_and_alerts():
         b2 = make_block(tmp, 2, format_block_time(int(now) - 10))
         wire(tmp, [b2], height=2, peers={"http://a": 4, "http://b": None},
              tstats={"pending": 25, "active": 3, "verifying": 1},
-             paused=True, now=now)
+             paused=True, now=now,
+             peer_versions={"http://a": {"version": "v32.0.99",
+                                         "protocol": "v32"}})
         h = health_routes.health(req())
         check("health is ok and reports the protocol/element",
               h.get("ok") is True and h.get("protocol") == consensus.PROTOCOL_VERSION
@@ -101,6 +105,11 @@ def test_health_and_alerts():
         check("health reports peers: one healthy, max 4",
               h.get("peers_total") == 2 and h.get("peers_healthy") == 1
               and h.get("peer_max_height") == 4, h)
+        check("health reports the software version and peer versions",
+              h.get("version") == build_version.software_version()
+              and h.get("version")
+              and h.get("peer_versions", {}).get("http://a", {})
+              .get("version") == "v32.0.99", h)
         check("health reports template queue and pause",
               h.get("template") == {"pending": 25, "active": 3,
                                     "verifying": 1}
@@ -156,6 +165,9 @@ def test_metrics():
               "text/plain" in str(getattr(r, "media_type", "")), r.media_type)
         check("metrics carries the info gauge with labels",
               f'cp2k_info{{protocol="{consensus.PROTOCOL_VERSION}",element="Cu"}} 1'
+              in text, text[:400])
+        check("metrics carries the build version gauge",
+              f'cp2k_build_info{{version="{build_version.software_version()}"}} 1'
               in text, text[:400])
         check("metrics carries height, queue and disk gauges",
               "cp2k_chain_height 2" in text

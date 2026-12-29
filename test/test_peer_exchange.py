@@ -269,10 +269,12 @@ def main():
 
         class _H:
             status_code = 200
+            version = "v32.0.99"
 
             def json(self):
                 return {"element": "Cu", "height": 1,
-                        "head_sha256": "ab" * 32}
+                        "head_sha256": "ab" * 32,
+                        "protocol": "v32", "version": _H.version}
 
         def fake_get(url, params=None, timeout=None, **kw):
             if "dead" in url:
@@ -285,6 +287,15 @@ def main():
         try:
             for _ in range(3):
                 loop.ping_peers()
+            pv = loop.last_peer_versions().get("http://good:8000") or {}
+            check("ping records the peer software version and protocol",
+                  pv.get("version") == "v32.0.99"
+                  and pv.get("protocol") == "v32", pv)
+            _H.version = "v32.0.100"
+            loop.ping_peers()
+            pv2 = loop.last_peer_versions().get("http://good:8000") or {}
+            check("a changed peer version replaces the recorded one",
+                  pv2.get("version") == "v32.0.100", pv2)
             check("3 failed pings quarantine a dead peer for 300 s",
                   bad.bad("http://dead:8000")
                   and not bad.bad("http://good:8000")

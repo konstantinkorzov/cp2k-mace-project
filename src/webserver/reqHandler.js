@@ -192,6 +192,7 @@ async function masterInfo(rec) {
         height: height ? height.height : null,
         head: height ? height.head_sha256 : null,
         protocol: (height && height.protocol) || (status && status.protocol) || null,
+        version: (height && height.version) || (status && status.version) || null,
         pending: queue ? queue.pending : null,
         active: queue ? queue.active : null,
         verifying: queue ? queue.verifying : null,
@@ -478,6 +479,8 @@ async function onNetwork(req, res) {
             found.set(url, {
                 url, source: 'this panel', ok: info.reachable,
                 height: info.height, peers: (info.peers || []).length,
+                version: info.version || null,
+                protocol: info.protocol || null,
                 pid: rec.pid, dir: rec.dir,
             });
             peerLists.set(url, (info.peers || []).map(normaliseUrl));
@@ -487,6 +490,7 @@ async function onNetwork(req, res) {
             found.set(ext.url, {
                 url: ext.url, source: 'outside the panel', ok: true,
                 height: ext.height, peers: (ext.peers || []).length,
+                version: ext.version || null, protocol: ext.protocol || null,
             });
             peerLists.set(ext.url, (ext.peers || []).map(normaliseUrl));
         }
@@ -549,7 +553,12 @@ async function onNetwork(req, res) {
             if (entry.ok || probes >= 24) continue;
             probes += 1;
             const h = await fetchJson(entry.url + '/chain/height');
-            if (h) { entry.ok = true; entry.height = h.height; }
+            if (h) {
+                entry.ok = true;
+                entry.height = h.height;
+                entry.version = h.version || entry.version || null;
+                entry.protocol = h.protocol || entry.protocol || null;
+            }
         }
 
         // 5. The address book: refresh what answered, keep the rest and

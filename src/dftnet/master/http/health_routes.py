@@ -20,6 +20,7 @@ from typing import Any, Callable
 from fastapi import HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
+from ...core import version as build_version
 from ...protocol import consensus
 from . import guards
 from .app import app
@@ -33,6 +34,10 @@ ALERTS = ("chain_stalled", "master_behind", "queue_depth", "disk_free")
 EMPTY_QUEUE = {"pending": 0, "active": 0, "verifying": 0}
 
 
+def _no_peer_versions() -> dict[str, dict]:
+    return {}
+
+
 @dataclass(frozen=True)
 class HealthContext:
     """What monitoring needs from the master; wired once at start-up."""
@@ -44,6 +49,7 @@ class HealthContext:
     template_stats: Callable[[], dict]
     paused: Callable[[], bool]
     now: Callable[[], float] = time.time
+    peer_versions: Callable[[], dict[str, dict]] = _no_peer_versions
 
 
 _CTX: HealthContext | None = None
@@ -95,6 +101,12 @@ def _live_context() -> HealthContext | None:
         except Exception:  # noqa: BLE001 - loop not built yet
             return {}
 
+    def _peer_versions() -> dict[str, dict]:
+        try:
+            return peerloop.app_loop().last_peer_versions()
+        except Exception:  # noqa: BLE001 - loop not built yet
+            return {}
+
     def _stats() -> dict:
         svc = template_wiring.current_service()
         return svc.stats() if svc is not None else {}
@@ -104,7 +116,8 @@ def _live_context() -> HealthContext | None:
 
     return HealthContext(
         cfg=cfg, chain=chain_mod, local_head=_local_head,
-        peer_heights=_peers, template_stats=_stats, paused=_paused)
+        peer_heights=_peers, template_stats=_stats, paused=_paused,
+        peer_versions=_peer_versions)
 
 
 def snapshot() -> dict:
@@ -137,6 +150,11 @@ def snapshot() -> dict:
     peer_values = [int(h) for h in peers.values() if h is not None]
     peers_healthy = len(peer_values)
     peer_max = max(peer_values) if peer_values else None
+    peer_versions: dict[str, Any] = {}
+    try:
+        peer_versions = dict(ctx.peer_versions() or {})
+    except Exception:  # noqa: BLE001
+        peer_versions = {}
 
     template = dict(EMPTY_QUEUE)
     try:
@@ -180,6 +198,8 @@ def snapshot() -> dict:
     return {
         "ok": True,
         "protocol": consensus.PROTOCOL_VERSION,
+        "version": build_version.software_version(),
+        "peer_versions": peer_versions,
         "element": cfg.get("element"),
         "height": height,
         "head_block_id": head_id,
@@ -227,6 +247,10 @@ def metrics(request: Request) -> PlainTextResponse:
     element = str(snap.get("element") or "").replace("\\", "")
     lines += _metric("cp2k_info", "Master protocol and element.", 1,
                      f'{{protocol="{proto}",element="{element}"}}')
+    build = str(snap.get("version") or "unknown").replace("\\", "")
+    build = build.replace('"', "").replace("\n", "")
+    lines += _metric("cp2k_build_info", "Master software subversion.", 1,
+                     f'{{version="{build}"}}')
     lines += _metric("cp2k_chain_height", "Local chain height (blocks).",
                      snap.get("height", 0))
     lines += _metric("cp2k_head_block_age_seconds",
