@@ -16,6 +16,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 from dftnet.core import version as build_version  # noqa: E402
 from dftnet.master import workers  # noqa: E402
 from dftnet.master.http import admin_routes  # noqa: E402
+from dftnet.master.http.app import WorkerRegistration  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 from dftnet.worker import client as worker_client  # noqa: E402
 
@@ -85,6 +86,28 @@ def main():
           and w.get("registered_at") == 1000.0
           and isinstance(w.get("age_sec"), float),
           w)
+
+    old_body = WorkerRegistration(
+        name="worker-a", pubkey_hash="addr-1", public_key="pub-1",
+        nonce="n", signature="s", payout_proven=False)
+    check("an old worker body without protocol/version still validates",
+          old_body.protocol is None and old_body.version is None,
+          (old_body.protocol, old_body.version))
+    new_body = WorkerRegistration(
+        name="worker-a", pubkey_hash="addr-1", public_key="pub-1",
+        nonce="n", signature="s", payout_proven=False,
+        protocol="v32", version="v32.0.100", future_field="x")
+    check("a new worker body with version and extra fields still validates",
+          new_body.protocol == "v32" and new_body.version == "v32.0.100",
+          (new_body.protocol, new_body.version))
+
+    old_reg = workers.register(
+        registry, "worker-old", "addr-2", "pub-2", verified=True,
+        ip="1.2.3.4", node_id="node-2", ctx=ctx, now=3000.0)
+    old_rec = state.registered_workers.get(old_reg.get("worker_id")) or {}
+    check("an old worker registers with empty protocol/version",
+          old_rec.get("protocol") == "" and old_rec.get("version") == ""
+          and old_rec.get("registered_at") == 3000.0, old_rec)
 
     seen = {}
 
