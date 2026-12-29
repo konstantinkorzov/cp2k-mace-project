@@ -54,6 +54,7 @@ RESTART_VERIFY_SCF = 3                 # the SCF from the submitted state must c
 # margin.  The rule is consensus: master and worker use the same helper.
 RESTART_VERIFY_SCF_SMEAR = 6
 REQUIRE_RESTART_READ_CONFIRMATION = True
+CANCELLED_REASON = "cancelled: the block is verified by a trusted master"
 TOL_GRAD = 1e-4                        # frame metadata only, does not decide acceptance
 CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
 # The master's verification runs keep their CP2K output in
@@ -122,7 +123,7 @@ def restart_verify_steps(cfg: dict | None) -> int:
 
 def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
                   project: str, timeout: int, run_cfg: dict,
-                  out_path: str | None = None) -> dict:
+                  out_path: str | None = None, cancel=None) -> dict:
     """Deterministic diagonalization pass from the converged state.
 
     CP2K OT does not diagonalize virtual orbitals: `&MO_CUBES NLUMO` calls
@@ -149,11 +150,17 @@ def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
     gap_cfg = dict(run_cfg)
     gap_cfg["progress"] = lambda _text: None
     gap_cfg.pop("scf_guard_progress", None)
+    if cancel is not None and cancel.is_set():
+        return {"ok": False, "cancelled": True,
+                "reason": CANCELLED_REASON, "elapsed": 0.0}
     kill: dict = {}
     t0 = time.time()
     _is_error, rc = run_cp2k_with_live_log(
-        inp, out, timeout, workdir, gap_cfg, kill_info=kill)
+        inp, out, timeout, workdir, gap_cfg, kill_info=kill, cancel=cancel)
     elapsed = time.time() - t0
+    if kill.get("cancelled"):
+        return {"ok": False, "cancelled": True,
+                "reason": CANCELLED_REASON, "elapsed": elapsed}
     if kill.get("timeout"):
         return {"ok": False, "system": True,
                 "reason": f"timeout {timeout} s in the gap diagonalization"}
@@ -178,7 +185,7 @@ def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
 def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "master_state",
                           max_scf: int | None = None, timeout: int | None = None,
                           verbose: bool = False, compute_gap: bool = False,
-                          live_dir: str | None = None) -> dict:
+                          live_dir: str | None = None, cancel=None) -> dict:
     """
     ONE CP2K run FROM the submitted state (SCF_GUESS RESTART +
     WFN_RESTART_FILE_NAME): checks that the state is stationary for MY task
@@ -234,15 +241,24 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                            f"started from the state ({project})")
         else:
             run_cfg["progress"] = lambda _text: None
+        if cancel is not None and cancel.is_set():
+            return {"ok": False, "cancelled": True,
+                    "reason": CANCELLED_REASON, "submitted": submitted,
+                    "elapsed": 0.0}
         kill: dict = {}
         _is_error, rc = run_cp2k_with_live_log(
-            inp, out, timeout, workdir, run_cfg, kill_info=kill)
+            inp, out, timeout, workdir, run_cfg, kill_info=kill, cancel=cancel)
         elapsed = time.time() - t0
         if callable(progress):
-            status = ("timeout" if kill.get("timeout")
+            status = ("cancelled" if kill.get("cancelled") else
+                      "timeout" if kill.get("timeout")
                       else f"rc={rc}, {elapsed:.0f} s")
             _emit(run_cfg, f"    | local {max_scf}-step checkpoint: CP2K "
                            f"finished ({status})")
+        if kill.get("cancelled"):
+            return {"ok": False, "cancelled": True,
+                    "reason": CANCELLED_REASON, "submitted": submitted,
+                    "elapsed": elapsed}
         if kill.get("timeout"):
             return {"ok": False, "system": True,
                     "reason": f"timeout {timeout} s while verifying the state",
@@ -348,9 +364,11 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                 gap_out = _live_out_path(live_dir, f"{project}_gap")
                 gap = _gap_spectrum(workdir, coords, cfg, local_wfn,
                                     project, timeout, run_cfg,
-                                    out_path=gap_out)
+                                    out_path=gap_out, cancel=cancel)
                 if not gap.get("ok"):
                     res["reason"] = str(gap.get("reason") or "gap pass failed")
+                    if gap.get("cancelled"):
+                        res["cancelled"] = True
                     if gap.get("system"):
                         res["system"] = True
                     if gap.get("boundary_warning"):

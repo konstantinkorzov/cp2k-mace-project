@@ -819,7 +819,11 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   `block_id` verified by CP2K here (not `checkpoint`/`trusted:*`); the genesis
   counts as verified and a legacy chain without `dft_status.json` claims its
   blocks. A reverse proxy in front of port 8000 must pass `X-CP2K-Verified`
-  through. Empty by default; local policy, not consensus.
+  through. Empty by default; local policy, not consensus. When the claim
+  arrives while this node is still recomputing the same `block_id` with CP2K
+  (lazy verification), the local CP2K process is force-stopped (`verify_cancel`,
+  the child is killed); a claim for another `block_id` at the same height does
+  not touch the running verification.
 - **Secure panel/exchange channel**: a wallet/exchange panel talks to the
   master with the same signed envelope (`X-Secure: 1`) and pins the master key
   from `/secure/hello` (TOFU, re-pin refusal as for peers). The master

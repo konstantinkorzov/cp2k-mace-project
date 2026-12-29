@@ -341,6 +341,7 @@ def step_offline_tests():
                           ("test_wallet_send_masters.py", 60),
                           ("test_checkpoints.py", 60),
                           ("test_trusted_masters.py", 60),
+                          ("test_verify_cancel.py", 60),
                           ("test_peer_cleanup.py", 60),
                           ("test_secure_exchange.py", 90),
                           ("test_local_config_overlay.py", 60)):

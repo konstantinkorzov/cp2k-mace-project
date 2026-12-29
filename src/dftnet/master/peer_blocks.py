@@ -30,6 +30,7 @@ from . import acceptance, frames
 from . import blocks as block_assembly
 from . import memory as memory_mod
 from . import trusted_masters as trusted_mod
+from . import verify_cancel
 
 
 @dataclass(frozen=True)
@@ -252,6 +253,10 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             if problems:
                 return False, problems
             trusted_now = bool(trusted_claim and int(seq) != 1)
+            if trusted_now:
+                # A claim for this exact block: stop any other running CP2K
+                # verification of it (this thread may not be the only one).
+                verify_cancel.cancel(matched_id)
             if ctx.dft_status is not None and mark_status:
                 # The genesis has no DFT result: it is verified by construction.
                 ctx.dft_status.mark(
@@ -337,18 +342,42 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                           event="verify.cache_hit", peer=peer, seq=seq,
                           block_id=block_id)
             else:
+                if (not write and mark_status
+                        and ctx.dft_status is not None and block_id
+                        and getattr(ctx.dft_status, "exists", False)
+                        and ctx.dft_status.is_trusted(seq, block_id)):
+                    # A trusted master's claim (or a checkpoint) marked this
+                    # exact block verified while the acceptance was preparing:
+                    # no CP2K run is needed. A block verified by a LOCAL CP2K
+                    # run is not skipped here (a changed build/fingerprint
+                    # forces a new run - verified_cache tests rely on it).
+                    log.event(f"[Verify] block {seq}: already verified, "
+                              f"CP2K skipped",
+                              event="verify.already_verified", level="info",
+                              seq=seq)
+                    return False, ["cancelled"]
                 try:
                     t_run = time.perf_counter()
-                    res = acceptance.peer_recompute(
-                        cfg, chain_mod, dft, header, element_dir=element_dir,
-                        expected_n=n_atoms,
-                        verify=lambda coords, raw, run_cfg: ctx.peer_run(
-                            peer, seq, coords, raw, run_cfg))
+                    with verify_cancel.scope(block_id):
+                        res = acceptance.peer_recompute(
+                            cfg, chain_mod, dft, header,
+                            element_dir=element_dir, expected_n=n_atoms,
+                            verify=lambda coords, raw, run_cfg: ctx.peer_run(
+                                peer, seq, coords, raw, run_cfg))
                 except chain_mod.BlobTooBig as e:
                     ctx.bad_peer(peer, f"state blob: {e}")
                     return False, [f"state blob: {e}"]
                 except ctx.verify_busy as busy:
                     return False, [f"busy: {busy}"]
+                if res.get("cancelled"):
+                    # The CP2K child was killed because a trusted master's
+                    # claim verified this exact block while it ran: not a
+                    # verdict on the block and not a reason to blame the peer.
+                    log.event(f"[Verify] block {seq} from {peer}: local CP2K "
+                              f"stopped - the block is verified by a trusted "
+                              f"master", event="verify.cancelled", level="info",
+                              peer=peer, seq=seq)
+                    return False, ["cancelled"]
                 # Paper metrics: one restart of CP2K from the block's own state.
                 profile = header.get("cp2k_params")
                 solver = "OT"

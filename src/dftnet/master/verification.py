@@ -40,6 +40,7 @@ from ..worker import cp2k as cp2k_runner
 from . import acceptance
 from . import memory as memory_mod
 from . import states as state_files
+from . import verify_cancel
 
 
 def master_verify_cp2k(coords, raw_wfn, run_cfg, *, project="master_state", **kw):
@@ -52,6 +53,10 @@ def master_verify_cp2k(coords, raw_wfn, run_cfg, *, project="master_state", **kw
     out_dir = str((run_cfg or {}).get("output_dir") or "")
     live_dir = (os.path.join(out_dir, cp2k_runner.MASTER_LIVE_DIR)
                 if out_dir else None)
+    if "cancel" not in kw:
+        # A block verification runs inside verify_cancel.scope(block_id): the
+        # CP2K child is killed when a trusted master's claim marks it verified.
+        kw["cancel"] = verify_cancel.current()
     return cp2k_runner.verify_state_from_wfn(
         coords, raw_wfn, run_cfg, project=project, live_dir=live_dir, **kw)
 

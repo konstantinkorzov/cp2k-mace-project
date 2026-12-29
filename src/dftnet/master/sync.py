@@ -22,6 +22,7 @@ from ..protocol.hashing import dft_sha256, tx_root_of
 from . import blobs as blobs_mod
 from . import branch_backup, forks, frames, peer_budget, peer_http, reorg
 from . import trusted_masters as trusted_mod
+from . import verify_cancel
 from .dft_status import RECENT_WINDOW
 
 # How many unverified blocks one trusted master is asked about per refresh.
@@ -336,6 +337,14 @@ def refresh_trusted_claims(peer: str, *, cfg: dict, blocks: list[dict],
         if claim == bid:
             status.mark(seq, bid, True, source=source,
                         reason="cp2k claim of a trusted master")
+            # Stop a local CP2K run on this exact block if one is in flight:
+            # its result is no longer needed.
+            stopped = verify_cancel.cancel(bid)
+            if stopped:
+                log.event(f"[Peer] {peer}: block {seq} verified by a trusted "
+                          f"master - stopped {stopped} local CP2K run(s)",
+                          event="trusted.claim_cancelled", level="info",
+                          peer=peer, seq=seq, stopped=stopped)
             out["marked"] += 1
     if out["marked"]:
         log.event(f"[Peer] {peer}: {out['marked']} block(s) marked verified "

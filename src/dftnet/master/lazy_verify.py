@@ -422,11 +422,22 @@ class LazyVerifier:
         text = "; ".join(str(w) for w in why)[:300]
         if status.is_verified(seq, block.get("block_id")):
             # Another path verified this exact block while CP2K ran (a local
-            # block write, a branch apply). A late or failed re-check must not
-            # demote it and must not be counted toward a reset.
+            # block write, a branch apply, a trusted master's claim - which
+            # also cancelled the CP2K child). A late or failed re-check must
+            # not demote it and must not be counted toward a reset.
             with self._state_lock:
                 self._transient_tries.pop(seq, None)
                 self._next_try.pop(seq, None)
+            return
+        if any(str(w).startswith("cancelled") for w in why):
+            # Cancelled without a verified block (a race with a rollback):
+            # not a verdict, retry shortly instead of counting a failure.
+            with self._state_lock:
+                self._next_try[seq] = time.time() + self.BUSY_RETRY_SEC
+                self._random_tried.discard(int(seq))
+            log.event(f"[Verify] block {seq}: local CP2K stopped (cancelled), "
+                      f"will retry", event="verify.cancelled", level="debug",
+                      seq=seq)
             return
         if self._is_busy(why):
             with self._state_lock:
