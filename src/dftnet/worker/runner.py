@@ -312,6 +312,29 @@ def compute_isolated_atoms(spec: list | None, cfg: dict, logger
     return out, None
 
 
+def _cancel_message(why: str) -> tuple[str, str]:
+    """(message, reason_kind) of a worker-side cancel reason."""
+    why = str(why or "")
+    if why in ("scf_stall", "scf_plateau", "scf_rising"):
+        msg = ("SCF convergence is rising for 5 steps in a row: the "
+               "run was cancelled by the worker's SCF guard"
+               if why == "scf_rising" else
+               "SCF convergence stalled: the run was cancelled "
+               "by the worker's SCF guard")
+        return msg, "scf"
+    if why == "estimate":
+        return ("cancelled: the SCF is projected to miss the "
+                "worker deadline"), "scf"
+    if why == "deadline":
+        return "cancelled: the run deadline expired", "system"
+    if why == "template_stale":
+        return ("cancelled: the template is no longer relevant on the "
+                "masters (stale base or closed size)"), "system"
+    if why == "user_reset":
+        return "cancelled: reset requested from the panel", "system"
+    return "cancelled: the master head moved", "system"
+
+
 def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
              cancel: threading.Event | None = None):
     """
@@ -460,30 +483,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             state_path = None
         if out.get("cancelled"):
             why = str(out.get("cancel_reason") or "")
-            if why in ("scf_stall", "scf_plateau", "scf_rising"):
-                msg = ("SCF convergence is rising for 5 steps in a row: the "
-                       "run was cancelled by the worker's SCF guard"
-                       if why == "scf_rising" else
-                       "SCF convergence stalled: the run was cancelled "
-                       "by the worker's SCF guard")
-                kind = "scf"
-            elif why == "estimate":
-                msg = ("cancelled: the SCF is projected to miss the "
-                       "worker deadline")
-                kind = "scf"
-            elif why == "deadline":
-                msg = "cancelled: the run deadline expired"
-                kind = "system"
-            elif why == "template_stale":
-                msg = ("cancelled: the template is no longer relevant on the "
-                       "masters (stale base or closed size)")
-                kind = "system"
-            elif why == "user_reset":
-                msg = "cancelled: reset requested from the panel"
-                kind = "system"
-            else:
-                msg = "cancelled: the master head moved"
-                kind = "system"
+            msg, kind = _cancel_message(why)
             logger.warning(f"Run {struct_id} cancelled: {msg}")
             return out, spent, {
                 "error": True, "cancelled": True, "reason_kind": kind,
@@ -642,6 +642,19 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 break
             wfn_path = attempt_res["wfn_path"]
             best_wfn = wfn_path
+            # The SCF has converged: the fixed local check (and its eps/10
+            # retry) is the tail of a finished SCF. Let the guard move the
+            # deadline out to the FINAL_STRETCH_CAP so the check is not killed
+            # at the last moment (live 2026-12-30 Cu11: 57 steps converged,
+            # the check ended 94 s before the deadline, the retry was killed).
+            finish_tail = getattr(logger, "finish_tail", None)
+            if callable(finish_tail):
+                finish_tail()
+            # The check is its own CP2K run: start its SCF stats fresh so the
+            # main SCF's projection/step counters are not mixed with it.
+            reset_projection = getattr(logger, "restart_projection", None)
+            if callable(reset_projection):
+                reset_projection()
             logger.info(
                 f"Run {struct_id}: local {verify_steps}-step restart check "
                 f"started (state {os.path.basename(str(wfn_path))})")
@@ -649,7 +662,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 check = cp2k_verify.verify_state_from_wfn(
                     coords, wfn_path, dict(verify_cfg),
                     project=f"precheck_{struct_id}",
-                    max_scf=verify_steps, verbose=False)
+                    max_scf=verify_steps, verbose=False, cancel=cancel)
             except Exception as ex:  # noqa: BLE001
                 logger.exception(
                     f"Local restart check failed to run for {struct_id}")
@@ -662,6 +675,16 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 step_problem = None
                 step_converged = True
                 break
+            if check.get("cancelled"):
+                # The check itself was stopped (deadline / stale template /
+                # reset): the run is cancelled, not judged non-stationary.
+                why = str(getattr(cancel, "reason", "") or "")
+                msg, kind = _cancel_message(why)
+                logger.warning(f"Run {struct_id} cancelled: {msg}")
+                step_problem = {"error": True, "cancelled": True,
+                                "cancel_reason": why, "reason_kind": kind,
+                                "message": msg}
+                break
             reason = str(check.get("reason") or "not stationary")
             if attempt >= SCF_PRECHECK_RETRIES:
                 logger.error(
@@ -670,6 +693,14 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 step_problem = {"error": True, "reason_kind": "scf",
                                 "precheck_failed": True,
                                 "message": f"state is not stationary: {reason}"}
+                break
+            if cancel is not None and cancel.is_set():
+                why = str(getattr(cancel, "reason", "") or "")
+                msg, kind = _cancel_message(why)
+                logger.warning(f"Run {struct_id} cancelled: {msg}")
+                step_problem = {"error": True, "cancelled": True,
+                                "cancel_reason": why, "reason_kind": kind,
+                                "message": msg}
                 break
             attempt_eps = step_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
             logger.warning(

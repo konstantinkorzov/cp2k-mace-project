@@ -520,7 +520,11 @@ its next start.
 `max_scf` in a template profile is legacy consensus data kept for the block
 format; it is not a worker stopping rule: a production run is limited by the
 template deadline (projection), the stall/divergence guards and nothing else
-(CP2K gets a non-binding internal MAX_SCF). After a WFN restart the projection
+(CP2K gets a non-binding internal MAX_SCF). Once the SCF has converged, the
+fixed local restart check (and the eps/10 retry after a failed check) is the
+tail of the run: the hard deadline moves out to 1.5x the deadline from the
+template start so a converged state is not thrown away at the last moment; the
+stall/rising guards and the relevance monitor stay active. After a WFN restart the projection
 is skipped for the first 15 SCF steps, and the stall guard uses the eps_scf of
 the current attempt (the 1e-6 retry, not the 1e-5 profile). The worker also
 has local profile limits (`WORKER_ALLOWED_MINIMIZERS`, `WORKER_MAX_CUTOFF`,

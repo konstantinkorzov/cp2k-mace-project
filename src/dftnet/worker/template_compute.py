@@ -27,6 +27,9 @@ DEFAULT_EPS_SCF = cast(float, consensus.CP2K_PROFILE["eps_scf"])
 _STEP_RE = re.compile(
     r"\|\s*(\d+)\s+([0-9.eE+-]+)\s+(-?[0-9.eE+-]+)"
     r"(?:\s+-?[0-9.eE+-]+\s+([0-9.]+))?")
+# CP2K prints this when the SCF converged. The step lines stop there, but the
+# template run is not over: forces, the local check and a possible retry remain.
+_CONVERGED_RE = re.compile(r"SCF run converged in\s+\d+\s+steps")
 STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
 CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
 # A convergence measure that grows for this many steps IN A ROW is a
@@ -98,6 +101,8 @@ class _StallWatch:
         self._energies: list[float] = []
         self._eps = max(float(eps_scf), 1e-12)
         self._deadline = float(deadline_sec)
+        self._budget = self._deadline   # effective budget from the start (s)
+        self._tail = False              # SCF converged: local check tail only
         self._phase_deadline = self._deadline
         self._estimate_after = max(2, int(estimate_steps))
         self._first_conv: float | None = None
@@ -174,9 +179,47 @@ class _StallWatch:
         """
         self.reset()
 
+    def finish_tail(self) -> bool:
+        """The SCF has converged: finish the local check past the deadline.
+
+        Once the SCF has converged, the remaining work is the fixed local
+        3/6-step restart check (its own CP2K: startup + steps) and, when the
+        check says the state is not stationary, an eps/10 retry and a second
+        check. That tail belongs to a finished SCF and must not be killed by
+        the template deadline: live 2026-12-30 Cu11 converged in 57 steps at
+        4831 s, the check ended 94 s before the 5400 s deadline, and the
+        retry was killed by the timer - 80 minutes of SCF thrown away (the
+        same for Cu12 on 2026-12-29). Move the hard deadline out to the
+        FINAL_STRETCH_CAP (1.5x the deadline from the template start) and
+        compare the projection with that budget; the stall/rising guards and
+        the relevance monitor stay active.
+
+        Idempotent; returns True when the tail budget is active.
+        """
+        if self._tail:
+            return True
+        if self._cancel.is_set():
+            return False
+        self._tail = True
+        self._budget = self._deadline * FINAL_STRETCH_CAP
+        target = self._run_started + self._budget
+        current = float(getattr(self._cancel, "deadline_at", 0.0) or 0.0)
+        grace = max(0.0, target - current)
+        if grace > 0:
+            setattr(self._cancel, "deadline_at", target)
+        self._logger.info(
+            f"SCF converged: finishing the local check past the "
+            f"{self._deadline:.0f} s deadline (tail budget {self._budget:.0f} s"
+            + (f", +{grace:.0f} s grace" if grace > 0 else "") + ")")
+        return True
+
     def info(self, message, *args, **kwargs):
         self._logger.info(message, *args, **kwargs)
-        match = _STEP_RE.search(str(message))
+        text = str(message)
+        if not self._tail and _CONVERGED_RE.search(text):
+            self.finish_tail()
+            return
+        match = _STEP_RE.search(text)
         if not match:
             return
         try:
@@ -328,30 +371,34 @@ class _StallWatch:
         # finish still fits the FULL deadline: live 2026-12-21 a Cu4 baseline
         # with 7 steps left was cancelled at its 45% phase share (2430 s of
         # 5400 s, projected 2567 s), throwing away 30 minutes of CP2K.
-        phase_cap = self._deadline
+        budget = self._budget
+        phase_cap = budget
         if self._patient:
             if self._patient_until is not None:
                 cap = max(0.0, min(1.0, float(self._patient_until)))
-                phase_cap = min(self._deadline, self._deadline * cap)
+                phase_cap = min(budget, self._deadline * cap)
         else:
-            phase_cap = min(self._deadline, self._phase_deadline)
+            phase_cap = min(budget, self._phase_deadline)
         eta = int(time.time() + left_steps)
+        deadline_txt = (
+            f"{budget:.0f} s tail budget ({self._deadline:.0f} s deadline)"
+            if self._tail else f"{self._deadline:.0f} s deadline")
         self._logger.info(
             f"SCF projection after {n} steps: conv {anchor:.2e} -> "
             f"{conv:.2e} (last {window_steps} step(s)), "
             f"~{remaining:.0f} more steps, "
             f"elapsed {elapsed:.0f} s, left {left_steps:.0f} s, "
             f"eta {eta}, estimated {projected:.0f} s of the "
-            f"{self._deadline:.0f} s deadline (phase {phase_cap:.0f} s)")
+            f"{deadline_txt} (phase {phase_cap:.0f} s)")
         # Progress of the SCF itself: the 3-step check after it is fixed
         # overhead. A nearly converged SCF (progress >= FINAL_STRETCH) gets
         # the last part even past the deadline; the check must not push an
         # SCF that is 91% done below the grace threshold.
         scf_left = remaining * avg_step
         progress = elapsed / (elapsed + scf_left) if elapsed + scf_left > 0 else 0.0
-        window_passed = elapsed >= self._deadline
-        if window_passed and (left_steps >= self._deadline
-                              or elapsed >= 2.0 * self._deadline):
+        window_passed = elapsed >= budget
+        if window_passed and (left_steps >= budget
+                              or elapsed >= 2.0 * budget):
             # The gate above is already past and the extrapolation wants as
             # much time again: oscillation near convergence or a divergence,
             # not a finish. Cancel regardless of the progress.
@@ -363,12 +410,20 @@ class _StallWatch:
             setattr(self._cancel, "reason", "estimate")
             self._cancel.set()
             return
-        if phase_cap < projected <= self._deadline:
+        if phase_cap < projected <= budget:
             self._logger.info(
                 f"SCF projection is past its phase share ({phase_cap:.0f} s) "
-                f"but still fits the {self._deadline:.0f} s deadline - "
+                f"but still fits the {deadline_txt} - "
                 f"continuing")
-        if projected > self._deadline:
+        if projected > budget:
+            if self._tail:
+                # A converged SCF: the retry continues the state to a tighter
+                # eps so the local check passes. Never cancel by projection;
+                # the stall guards and the hard tail deadline still apply.
+                self._logger.info(
+                    f"SCF projection is {progress:.0%} done: the local check "
+                    f"tail continues (budget {budget:.0f} s) - not cancelling")
+                return
             if progress >= FINAL_STRETCH:
                 # Almost done by the projection itself: do not throw the work
                 # away because the estimate crosses the deadline. Move the

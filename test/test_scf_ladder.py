@@ -426,6 +426,165 @@ def deadline_policy_tests():
           and any("done: finishing" in m for m in quiet12.infos),
           (ev12.is_set(), quiet12.warns[-2:], quiet12.infos[-2:]))
 
+    # Live 2026-12-30 Cu11: the SCF converged in 57 steps at 4831 s; the local
+    # 3-step check ended 94 s before the 5400 s deadline and failed (residual
+    # 1.98e-5 > 1e-5); the eps/10 retry was killed by the timer and the whole
+    # run was lost. A converged SCF finishes its local check tail past the
+    # 5400 s deadline, up to FINAL_STRETCH_CAP (1.5x from the template start).
+    ev13 = threading.Event()
+    base13 = time.monotonic()
+    setattr(ev13, "deadline_at", base13 + 240.0)     # 5160 s of 5400 s spent
+    quiet13 = Q()
+    w13 = _StallWatch(quiet13, ev13, eps_scf=1e-5, deadline_sec=5400.0,
+                      estimate_steps=5)
+    w13._run_started = base13 - 5160.0
+    w13.info("    |   *** SCF run converged in    57 steps ***")
+    check("a converged SCF moves the hard deadline out to the tail budget",
+          float(getattr(ev13, "deadline_at", 0.0)) > base13 + 2500.0
+          and not ev13.is_set()
+          and any("finishing the local check" in m for m in quiet13.infos),
+          (float(getattr(ev13, "deadline_at", 0.0)) - base13,
+           quiet13.infos[-2:]))
+    check("finish_tail is idempotent",
+          w13.finish_tail() is True
+          and float(getattr(ev13, "deadline_at", 0.0)) > base13 + 2500.0
+          and sum("finishing the local check" in m
+                  for m in quiet13.infos) == 1, quiet13.infos[-3:])
+    # The eps/10 retry is a slow SCF from the converged state: its projection
+    # is far past the 5400 s deadline, but inside the tail budget (8100 s)
+    # it must never cancel the run.
+    w13.set_eps(1e-6)
+    w13.restart_projection()
+    conv13 = 8.0e-5
+    stop13 = 0
+    for i in range(1, 11):
+        conv13 *= 0.95
+        w13.info(f"  | {i:4d}   {conv13:.3e}    -576.0{i:05d}    "
+                 f"-1.00e-05   85.0")
+        if ev13.is_set():
+            stop13 = i
+            break
+    check("the local check tail is not cancelled by the SCF projection",
+          stop13 == 0 and not ev13.is_set(),
+          (stop13, getattr(ev13, "reason", ""), quiet13.warns[-2:]))
+    check("the tail projection keeps the panel line and names the tail budget",
+          any("SCF projection after 5 steps:" in m and "tail budget" in m
+              and "eta " in m for m in quiet13.infos),
+          quiet13.infos[-3:])
+
+
+def tail_grace_tests(tmp):
+    print("--- a converged SCF finishes its local check tail past the deadline ---")
+    from dftnet.worker.template_compute import _StallWatch
+
+    wfn = os.path.join(tmp, "tail_state.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"wfn")
+    calls = []
+    checks = []
+    orig_run = worker_runner.cp2k_runner.run_dft_for_single_structure
+    orig_verify = worker_runner.cp2k_verify.verify_state_from_wfn
+
+    def fake_run(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls.append({"cfg": dict(cfg), "restart": kw.get("restart_wfn")})
+        logger = cfg.get("progress")
+        if len(calls) == 1 and callable(logger):
+            # CP2K steps, then convergence: the step lines stop there and the
+            # forces + local check remain, exactly as in the live Cu11 run.
+            for i in range(1, 6):
+                logger(f"    | {i:4d}   {1e-2 * 0.3 ** (i - 1):.2e}    "
+                       f"-576.0{i}    -1.00e-05   85.0")
+            logger("    |   *** SCF run converged in    57 steps ***")
+        out = out_stub()
+        out["wfn_path"] = wfn
+        return out
+
+    def fake_verify(coords, path, cfg, **kw):
+        checks.append(dict(kw))
+        if len(checks) == 1:
+            return {"ok": False,
+                    "reason": "the state does not converge in 3 steps "
+                              "(last residual 1.977e-05, eps_scf=1e-05); "
+                              "not stationary for this geometry/method"}
+        return {"ok": True}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_run
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify
+    try:
+        task = {"struct_id": "ttail", "n_atoms": 2, "dim": 3,
+                "geometry": [[0, 0, 0], [2.5, 0, 0]],
+                "species": ["Cu", "Cu"], "seed": None}
+        rcfg = {"element": "Cu", "composition": {"Cu": 1},
+                "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+                "output_dir": os.path.join(tmp, "Cu"),
+                "hartree_to_ev": 27.211, "hartree_bohr_to_ev_ang": 51.422,
+                "eps_scf": 1e-5,
+                "cp2k_timeout_sec": 60, "verbose_cp2k": False,
+                "scf_stats_file": os.path.join(tmp, "tail_stats.jsonl")}
+        os.makedirs(rcfg["output_dir"], exist_ok=True)
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 240.0
+        cancel.deadline_expired = False
+        base_logger = FakeLogger()
+        watch = _StallWatch(base_logger, cancel, eps_scf=1e-5,
+                            deadline_sec=5400.0, estimate_steps=5)
+        watch._run_started = time.monotonic() - 5160.0
+        ok, data = worker_runner.run_task(task, rcfg, watch, cancel=cancel)
+        check("the failed local check is retried and the run is submitted",
+              ok and data.get("scf_converged") and len(calls) == 2,
+              (ok, data, len(calls)))
+        check("the eps/10 retry continues from the converged state",
+              len(calls) == 2 and calls[1]["restart"] == wfn
+              and abs(float(calls[1]["cfg"].get("eps_scf") or 0)
+                      - 1e-6) < 1e-12,
+              calls[1:])
+        check("both local checks receive the cancel event",
+              len(checks) == 2 and all(c.get("cancel") is cancel
+                                       for c in checks), checks)
+        check("the deadline is moved out to the 1.5x tail budget",
+              float(getattr(cancel, "deadline_at", 0.0))
+              > time.monotonic() + 2500.0 and not cancel.is_set(),
+              (float(getattr(cancel, "deadline_at", 0.0)) - time.monotonic(),
+               getattr(cancel, "reason", "")))
+        check("the tail grace and the passed check are logged",
+              any("finishing the local check" in m
+                  for _k, m in base_logger.lines)
+              and any("local 3-step check passed" in m
+                      for _k, m in base_logger.lines),
+              [m for _k, m in base_logger.lines][-6:])
+
+        # A check stopped by the cancel event is a cancellation, not a
+        # "not stationary" verdict: no eps/10 retry is started.
+        calls.clear()
+        checks.clear()
+
+        def fake_verify_cancel(coords, path, cfg, **kw):
+            checks.append(dict(kw))
+            ev = kw.get("cancel")
+            if ev is not None:
+                ev.deadline_expired = True
+                ev.reason = "deadline"
+                ev.set()
+            return {"ok": False, "cancelled": True,
+                    "reason": "cancelled: the run deadline expired"}
+
+        worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify_cancel
+        cancel2 = threading.Event()
+        cancel2.deadline_at = time.monotonic() + 240.0
+        cancel2.deadline_expired = False
+        watch2 = _StallWatch(FakeLogger(), cancel2, eps_scf=1e-5,
+                             deadline_sec=5400.0, estimate_steps=5)
+        watch2._run_started = time.monotonic() - 5160.0
+        ok2, data2 = worker_runner.run_task(task, rcfg, watch2, cancel=cancel2)
+        check("a check stopped by the deadline cancels instead of retrying",
+              not ok2 and len(calls) == 1 and len(checks) == 1
+              and data2.get("message") == "cancelled: the run deadline expired"
+              and data2.get("cancel_reason") == "deadline",
+              (ok2, len(calls), len(checks), data2))
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
 
 def main():
     print("--- solver profile and CP2K input rungs ---")
@@ -1034,6 +1193,7 @@ def main():
         check(f"{case['system']} draw is repeatable",
               species == species2 and (points == points2).all())
 
+    tail_grace_tests(tmp)
     adaptive_tests(tmp)
     deadline_policy_tests()
 
