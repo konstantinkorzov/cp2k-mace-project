@@ -204,6 +204,9 @@ class LazyVerifier:
                 status.mark(1, b.get("block_id"), True, source=None)
         with self._cond:
             self._ensure_threads()   # an admin resize applies without a restart
+        # The saved old branch is a rollback target only while the adopted
+        # chain above the fork is unverified: drop it as soon as it is earned.
+        self._drop_saved_branch(blocks)
         seq = self._claim(blocks)
         if seq is None:
             return
@@ -213,6 +216,7 @@ class LazyVerifier:
             with self._state_lock:
                 self._inflight.discard(seq)
                 self._done += 1
+        self._drop_saved_branch()
 
     def done_count(self) -> int:
         """How many verification attempts this pool has finished."""
@@ -585,6 +589,79 @@ class LazyVerifier:
             if seq > 1 and not status.is_verified(seq, b.get("block_id")):
                 out.append(seq)
         return out
+
+    def _saved_branch_earned(self, blocks: list[dict]) -> bool:
+        """Can the saved old branch never be restored any more?
+
+        The saved branch (`branch_backup`) is a rollback target for an
+        UNVERIFIED block of the adopted branch above the common ancestor.
+        `_recover` decides by the same work rule: it keeps the CP2K-verified
+        prefix above the ancestor when its work is at least the saved branch's
+        verified work, otherwise it restores the old branch. So when the whole
+        chain is verified here, or that prefix already carries the saved work
+        and the lowest unverified height is above the ancestor, the restore
+        can never happen: the active chain is the longest sequentially
+        verified chain and the saved copy, its pinned state files and its
+        panel row are dead weight (live 2026-12-30: a 1-block branch at height
+        524 stayed on the panel of a 702-block chain).
+        """
+        status = self.status
+        out_dir = self.cfg.get("output_dir")
+        if status is None or not out_dir:
+            return False
+        backup = branch_backup.load(str(out_dir))
+        if backup is None:
+            return False
+        ancestor = int(backup.get("ancestor") or 0)
+        unverified = self._unverified_seqs(blocks)
+        if not unverified:
+            return True
+        lowest = min(unverified)
+        if lowest <= ancestor:
+            return False
+        keep_at = lowest - 1
+        if keep_at <= ancestor:
+            return False
+        chain_impl = self.chain if self.chain is not None else chain_mod
+        prefix_work = 0
+        for b in blocks:
+            seq = int(b.get("seq") or 0)
+            if ancestor < seq <= keep_at:
+                prefix_work += _work_of_block(chain_impl, str(out_dir), b)
+        saved_work = 0
+        records = backup.get("status") or {}
+        for b in backup.get("blocks") or []:
+            if not isinstance(b, dict):
+                continue
+            rec = records.get(str(b.get("seq"))) or {}
+            if isinstance(rec, dict) and rec.get("verified"):
+                saved_work += _work_of_block(chain_impl, str(out_dir), b)
+        return prefix_work >= saved_work
+
+    def _drop_saved_branch(self, blocks: list[dict] | None = None) -> bool:
+        """Forget the saved old branch once the adopted chain has earned it."""
+        with self._recover_lock:
+            try:
+                current = (list(blocks) if blocks is not None
+                           else self._blocks_now())
+            except Exception:  # noqa: BLE001 - a chain read failure is not a verdict
+                return False
+            if not current or not self._saved_branch_earned(current):
+                return False
+            out_dir = str(self.cfg.get("output_dir") or "")
+            try:
+                wiring = self.wiring()
+            except Exception:  # noqa: BLE001
+                wiring = None
+            lock = getattr(wiring, "chain_lock", None)
+            ctx = lock if lock is not None else contextlib.nullcontext()
+            with ctx:
+                branch_backup.clear(out_dir)
+            log.event(f"[Backup] the adopted chain is verified above the fork "
+                      f"({len(current)} block(s)) - the saved old branch is "
+                      f"dropped", event="backup.dropped_verified",
+                      blocks=len(current))
+            return True
 
     def _recover(self, failed_seq: int, text: str) -> bool:
         """Roll the chain back to the last CP2K-verified block (bounded).

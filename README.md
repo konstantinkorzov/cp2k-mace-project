@@ -796,7 +796,11 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   marked verified) and verification **does not stop**: the lazy verifier
   continues with the rest of the tail (newest first) and random older blocks
   until every block is checked. The old verified branch is saved in
-  `rollback.json` and restored if a later check proves the new branch fake.
+  `rollback.json` and restored if a later check proves the new branch fake;
+  once the adopted chain is verified above the fork (or its verified prefix
+  already carries at least the saved branch's work - the same rule the
+  rollback uses), the saved copy is dropped: the active chain is the
+  remembered verified one.
   Newborn/stale resets (long branch > 64 blocks, or a stale head) are a
   separate path: the WHOLE branch is structurally prechecked (headers,
   transactions, coinbase rules, UTXO, utxo_root, novelty/base window), then a

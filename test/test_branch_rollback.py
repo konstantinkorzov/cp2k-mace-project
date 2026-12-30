@@ -318,6 +318,163 @@ def checks_for_tail_failure_keeps_verified_prefix():
               branch_backup.load(elem) is None)
 
 
+def checks_for_saved_branch_expiry():
+    """The saved old branch is forgotten once the adopted chain is verified."""
+    print("--- 2c. the saved old branch expires when the new chain is earned ---")
+    from dftnet.master import blobs as blobs_mod
+
+    def make_saved(elem):
+        blocks_dir = os.path.join(elem, "blocks")
+        os.makedirs(blocks_dir, exist_ok=True)
+        orphan = os.path.join(elem, "orphan", "old")
+        os.makedirs(orphan, exist_ok=True)
+        old = []
+        for seq in (1, 2, 3):
+            name = f"{seq:06d}_Cu_3.zip"
+            if seq == 1:
+                path = os.path.join(blocks_dir, name)
+                with open(path, "wb") as f:
+                    f.write(b"old1:3")
+                old.append({"seq": 1, "name": name, "path": path,
+                            "block_id": "old1", "n_atoms": 3})
+            else:
+                op = os.path.join(orphan, name)
+                with open(op, "wb") as f:
+                    f.write(f"old{seq}:3".encode())
+                old.append({"seq": seq, "name": name,
+                            "orphan_path": op, "block_id": f"old{seq}",
+                            "n_atoms": 3, "state_path": "blobs/s.wfn"})
+        status = DftStatus(elem)
+        for b in old:
+            status.mark(b["seq"], b["block_id"], True, source="local")
+        branch_backup.save(
+            elem, ancestor=1, old_height=3, peer="http://old:8000",
+            removed=[b for b in old if b["seq"] > 1], status=status)
+        return status
+
+    def new_chain(elem, status, n_atoms, verified_upto, last):
+        blocks_dir = os.path.join(elem, "blocks")
+        os.makedirs(blocks_dir, exist_ok=True)
+        blocks = [{"seq": 1, "name": "000001_Cu_3.zip",
+                   "path": os.path.join(blocks_dir, "000001_Cu_3.zip"),
+                   "block_id": "old1", "n_atoms": n_atoms}]
+        for seq in range(2, last + 1):
+            name = f"{seq:06d}_Cu_{n_atoms}.zip"
+            path = os.path.join(blocks_dir, name)
+            with open(path, "wb") as f:
+                f.write(f"new{seq}:{n_atoms}".encode())
+            blocks.append({"seq": seq, "name": name, "path": path,
+                           "block_id": f"new{seq}", "n_atoms": n_atoms})
+            status.mark(seq, f"new{seq}", seq <= verified_upto,
+                        source="peer")
+        return blocks
+
+    class WorkChain(FakeLeakChain):
+        """A chain whose header carries n_atoms encoded in the file name."""
+
+        def read_block(self, path):
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read().decode()
+            except OSError:
+                return {}, None, [], []
+            n = int(raw.rsplit(":", 1)[-1]) if ":" in raw else 0
+            return {"state_path": "blobs/s.wfn", "n_atoms": n}, None, [], []
+
+    saved_app_blobs = blobs_mod.app_blobs
+    released = []
+
+    class _Blobs:
+        def mark_unused(self, rel, owner=None):
+            released.append(rel)
+
+        def mark_used(self, rel, owner=None):
+            return None
+
+    blobs_mod.app_blobs = lambda: _Blobs()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            elem = os.path.join(tmp, "Cu")
+            status = make_saved(elem)
+            # Lighter verified prefix (2 x 2^3 = 16) than the saved branch
+            # (2 x 3^3 = 54): the old branch is still a real rollback target.
+            light = new_chain(elem, status, 2, 3, 4)
+            cfg = {"output_dir": elem, "dft_status": status}
+            chain = WorkChain(elem, light)
+            verifier = lazy_verify.LazyVerifier(
+                cfg, chain, wiring=lambda: NoLockWiring(),
+                peers=lambda: ["http://peer:8000"], parallel=1)
+            check("a lighter verified prefix keeps the saved branch",
+                  verifier._drop_saved_branch(light) is False
+                  and branch_backup.load(elem) is not None,
+                  (branch_backup.metadata(elem), status.blocks))
+            status.mark(4, "new4", True, source="local")
+            check("a fully verified adopted chain drops the saved old branch",
+                  verifier._drop_saved_branch(light) is True
+                  and branch_backup.load(elem) is None
+                  and forks.app_forks().summary(elem, 4, "h" * 64)
+                  .get("rollback") is None,
+                  (branch_backup.metadata(elem), released))
+            check("dropping the saved branch releases its pinned states",
+                  released == ["blobs/s.wfn"], released)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            elem = os.path.join(tmp, "Cu")
+            status = make_saved(elem)
+            # Heavier verified prefix (2 x 5^3 = 250 >= 54) while the tail is
+            # still unverified: _recover would keep the prefix, so the old
+            # branch can never be restored.
+            heavy = new_chain(elem, status, 5, 4, 5)
+            cfg = {"output_dir": elem, "dft_status": status}
+            chain = WorkChain(elem, heavy)
+            verifier = lazy_verify.LazyVerifier(
+                cfg, chain, wiring=lambda: NoLockWiring(),
+                peers=lambda: ["http://peer:8000"], parallel=1)
+            check("an unverified tail above an earned prefix still drops it",
+                  verifier._drop_saved_branch(heavy) is True
+                  and branch_backup.load(elem) is None,
+                  branch_backup.metadata(elem))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            elem = os.path.join(tmp, "Cu")
+            blocks_dir = os.path.join(elem, "blocks")
+            os.makedirs(blocks_dir, exist_ok=True)
+            orphan = os.path.join(elem, "orphan", "old")
+            os.makedirs(orphan, exist_ok=True)
+            status = DftStatus(elem)
+            status.mark(1, "g", True, source="local")
+            op = os.path.join(orphan, "000002_Cu_3.zip")
+            with open(op, "wb") as f:
+                f.write(b"old2")
+            branch_backup.save(
+                elem, ancestor=1, old_height=2, peer="http://old:8000",
+                removed=[{"seq": 2, "name": "000002_Cu_3.zip",
+                          "orphan_path": op, "block_id": "old2",
+                          "n_atoms": 3}], status=status)
+            chain_blocks = []
+            for seq in (1, 2, 3):
+                name = f"{seq:06d}_Cu_5.zip"
+                path = os.path.join(blocks_dir, name)
+                with open(path, "wb") as f:
+                    f.write(f"new{seq}".encode())
+                chain_blocks.append({"seq": seq, "name": name, "path": path,
+                                     "block_id": f"new{seq}", "n_atoms": 5})
+                status.mark(seq, f"new{seq}", seq >= 3, source="peer")
+            # Block 2 is unverified at/below the ancestor: _recover would
+            # restore the old branch, so the backup must stay.
+            cfg = {"output_dir": elem, "dft_status": status}
+            verifier = lazy_verify.LazyVerifier(
+                cfg, WorkChain(elem, chain_blocks),
+                wiring=lambda: NoLockWiring(),
+                peers=lambda: ["http://peer:8000"], parallel=1)
+            check("an unverified block at the fork keeps the saved branch",
+                  verifier._drop_saved_branch(chain_blocks) is False
+                  and branch_backup.load(elem) is not None,
+                  branch_backup.metadata(elem))
+    finally:
+        blobs_mod.app_blobs = saved_app_blobs
+
+
 def checks_for_reorg_locked_backup():
     print("--- 3. applying a branch keeps the old blocks and status ---")
 
@@ -625,6 +782,7 @@ def main():
     checks_for_candidate_store()
     checks_for_reorg_and_restore()
     checks_for_tail_failure_keeps_verified_prefix()
+    checks_for_saved_branch_expiry()
     checks_for_reorg_locked_backup()
     checks_for_long_slot()
     checks_for_long_branch_observer()
