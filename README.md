@@ -818,7 +818,8 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   enters a block or a hash). A new master checks every block hash and `prev_id`
   link from block 1 up to the checkpoint height and, when all match, trusts the
   prefix without CP2K and without its `.wfn` files. A block at a pinned height
-  with another id is refused.
+  with another id is refused. The built-in rows pin the v32 Cu chain at blocks
+  416 and 780.
 - **Trusted masters** (`config.json -> trusted_masters`, editable in the panel):
   IPs of masters whose CP2K claim is trusted locally. A master stamps a block
   it verified with CP2K (`X-CP2K-Verified: <block_id>` on `/chain/block`,

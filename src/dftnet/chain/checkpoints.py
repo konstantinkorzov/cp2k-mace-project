@@ -22,13 +22,16 @@ from . import queries, store
 # Checkpoints are bound to a chain identity (the forkid = block_id of block
 # 1). A row is either (forkid, height, block_id) - scoped to that chain - or
 # the legacy (height, block_id) form, which applies to any chain (tests and
-# manual tooling). The built-in row belongs to the v32 Cu chain; block 416 was
-# agreed by every master when it was written and its block_id commits to
-# prev_id and every header field, so matching it commits to the whole prefix
-# 1..416. Add a new row when the network agrees on a later prefix; remove
-# nothing (a checkpoint is final).
+# manual tooling). The built-in rows belong to the v32 Cu chain; block 416 was
+# agreed by every master when it was written and block 780 was written and
+# CP2K-verified on both masters (5.175, 94.249) with the same block_id; a
+# block_id commits to prev_id and every header field, so matching it commits
+# to the whole prefix 1..height. Add a new row when the network agrees on a
+# later prefix; remove nothing (a checkpoint is final).
 V32_CU_FORKID = "13c66b5891d0ff8aaa4a8f319bd9aeb6233267fdfa53ab3590b6f228673940e7"
 CHECKPOINTS: tuple[tuple[Any, ...], ...] = (
+    (V32_CU_FORKID, 780,
+     "209ec67d323ea18acc6f2d79e63a9bfb1588a0db9feeeef11985b6537665bc4f"),
     (V32_CU_FORKID, 416,
      "1123c53f5e4354827a0eb0b3a090d9473ee492adf403431138c1b5b3d50a65a9"),
 )

@@ -90,6 +90,15 @@ def main():
     saved_cp = checkpoints.CHECKPOINTS
     try:
         print("--- 1. table, pinned id and the mismatch problem ---")
+        check("the built-in table pins the v32 Cu chain at blocks 780 and 416",
+              checkpoints.top_height(saved_cp) == 780
+              and checkpoints.pinned(
+                  780, saved_cp, forkid=checkpoints.V32_CU_FORKID)
+              == "209ec67d323ea18acc6f2d79e63a9bfb1588a0db9feeeef11985b6537665bc4f"
+              and checkpoints.pinned(
+                  416, saved_cp, forkid=checkpoints.V32_CU_FORKID)
+              == "1123c53f5e4354827a0eb0b3a090d9473ee492adf403431138c1b5b3d50a65a9",
+              saved_cp)
         a64, b64, c64 = "a" * 64, "b" * 64, "c" * 64
         tbl = checkpoints.table({5: a64.upper(), 3: b64, 7: "short",
                                  0: c64})
