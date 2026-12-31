@@ -396,6 +396,57 @@ def main():
                   out_apply.get("matched") is False
                   and out_apply.get("marked") == 0, out_apply)
 
+        print("--- 9. an already verified prefix is not re-scanned or re-logged ---")
+        with tempfile.TemporaryDirectory() as tmp:
+            el = os.path.join(tmp, "Cu")
+            blocks, by_seq = make_chain(el, 4)
+            ids = {s: str(b["block_id"]) for s, b in by_seq.items()}
+            status = dft_status.DftStatus(el)
+            for s in (1, 2, 3, 4):
+                status.mark(s, ids[s], True, source="local")
+            cp = ((3, ids[3]),)
+            from dftnet.core import log as log_mod
+            events: list[str] = []
+            calls: list[int] = []
+            orig_event = log_mod.event
+            orig_verify = checkpoints.verify_prefix
+
+            def spy_verify(*a, **k):
+                calls.append(1)
+                return orig_verify(*a, **k)
+
+            log_mod.event = lambda message="", *a, **k: events.append(str(message))
+            checkpoints.verify_prefix = spy_verify
+            try:
+                out = checkpoints.apply_status(el, status, checkpoints=cp)
+                check("a verified prefix needs no header scan and no log line",
+                      out.get("matched") is True and out.get("marked") == 0
+                      and not calls
+                      and not [m for m in events if "trusted prefix" in m],
+                      (out, calls, events[-3:]))
+                # A hole inside the prefix is filled once, by the checkpoint.
+                status.mark(2, ids[2], False, source="peer")
+                events.clear()
+                out2 = checkpoints.apply_status(el, status, checkpoints=cp)
+                check("a hole inside the prefix is marked and logged once",
+                      out2.get("matched") is True and out2.get("marked") == 1
+                      and status.is_verified(2, ids[2]) is True
+                      and str((status.get(2) or {}).get("source"))
+                      == "checkpoint"
+                      and len([m for m in events
+                               if "trusted prefix" in m]) == 1,
+                      (out2, calls, events[-3:]))
+                events.clear()
+                out3 = checkpoints.apply_status(el, status, checkpoints=cp)
+                check("the steady state stays quiet after the hole is filled",
+                      out3.get("matched") is True and out3.get("marked") == 0
+                      and len(calls) == 1
+                      and not [m for m in events if "trusted prefix" in m],
+                      (out3, calls, events[-3:]))
+            finally:
+                log_mod.event = orig_event
+                checkpoints.verify_prefix = orig_verify
+
     finally:
         checkpoints.CHECKPOINTS = saved_cp
 

@@ -242,6 +242,34 @@ def verify_prefix(element_dir: str, blocks: list[dict] | None = None,
             "reason": f"no checkpoint is below the chain height {head}"}
 
 
+def _already_verified(status: Any, by_seq: dict[int, str], top_h: int,
+                      top_id: str) -> bool:
+    """Does this node already hold the pinned prefix verified 1..top_h?
+
+    The active chain carries the pinned block at `top_h`: its block_id
+    commits to prev_id and every header back to block 1. When every height
+    1..top_h is already verified here (a local CP2K run, a trusted master
+    claim or an earlier checkpoint), there is nothing to mark and no reason
+    to re-read `top_h` headers on every lazy-verifier round and every new
+    block (live 2026-12-31: 70+ identical `0 block(s) marked` lines per node
+    right after the block 780 checkpoint was shipped).
+    """
+    if by_seq.get(top_h) != top_id:
+        return False
+    for seq in range(1, top_h + 1):
+        bid = by_seq.get(seq)
+        if not bid:
+            return False
+        try:
+            rec = status.get(seq)
+        except Exception:  # noqa: BLE001 - a broken status is not trusted
+            return False
+        if not (isinstance(rec, dict) and rec.get("verified")
+                and str(rec.get("block_id") or "").strip().lower() == bid):
+            return False
+    return True
+
+
 def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None,
                  checkpoints: Any = None) -> dict:
     """Mark a checkpoint-matching prefix verified=True in `dft_status`.
@@ -251,7 +279,8 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
     `.wfn` files of the prefix are not needed. Existing verified records (a
     local CP2K run, a peer verification) are kept as they are.
     Safe to call repeatedly: once the top checkpoint is recorded trusted with
-    the pinned id, it returns without reading blocks.
+    the pinned id, or the whole prefix is already verified here, it returns
+    without reading blocks and without logging.
     """
     if status is None:
         return {"matched": False, "height": 0, "marked": 0,
@@ -273,13 +302,18 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
             and str(rec.get("source") or "") == "checkpoint"):
         return {"matched": True, "height": top_h, "block_id": top_id,
                 "marked": 0, "reason": "already trusted"}
+    by_seq = {int(b["seq"]): str(b.get("block_id") or "").strip().lower()
+              for b in blocks}
+    if _already_verified(status, by_seq, top_h, top_id):
+        # The prefix is already verified here with its own sources (local
+        # CP2K / trusted masters): nothing to mark, keep the provenance.
+        return {"matched": True, "height": top_h, "block_id": top_id,
+                "marked": 0, "reason": "already trusted"}
     match = verify_prefix(element_dir, blocks=blocks, checkpoints=checkpoints)
     if not match.get("matched"):
         return {"matched": False, "height": 0, "block_id": "", "marked": 0,
                 "reason": match.get("reason")}
     height = int(match["height"])
-    by_seq = {int(b["seq"]): str(b.get("block_id") or "").strip().lower()
-              for b in blocks}
     updates: list[tuple[int, str, bool, str]] = []
     for seq in range(1, height + 1):
         bid = by_seq.get(seq) or ""
@@ -300,10 +334,11 @@ def apply_status(element_dir: str, status: Any, blocks: list[dict] | None = None
             continue
         updates.append((seq, bid, True, "checkpoint trusted prefix"))
     written = status.mark_many(updates, source="checkpoint") if updates else 0
-    log.event(f"[Checkpoint] trusted prefix 1..{height} "
-              f"({match['block_id'][:16]}...); {written} block(s) marked - "
-              f"CP2K re-verification skipped",
-              event="chain.checkpoint_trusted", level="info",
-              height=height, block_id=match["block_id"], marked=written)
+    if written:
+        log.event(f"[Checkpoint] trusted prefix 1..{height} "
+                  f"({match['block_id'][:16]}...); {written} block(s) marked - "
+                  f"CP2K re-verification skipped",
+                  event="chain.checkpoint_trusted", level="info",
+                  height=height, block_id=match["block_id"], marked=written)
     return {"matched": True, "height": height, "block_id": match["block_id"],
             "marked": written, "reason": ""}
