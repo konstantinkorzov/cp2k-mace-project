@@ -27,7 +27,7 @@ import time
 from .. import chain as chain_mod
 from ..chain import checkpoints as chain_checkpoints
 from ..core import log
-from . import branch_backup, verification
+from . import branch_backup, memory as memory_mod, verification
 from .dft_status import RECENT_WINDOW
 
 # Local CP2K system failures (SIGKILL/OOM, timeout) for one block after which
@@ -77,6 +77,14 @@ class LazyVerifier:
     # mark it as "waiting for a trusted master's CP2K claim": after that the
     # lazy verifier does not start CP2K for it again (_claim skips it).
     SYSTEM_FAILURE_LIMIT = SYSTEM_FAILURE_LIMIT
+    # wait-for-trust is a pause, not a disable. A fresh-window block
+    # probes sooner (the tail blocks tasks); old history is probed rarely
+    # and the delay doubles after every failed probe up to the cap. A
+    # changed host/config fingerprint (RAM, timeout, CP2K command) retries
+    # at once; the trusted-claim path stays active all along.
+    WAIT_TRUST_PROBE_SEC = 1800
+    WAIT_TRUST_PROBE_FRESH_SEC = 300
+    WAIT_TRUST_PROBE_MAX_SEC = 6 * 3600
     # Every CP2K slot busy (an acceptance run, a reorg, another verifier) is
     # not a verdict: retry soon and do not count it toward the drop limit.
     # Otherwise a busy node would "reject" a perfectly good chain in an hour.
@@ -269,6 +277,59 @@ class LazyVerifier:
         if tries_map:
             tries_map.clear()
 
+    def _capacity_env(self) -> dict:
+        """Host/config facts that decide whether a paused retry can work.
+
+        RAM is the main one: a node that got more RAM must retry the block
+        at once instead of waiting for the next scheduled probe. Timeout
+        and CP2K command changes are included for the same reason.
+        """
+        probe = (self.cfg or {}).get("capacity_probe")
+        try:
+            ram = int((probe() if callable(probe)
+                       else memory_mod.ram_total_bytes()) or 0)
+        except Exception:  # noqa: BLE001 - unknown is not a change
+            ram = 0
+        env: dict[str, object] = {"ram_bytes": ram}
+        for key in ("cp2k_timeout_sec", "verify_timeout_sec",
+                    "peer_verify_timeout_sec", "cp2k_cmd"):
+            value = (self.cfg or {}).get(key)
+            if value is not None:
+                env[key] = str(value)
+        return env
+
+    def _wait_probe_due_locked(self, status, seq: int, block_id,
+                               now: float, env: dict) -> bool:
+        """May a wait-for-trust block run local CP2K now? (state locked)
+
+        True when the host/config fingerprint changed (RAM added, longer
+        timeout), or the scheduled local probe is due and its own backoff
+        is over. A periodic probe keeps the failure count, so a failed
+        probe doubles the next delay instead of restarting three fast
+        attempts; an env change clears the count for a fresh start.
+        """
+        rec = status.get(seq) or {}
+        if rec.get("fail_env") != env:
+            clear = getattr(status, "clear_system_failures", None)
+            if callable(clear):
+                clear(seq, block_id)
+            self._next_try.pop(seq, None)
+            self._random_tried.discard(int(seq))
+            log.event(f"[Verify] block {seq}: host capacity/config changed "
+                      f"since the system failures - local CP2K retry "
+                      f"allowed", event="verify.wait_probe_env",
+                      level="info", seq=seq)
+            return True
+        due = float(rec.get("next_probe_at") or 0.0)
+        if due <= now and self._next_try.get(seq, 0) <= now:
+            self._random_tried.discard(int(seq))
+            log.event(f"[Verify] block {seq}: local CP2K probe after "
+                      f"waiting for a trusted claim",
+                      event="verify.wait_probe_due", level="info",
+                      seq=seq)
+            return True
+        return False
+
     def _claim(self, blocks: list[dict]) -> int | None:
         """Pick one unverified block for THIS thread; None when there is none.
 
@@ -279,14 +340,20 @@ class LazyVerifier:
         if status is None:
             return None
         now = time.time()
+        env = self._capacity_env()
         with self._state_lock:
             waiting = getattr(status, "waiting_trust", None)
-            pending = [b for b in blocks
-                       if not status.is_verified(int(b["seq"]),
-                                                 b.get("block_id"))
-                       and not (callable(waiting)
-                                and waiting(int(b["seq"]),
-                                            b.get("block_id")))]
+            pending = []
+            for b in blocks:
+                seq_b = int(b["seq"])
+                bid = b.get("block_id")
+                if status.is_verified(seq_b, bid):
+                    continue
+                if callable(waiting) and waiting(seq_b, bid):
+                    if not self._wait_probe_due_locked(
+                            status, seq_b, bid, now, env):
+                        continue
+                pending.append(b)
             if not pending:
                 # Fully verified here: the error counter stops working, only
                 # a heavier fork from a common ancestor can reset the chain.
@@ -483,26 +550,40 @@ class LazyVerifier:
             limit = max(1, int(getattr(self, "SYSTEM_FAILURE_LIMIT",
                                         SYSTEM_FAILURE_LIMIT)))
             wait = self._system_backoff(seq, blocks)
+            probe_base = (self.WAIT_TRUST_PROBE_FRESH_SEC
+                          if self._is_fresh(seq, blocks)
+                          else self.WAIT_TRUST_PROBE_SEC)
+            env = self._capacity_env()
             count = 0
             mark_fail = getattr(status, "mark_system_failure", None)
             wait_q = getattr(status, "waiting_trust", None)
             if not status.is_verified(seq, block_id):
                 if callable(mark_fail):
-                    count = mark_fail(seq, block_id, text, source=source,
-                                      limit=limit)
+                    count = mark_fail(
+                        seq, block_id, text, source=source, limit=limit,
+                        env=env, probe_base_sec=probe_base,
+                        probe_max_sec=self.WAIT_TRUST_PROBE_MAX_SEC)
                 else:
                     status.mark(seq, block_id, False, source=source,
                                 reason=text)
             if count >= limit and callable(wait_q) and wait_q(seq, block_id):
+                rec_after = status.get(seq) or {}
+                next_at = float(rec_after.get("next_probe_at") or 0.0)
                 with self._state_lock:
-                    self._next_try.pop(seq, None)
+                    self._next_try[seq] = (next_at
+                                           if next_at > time.time()
+                                           else time.time() + 1.0)
                     self._random_tried.discard(int(seq))
+                delay_s = max(0, int(next_at - time.time()))
                 log.event(f"[Verify] block {seq}: {count} local system "
-                          f"failure(s) ({text[:80]}) - CP2K is not retried "
-                          f"for this block any more; waiting for a CP2K "
-                          f"claim from a trusted master",
+                          f"failure(s) ({text[:80]}) - CP2K paused for "
+                          f"this block; waiting for a CP2K claim from a "
+                          f"trusted master (next local probe in "
+                          f"{delay_s} s, or at once if RAM/timeout "
+                          f"changes)",
                           event="verify.wait_trust", level="warn", seq=seq,
-                          failures=count, reason=text)
+                          failures=count, reason=text,
+                          next_probe_at=next_at)
                 return
             with self._state_lock:
                 self._next_try[seq] = time.time() + wait

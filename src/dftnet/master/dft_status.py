@@ -24,6 +24,12 @@ STATUS_NAME = "dft_status.json"
 # history is verified at random (optimistic trust, as in v30).
 RECENT_WINDOW = 30
 
+# A wait-for-trust block is paused, not disabled: local CP2K probes it
+# again after this base delay (doubling up to the cap), and immediately
+# when the host/config fingerprint (RAM, timeout, CP2K command) changes.
+WAIT_TRUST_PROBE_SEC = 1800
+WAIT_TRUST_PROBE_MAX_SEC = 6 * 3600
+
 
 def status_path(element_dir: str) -> str:
     """Where the local verification status of this chain lives."""
@@ -128,17 +134,24 @@ class DftStatus:
 
     def mark_system_failure(self, seq: int, block_id: str, reason: str, *,
                             source: str | None = None,
-                            limit: int = 0) -> int:
+                            limit: int = 0,
+                            env: dict | None = None,
+                            probe_base_sec: float = 0.0,
+                            probe_max_sec: float = 0.0) -> int:
         """Record one local CP2K SYSTEM failure (OOM/timeout) for this block.
 
         Returns the number of consecutive system failures recorded for this
         exact block_id. `limit > 0` turns the record into a WAIT-FOR-TRUST
-        record once the count reaches it: the lazy verifier stops running
-        CP2K for this block (a small node cannot verify a 23-atom block at
-        600 Ry at all - live 2027-01-01, 94.249: -9 / timeout 600 s forever)
-        and only a trusted master's CP2K claim (or a checkpoint) can mark the
-        block verified. A different block_id starts a fresh count.
+        record once the count reaches it: local CP2K is paused for this
+        block and a trusted master's CP2K claim (or a checkpoint) can mark
+        it verified at any time. The pause is NOT permanent: `next_probe_at`
+        schedules a local retry (base, then doubling up to the cap), and
+        `fail_env` records the host/config fingerprint (RAM, timeout, CP2K
+        command) the failures happened on; a changed fingerprint clears the
+        pause and retries at once. A different block_id starts a fresh
+        count.
         """
+        now = time.time()
         with self.lock:
             key = str(int(seq))
             old = self.blocks.get(key, {})
@@ -150,17 +163,58 @@ class DftStatus:
                 "verified": False,
                 "source": (source if source is not None
                            else old.get("source")),
-                "checked_at": time.time(),
+                "checked_at": now,
                 "reason": str(reason),
                 "system_failures": count,
             }
+            if env is not None:
+                rec["fail_env"] = dict(env)
+            elif same and isinstance(old.get("fail_env"), dict):
+                rec["fail_env"] = dict(old["fail_env"])
             if same and old.get("wait_trust"):
                 rec["wait_trust"] = True
+                if old.get("next_probe_at") is not None:
+                    rec["next_probe_at"] = old["next_probe_at"]
             if int(limit or 0) > 0 and count >= int(limit):
                 rec["wait_trust"] = True
+                base = float(probe_base_sec or WAIT_TRUST_PROBE_SEC)
+                cap = float(probe_max_sec or WAIT_TRUST_PROBE_MAX_SEC)
+                if cap < base:
+                    cap = base
+                extra = max(0, count - int(limit))
+                delay = min(cap, base * (2 ** min(extra, 12)))
+                rec["next_probe_at"] = now + delay
             self.blocks[key] = rec
             self._save()
             return count
+
+    def clear_system_failures(self, seq: int,
+                              block_id: str | None = None) -> bool:
+        """Forget the local-failure count / wait-for-trust mark of a block.
+
+        Used when the host/config fingerprint changed (more RAM, a longer
+        timeout): local CP2K must be allowed to try the block again instead
+        of staying paused for ever. Returns True when a record was changed.
+        """
+        fields = ("wait_trust", "system_failures", "next_probe_at",
+                  "fail_env")
+        with self.lock:
+            key = str(int(seq))
+            old = self.blocks.get(key)
+            if not isinstance(old, dict) or old.get("verified"):
+                return False
+            if (block_id is not None
+                    and str(old.get("block_id") or "") != str(block_id)):
+                return False
+            if (not any(old.get(k) for k in fields)
+                    and not str(old.get("reason") or "").startswith(
+                        "system:")):
+                return False
+            rec = {k: v for k, v in old.items()
+                   if k not in fields + ("reason",)}
+            self.blocks[key] = rec
+            self._save()
+            return True
 
     def is_system_failed(self, seq: int, block_id: str | None = None) -> bool:
         """Is this unverified block known to fail locally on the machine's side?

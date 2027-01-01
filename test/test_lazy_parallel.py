@@ -402,6 +402,79 @@ def test_system_failure_wait_trust():
               ids == ["low_memory", "wait_trust"], ids)
 
 
+def test_wait_trust_probe_and_env():
+    """wait-for-trust is a pause: probe due or host change resumes CP2K."""
+    print("--- 3g. wait-for-trust probes and resets when RAM/timeout changes")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 3)
+        fake = FakeWiring(delay=0.0, system=True)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        verifier.SYSTEM_FAILURE_LIMIT = 3
+        verifier.WAIT_TRUST_PROBE_SEC = 1800
+        verifier.WAIT_TRUST_PROBE_FRESH_SEC = 300
+        verifier.WAIT_TRUST_PROBE_MAX_SEC = 6 * 3600
+        ram = [8 * memory.GiB]
+        verifier.cfg["capacity_probe"] = lambda: ram[0]
+        status.mark(3, "id3", True, source="local")
+        for _ in range(3):
+            verifier._verify(2, blocks)
+        rec = status.get(2) or {}
+        check("wait-for-trust keeps a future probe time and the host env",
+              status.waiting_trust(2, "id2") is True
+              and float(rec.get("next_probe_at") or 0) > time.time()
+              and (rec.get("fail_env") or {}).get("ram_bytes")
+              == 8 * memory.GiB,
+              rec)
+        calls = fake.calls.get(2, 0)
+        with verifier._state_lock:
+            verifier._next_try[2] = time.time() + 60
+        check("a paused block is not claimed before its probe",
+              verifier._claim(blocks) is None
+              and fake.calls.get(2, 0) == calls,
+              (verifier._next_try, status.get(2)))
+        # More RAM: the env fingerprint changes -> immediate local retry.
+        ram[0] = 24 * memory.GiB
+        got = verifier._claim(blocks)
+        check("more RAM resets wait-for-trust and allows a local retry",
+              got == 2 and status.waiting_trust(2, "id2") is False
+              and (status.get(2) or {}).get("system_failures") is None,
+              (got, status.get(2)))
+        with verifier._state_lock:
+            verifier._inflight.discard(2)
+        # 3 failures again under the new env, then the probe becomes due.
+        for _ in range(3):
+            verifier._verify(2, blocks)
+        with status.lock:
+            status.blocks["2"]["next_probe_at"] = time.time() - 1
+            status._save()
+        with verifier._state_lock:
+            verifier._next_try[2] = time.time() - 1
+        got2 = verifier._claim(blocks)
+        check("a due probe re-enables local CP2K after wait-for-trust",
+              got2 == 2 and status.waiting_trust(2, "id2") is True,
+              (got2, status.get(2)))
+        with verifier._state_lock:
+            verifier._inflight.discard(2)
+        # A failed probe keeps the wait and doubles the next probe delay.
+        old_due = float((status.get(2) or {}).get("next_probe_at") or 0)
+        verifier._verify(2, blocks)
+        rec3 = status.get(2) or {}
+        check("a failed probe keeps wait-for-trust and backs off",
+              status.waiting_trust(2, "id2") is True
+              and int(rec3.get("system_failures") or 0) == 4
+              and float(rec3.get("next_probe_at") or 0) > old_due,
+              rec3)
+        # A successful probe verifies the block and ends the wait.
+        ok_fake = FakeWiring(delay=0.0)
+        verifier.wiring = lambda: ok_fake
+        verifier._verify(2, blocks)
+        check("a successful probe verifies the block and ends the wait",
+              status.is_verified(2, "id2") is True
+              and status.waiting_trust(2, "id2") is False
+              and ok_fake.calls.get(2, 0) == 1,
+              (status.get(2), ok_fake.calls))
+
+
 def test_limits():
     """0/None mean one run; a typo cannot spawn an army of threads."""
     print("--- 4. the limit is clamped")
@@ -426,6 +499,7 @@ def main():
     test_older_block_retried_after_backoff()
     test_fresh_tail_priority()
     test_system_failure_wait_trust()
+    test_wait_trust_probe_and_env()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
