@@ -49,9 +49,17 @@ function runPython(args, env, timeoutMs = 60000) {
             let parsed = null;
             try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
             if (parsed) return resolve(parsed);
+            let why = (stderr || '').trim();
+            if (!why && err && err.killed) {
+                // A timeout killed the command: the raw "Command failed: python3 ..."
+                // said nothing about what happened (the wallet syncs its chain
+                // view inside the call, so the first open after an idle period
+                // is the slow one).
+                why = `timed out after ${Math.round(timeoutMs / 1000)} s`;
+            }
             resolve({
                 ok: false,
-                error: (stderr || '').trim() || (err && err.message) || 'empty response',
+                error: why || (err && err.message) || 'empty response',
             });
         });
     });
@@ -1046,7 +1054,7 @@ async function onWalletInfo(req, res) {
         }
         const out = await runPython(
             args,
-            { WEBUI_WALLET_PASSWORD: String(body.password) }, 20000);
+            { WEBUI_WALLET_PASSWORD: String(body.password) }, 90000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));

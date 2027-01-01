@@ -207,6 +207,46 @@ def main():
                                      [master], )
             check("an unanswered master is not an error to crash on",
                   other.get("ok") is False and other.get("reason"), other)
+
+            print("--- 4. a lagging view catches up in parallel, in order ---")
+            import threading
+            import time
+            remote2 = os.path.join(tmp, "remote2")
+            paths2 = make_chain(remote2, 10)
+            fork2 = chain.forkid(remote2)
+            base_fake = fake_get_factory(paths2, 10, forkid=fork2)
+            lock = threading.Lock()
+            inflight = {"now": 0, "max": 0}
+
+            def slow_get(url, timeout=None):
+                if re.search(r"/chain/block/\d+$", str(url)):
+                    with lock:
+                        inflight["now"] += 1
+                        inflight["max"] = max(inflight["max"], inflight["now"])
+                    time.sleep(0.05)
+                    with lock:
+                        inflight["now"] -= 1
+                return base_fake(url, timeout)
+
+            requests.get = slow_get
+            root5 = os.path.join(tmp, "results5")
+            report5 = sync.ensure_view(root5, "Cu", ["http://master2:8000"])
+            check("the missing tail is fetched in one parallel batch",
+                  report5.get("ok") is True and report5.get("fetched") == 10
+                  and inflight["max"] > 1,
+                  (report5, inflight))
+            view5 = sync.view_dir(root5, "Cu")
+            got5 = chain.list_blocks(view5)
+            check("the parallel batch is written in sequence with its links",
+                  len(got5) == 10
+                  and [int(b["seq"]) for b in got5] == list(range(1, 11))
+                  and chain.forkid(view5) == fork2,
+                  [b["seq"] for b in got5])
+            check("the view matches the master's block ids",
+                  all(got5[i]["block_id"]
+                      == chain.list_blocks(remote2)[i]["block_id"]
+                      for i in range(10)),
+                  [b["block_id"][:8] for b in got5][:3])
         finally:
             requests.get = saved
 

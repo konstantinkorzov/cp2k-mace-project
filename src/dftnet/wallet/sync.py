@@ -30,6 +30,12 @@ VIEW_DIR = ".wallet/chain"
 HTTP_TIMEOUT = 4
 MAX_NEW_BLOCKS = 2000       # one call's tail: the wallet is not a chain archive
 REBUILD_MAX_BLOCKS = 5000   # a fork rebuild is allowed only for a small chain
+# How many missing blocks are fetched at once. One request per block, one
+# after another, made a wallet opening after an idle period time out before
+# the JSON answer was printed (live 2027-01-01: the view was ~70 blocks behind
+# the head, the panel kills webwallet.py info after 20 s). Order and prev_id
+# links are still checked in sequence below before a block is written.
+FETCH_PARALLEL = 8
 
 
 def view_dir(root: str, system: str) -> str:
@@ -295,49 +301,70 @@ def ensure_view(root: str, system: str, masters, *,
 
     fetched = 0
     rebuilt = False
+    budget = max(1, int(max_new))
     seq = head_seq + 1
-    while seq <= height and fetched < max(1, int(max_new)):
-        data = _fetch_block(source, seq, root)
-        if not data:
-            return {"ok": False, "dir": where, "height": head_seq,
-                    "fetched": fetched, "linked": linked,
-                    "reason": f"block {seq} was not served"}
-        header = _header_of(data)
-        if int(header.get("seq") or 0) != seq:
-            return {"ok": False, "dir": where, "height": head_seq,
-                    "fetched": fetched, "linked": linked,
-                    "reason": f"block {seq} has another number"}
-        if str(header.get("system") or system) != str(system):
-            return {"ok": False, "dir": where, "height": head_seq,
-                    "fetched": fetched, "linked": linked,
-                    "reason": f"block {seq} belongs to {header.get('system')!r}"}
-        if str(header.get("prev_id") or "") != prev_id:
-            # A reorg (or another chain): the view's top is not the parent the
-            # master builds on. Rebuild once from the master when the chain is
-            # small; otherwise report and let the local chain be the fallback.
-            if rebuilt or height > REBUILD_MAX_BLOCKS:
+    while seq <= height and fetched < budget:
+        # Fetch the missing tail in parallel: the HTTP round trip of one block
+        # is 0.2-1 s, so a long idle gap (a view dozens of blocks behind) used
+        # to outlive the panel's command timeout. The batch is checked in
+        # sequence: seq, system and prev_id, and only then written.
+        last = min(height, seq + (budget - fetched) - 1)
+        batch = list(range(seq, last + 1))
+        workers = max(1, min(FETCH_PARALLEL, len(batch)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                got = list(pool.map(
+                    lambda n: _fetch_block(source, n, root), batch))
+        else:
+            got = [_fetch_block(source, n, root) for n in batch]
+        restart = False
+        for n, data in zip(batch, got):
+            if not data:
                 return {"ok": False, "dir": where, "height": head_seq,
                         "fetched": fetched, "linked": linked,
-                        "reason": "the master's chain does not continue the view"}
-            rebuilt = True
-            shutil.rmtree(where, ignore_errors=True)
-            os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
-            applog.event(f"wallet sync: rebuilding the view of {system} from "
-                         f"{source} (block {seq})",
-                         event="wallet.sync_rebuild", level="warn",
-                         system=system, seq=seq)
-            head_seq, prev_id, fetched, seq = 0, chain_mod.ZERO_HASH, 0, 1
+                        "reason": f"block {n} was not served"}
+            header = _header_of(data)
+            if int(header.get("seq") or 0) != n:
+                return {"ok": False, "dir": where, "height": head_seq,
+                        "fetched": fetched, "linked": linked,
+                        "reason": f"block {n} has another number"}
+            if str(header.get("system") or system) != str(system):
+                return {"ok": False, "dir": where, "height": head_seq,
+                        "fetched": fetched, "linked": linked,
+                        "reason": f"block {n} belongs to "
+                                  f"{header.get('system')!r}"}
+            if str(header.get("prev_id") or "") != prev_id:
+                # A reorg (or another chain): the view's top is not the parent
+                # the master builds on. Rebuild once from the master when the
+                # chain is small; otherwise report and let the local chain be
+                # the fallback.
+                if rebuilt or height > REBUILD_MAX_BLOCKS:
+                    return {"ok": False, "dir": where, "height": head_seq,
+                            "fetched": fetched, "linked": linked,
+                            "reason": "the master's chain does not continue "
+                                      "the view"}
+                rebuilt = True
+                shutil.rmtree(where, ignore_errors=True)
+                os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+                applog.event(f"wallet sync: rebuilding the view of {system} "
+                             f"from {source} (block {n})",
+                             event="wallet.sync_rebuild", level="warn",
+                             system=system, seq=n)
+                head_seq, prev_id, fetched, seq = 0, chain_mod.ZERO_HASH, 0, 1
+                restart = True
+                break
+            name = (f"{n:06d}_{str(header.get('system') or system)}_"
+                    f"{int(header.get('n_atoms') or 0)}.zip")
+            if not _write_block(os.path.join(where, "blocks", name), data):
+                return {"ok": False, "dir": where, "height": head_seq,
+                        "fetched": fetched, "linked": linked,
+                        "reason": "the block could not be written"}
+            prev_id = str(header.get("block_id") or "")
+            head_seq = n
+            fetched += 1
+            seq = n + 1
+        if restart:
             continue
-        name = (f"{seq:06d}_{str(header.get('system') or system)}_"
-                f"{int(header.get('n_atoms') or 0)}.zip")
-        if not _write_block(os.path.join(where, "blocks", name), data):
-            return {"ok": False, "dir": where, "height": head_seq,
-                    "fetched": fetched, "linked": linked,
-                    "reason": "the block could not be written"}
-        prev_id = str(header.get("block_id") or "")
-        head_seq = seq
-        fetched += 1
-        seq += 1
 
     return {"ok": True, "dir": where, "height": head_seq,
             "forkid": _forkid_of(where) or target_fork, "fetched": fetched,
