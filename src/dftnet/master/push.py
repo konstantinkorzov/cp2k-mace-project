@@ -365,13 +365,15 @@ class PushSync:
                  verify_busy, budget_error, prune_mempool, sync_stage=None,
                  block_max_bytes, timeout: float = 1800.0,
                  max_state: int = PUSH_STATE_MAX_BYTES,
-                 run_fork_reorg=None, bad_peers=None) -> None:
+                 run_fork_reorg=None, bad_peers=None,
+                 verify_slot_free=None) -> None:
         self.cfg = cfg
         self.client = client
         self.local_head = local_head
         self.peer_wiring = peer_wiring
         self.busy = busy
         self.verify_busy = verify_busy
+        self.verify_slot_free = verify_slot_free
         self.budget_error = budget_error
         self.prune_mempool = prune_mempool
         self.sync_stage = sync_stage
@@ -894,6 +896,24 @@ class PushSync:
                       f"unapplied branch", event="push.fork_blobs_dropped",
                       removed=removed)
 
+    def _verify_slot_busy(self) -> bool:
+        """Is the single CP2K verifier taken (lazy verifier/acceptance/reorg)?
+
+        Checked BEFORE the fork reorg precheck: otherwise every retry
+        published 10+ branch states into blobs/ only to drop them again
+        when the deep pass answered `busy`, without a single CP2K run.
+        """
+        if self.verify_slot_free is not None:
+            try:
+                return not self.verify_slot_free()
+            except Exception:  # noqa: BLE001
+                return False
+        try:
+            from . import verification
+            return not verification.app_slots().has_free()
+        except Exception:  # noqa: BLE001
+            return False
+
     def _fork_reorg_worker(self, tip: str, stage: str, meta: dict) -> None:
         peer = str(meta.get("peer") or "push")
         ancestor = int(meta.get("ancestor") or 0)
@@ -907,6 +927,12 @@ class PushSync:
                           f"staged, but no reorg callback is configured",
                           event="push.fork_no_reorg", level="warn", peer=peer)
                 return
+            if self._verify_slot_busy():
+                keep = True
+                log.event(f"[Push] {peer}: verifier is busy - fork branch "
+                          f"{ancestor + 1}..{remote} waits; states not staged",
+                          event="push.fork_busy", level="info", peer=peer)
+                return
             fetch_block = staged_block_reader(stage)
             fetch_blob = staged_blob_fetcher(stage,
                                              str(self.cfg["output_dir"]),
@@ -917,7 +943,9 @@ class PushSync:
             applied = bool(result.get("accepted"))
             keep = bool(result.get("busy") or result.get("budget_exceeded"))
             errors = result.get("errors") or []
-            if not keep and any(": system:" in str(err) for err in errors):
+            if not keep and any(": system:" in str(err)
+                                or str(err).endswith(": cancelled")
+                                for err in errors):
                 # Local CP2K/OOM/timeout is not a verdict on the branch:
                 # keep the expensive upload so a retry does not re-send it.
                 keep = True

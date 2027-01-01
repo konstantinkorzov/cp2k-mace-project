@@ -144,6 +144,56 @@ def checks_for_candidate_store():
               bool(got_new) and got_new.get("status") == "verifying"
               and got_new.get("verify_done") == 2, got_new)
 
+        # A failed row left by an interrupted run (system error/SIGTERM
+        # during an update) is stale garbage on restart, not a verdict.
+        stale_dir = os.path.join(tmp, "Cu-stale-failed")
+        stale = forks.ForkStore()
+        stale.progress(stale_dir, peer=peer, ancestor=1, tip_seq=80,
+                       tip_block_id="cand-fail", status="failed",
+                       reason="block 911: system: timeout 600 s")
+        cleared_failed = stale.clear_stale_verifying(stale_dir)
+        check("startup drops a stale failed candidate left by a restart",
+              cleared_failed == 1 and not stale.list(stale_dir),
+              (cleared_failed, stale.list(stale_dir)))
+
+        # Re-observing the same tip after a system failure turns it into
+        # a retry, not a permanent failed row.
+        retry_dir = os.path.join(tmp, "Cu-retry")
+        rs = forks.ForkStore()
+        rs.progress(retry_dir, peer=peer, ancestor=1, tip_seq=80,
+                    tip_block_id="cand-r", status="failed",
+                    reason="block 911: system: timeout 600 s")
+        rec = rs.record(retry_dir, "fk", {
+            "peer": peer, "ancestor": 1, "tip_seq": 80,
+            "tip_block_id": "cand-r", "work": 1, "local_work": 1,
+            "local_verified": 1, "headers": [], "status": "seen",
+        })
+        check("a fresh observation resets a stale failed row to retry",
+              rec.get("status") == "seen" and "reason" not in rec, rec)
+
+        # A peer that extends its branch to a new tip replaces the old row
+        # (the old tip of the same peer above the same ancestor is gone).
+        replace_dir = os.path.join(tmp, "Cu-replace")
+        rp = forks.ForkStore()
+        rp.record(replace_dir, "fk", {
+            "peer": "push:10.0.0.5", "ancestor": 902, "tip_seq": 912,
+            "tip_block_id": "old-tip", "work": 99809,
+            "local_work": 90806, "local_verified": 90806,
+            "headers": [], "status": "failed",
+            "reason": "block 911: system: gap diagonalization exited with code -15",
+        }, now=100.0)
+        rp.record(replace_dir, "fk", {
+            "peer": "push:10.0.0.5", "ancestor": 902, "tip_seq": 913,
+            "tip_block_id": "new-tip", "work": 109070,
+            "local_work": 90806, "local_verified": 90806,
+            "headers": [{"seq": 912, "block_id": "old-tip"},
+                        {"seq": 913, "block_id": "new-tip"}],
+            "status": "seen",
+        }, now=101.0)
+        check("a new tip of the same peer/ancestor replaces the old branch",
+              [b.get("tip_block_id") for b in rp.list(replace_dir)]
+              == ["new-tip"], rp.list(replace_dir))
+
 
 def checks_for_reorg_and_restore():
     print("--- 2. the old verified branch is saved and restored on a fake ---")

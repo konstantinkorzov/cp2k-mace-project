@@ -78,6 +78,16 @@ def _is_missing_blob(why) -> bool:
                for w in (why or []))
 
 
+def _is_system_failure(why) -> bool:
+    """Was the local verification stopped (OOM/timeout/cancel)?
+
+    Such a failure says nothing about the branch: the peer is not blamed
+    and the candidate stays as a retry, not as a proven lie.
+    """
+    return any(str(w).startswith(("system:", "cancelled"))
+               for w in (why or []))
+
+
 def branch_identity(chain, element_dir: str, branch: list,
                     ancestor: int) -> str | None:
     """The forkid a branch must carry: its own for a genesis fork, OURS otherwise.
@@ -1100,6 +1110,20 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                     bad_peer(peer, trf("state blob not served for block {seq}",
                                        seq=seq))
                 reason = f"block {seq}: {'; '.join(why[:2])}"
+                if _is_system_failure(why):
+                    # Local CP2K/OOM/timeout/cancellation is not a verdict on
+                    # the branch: keep the candidate as a retry, do not blame
+                    # the peer and do not forget it as a proven lie.
+                    _progress(cfg, peer=peer, ancestor=int(ancestor),
+                              remote=int(remote), tip_block_id=tip_id or None,
+                              status="seen", reason=reason)
+                    log.event(f"[Reorg] {peer}: block {seq} hit a local "
+                              f"system failure ({'; '.join(why[:2])}) - "
+                              f"not a verdict, retry",
+                              event="sync.branch_deep_retry", level="warn",
+                              peer=peer, seq=seq)
+                    return {"accepted": 0, "errors": [reason],
+                            "reason_code": rc.BRANCH_PRECHECK}
                 _progress(cfg, peer=peer, ancestor=int(ancestor),
                           remote=int(remote), tip_block_id=tip_id or None,
                           status="failed", reason=reason)
@@ -1479,6 +1503,19 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                                   peer=peer, seq=seq)
                         return {"accepted": 0, "errors": [], "busy": True}
                     reason = f"block {seq}: {'; '.join(why[:2])}"
+                    if _is_system_failure(why):
+                        # Local CP2K/OOM/timeout/cancellation is not a
+                        # verdict on the branch: keep it for a retry.
+                        _progress(cfg, peer=peer, ancestor=int(ancestor),
+                                  remote=int(remote), tip_block_id=tip_id or None,
+                                  status="seen", reason=reason)
+                        log.event(f"[Reorg] {peer}: block {seq} hit a local "
+                                  f"system failure ({'; '.join(why[:2])}) - "
+                                  f"not a verdict, retry",
+                                  event="sync.branch_deep_retry", level="warn",
+                                  peer=peer, seq=seq)
+                        return {"accepted": 0, "errors": [reason],
+                                "reason_code": rc.BRANCH_PRECHECK}
                     _progress(cfg, peer=peer, ancestor=int(ancestor),
                               remote=int(remote), tip_block_id=tip_id or None,
                               status="failed", reason=reason)

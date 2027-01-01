@@ -34,7 +34,8 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master import branch_backup, dft_status, lazy_verify, sync  # noqa: E402
+from dftnet.master import (branch_backup, dft_status, forks,  # noqa: E402
+                           lazy_verify, sync)
 from dftnet.master.dft_status import DftStatus  # noqa: E402
 
 TOTAL = 0
@@ -630,6 +631,35 @@ def main():
               not swapped.get("ok") and cp2k_swap == [],
               (swapped, cp2k_swap, seen_s))
 
+        # A local system failure (OOM/timeout/cancel) in the tail pass is
+        # not a verdict on the branch: no failed row, retry next cycle.
+        forks.app_forks().reset(victim_dir)
+        tail_calls_sys = []
+
+        def sys_tail(peer, seq, prev, data, *, forkid=None):
+            tail_calls_sys.append(seq)
+            return False, ["system: timeout 600 s while verifying the state"]
+
+        try:
+            sync.peer_http.fetch_block = (
+                lambda peer, seq, limit_bytes=None, **kw: swap_A.get(seq))
+            tail_sys = sync._verify_tail_before_reset(
+                "http://peer:8000", 1, 3, cfg=cfg_v, busy=threading.Event(),
+                block_max_bytes=1 << 20, branch_check=sys_tail,
+                deep_deadline_sec=60.0, fetch_blob=lambda *a: None,
+                bad_peer=lambda *a: None, tr=lambda t: t,
+                trf=lambda t, **kw: t.format(**kw))
+        finally:
+            sync.peer_http.fetch_block = saved_fetch
+        tail_cands = forks.app_forks().list(victim_dir)
+        check("a tail system failure is retryable, not a failed branch",
+              not tail_sys.get("ok") and tail_calls_sys
+              and any("system:" in str(e)
+                      for e in tail_sys.get("errors") or [])
+              and tail_cands
+              and all(c.get("status") != "failed" for c in tail_cands),
+              (tail_sys, tail_calls_sys, tail_cands))
+
     print("--- trust: the deep pass forwards a trusted master's CP2K claim")
     with tempfile.TemporaryDirectory() as tmp:
         status = DftStatus(tmp)
@@ -685,6 +715,49 @@ def main():
               res2.get("accepted") == 39 and seen2
               and seen2[0] == (40, ""),
               (res2, seen2[:2]))
+
+    print("--- system failure in the deep pass is a retry, not a failed branch")
+    with tempfile.TemporaryDirectory() as tmp:
+        status = DftStatus(tmp)
+        for s in range(1, 11):
+            status.mark(s, local_id(s), True, source="local")
+        with Env(tmp, 10, status) as env:
+            def sys_check(peer, seq, prev, data, *, forkid=None):
+                return False, ["system: timeout 600 s while verifying the state"]
+
+            res_sys, stored_sys = run_reorg(
+                env, local=10, ancestor=1, remote=40,
+                branch_check=sys_check, status=status)
+        check("a deep-pass system failure does not switch the chain",
+              res_sys.get("accepted") == 0 and not stored_sys, res_sys)
+        check("the error keeps the system: marker for the push retry gate",
+              any(": system:" in str(e)
+                  for e in res_sys.get("errors") or []),
+              res_sys.get("errors"))
+        cands = forks.app_forks().list(tmp)
+        check("the candidate stays for a retry, not as a failed verdict",
+              bool(cands) and all(c.get("status") == "seen"
+                                  and "system:" in str(c.get("reason") or "")
+                                  for c in cands), cands)
+        cleared_sys = forks.app_forks().clear_stale_verifying(tmp)
+        check("a restart drops the retry candidate instead of leaving it",
+              cleared_sys >= 1 and not forks.app_forks().list(tmp),
+              (cleared_sys, forks.app_forks().list(tmp)))
+    with tempfile.TemporaryDirectory() as tmp:
+        status = DftStatus(tmp)
+        for s in range(1, 11):
+            status.mark(s, local_id(s), True, source="local")
+        with Env(tmp, 10, status) as env:
+            def verdict_check(peer, seq, prev, data, *, forkid=None):
+                return False, ["energy mismatch 0.5 eV"]
+
+            res_bad, _stored_bad = run_reorg(
+                env, local=10, ancestor=1, remote=40,
+                branch_check=verdict_check, status=status)
+        check("a real mismatch is still failed and forgotten",
+              res_bad.get("accepted") == 0
+              and not forks.app_forks().list(tmp),
+              (res_bad, forks.app_forks().list(tmp)))
 
     check("the window constant is 30 everywhere",
           dft_status.RECENT_WINDOW == 30

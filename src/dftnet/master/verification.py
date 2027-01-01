@@ -359,6 +359,13 @@ class Slots:
         self.limit = max(1, int(limit))
         self._sem = threading.BoundedSemaphore(self.limit)
 
+    def has_free(self) -> bool:
+        """Is at least one verification slot free right now (no blocking)?"""
+        if not self._sem.acquire(blocking=False):
+            return False
+        self._sem.release()
+        return True
+
     @contextlib.contextmanager
     def take(self) -> Any:
         """Take a slot; if all are busy - `Busy` at once (no waiting)."""

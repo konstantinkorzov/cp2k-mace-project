@@ -302,6 +302,13 @@ class ForkStore:
                 if candidate.get("status") in ("prechecked", "verified",
                                                "failed"):
                     old["status"] = candidate["status"]
+                elif old.get("status") == "failed":
+                    # A system failure/restart left a stale failed row:
+                    # a fresh observation makes it a retry, not a verdict.
+                    old["status"] = "seen"
+                    old.pop("reason", None)
+                    old.pop("verify_done", None)
+                    old.pop("verify_total", None)
                 self._prune(data, now)
                 self._save(element_dir, data)
                 return old
@@ -309,6 +316,25 @@ class ForkStore:
             candidate["first_seen"] = now
             candidate["last_seen"] = now
             candidate["status"] = str(candidate.get("status") or "seen")
+            # A peer that extended its branch announces a new tip that
+            # contains the old tip in its own headers. The old row of the
+            # SAME peer above the SAME ancestor is obsolete; keeping it left
+            # old "failed" rows in the panel. Unrelated candidates of the
+            # same peer/ancestor (a different competing fork) stay.
+            peer_key = str(candidate.get("peer") or "")
+            try:
+                anc_key = int(candidate.get("ancestor"))
+            except (TypeError, ValueError):
+                anc_key = None
+            new_ids = {str(h.get("block_id") or "")
+                       for h in (candidate.get("headers") or [])
+                       if isinstance(h, dict)}
+            if peer_key and anc_key is not None and new_ids:
+                for key, other in list(branches.items()):
+                    if (key != tip and key in new_ids
+                            and str(other.get("peer") or "") == peer_key
+                            and int(other.get("ancestor") or 0) == anc_key):
+                        branches.pop(key, None)
             branches[tip] = candidate
             self._prune(data, now)
             self._save(element_dir, data)
@@ -464,21 +490,23 @@ class ForkStore:
                     "unverified_long_branches": 1}}
 
     def clear_stale_verifying(self, element_dir: str) -> int:
-        """Drop live-state candidates (`verifying` / `seen`) left by a restart.
+        """Drop live-state candidates (`verifying` / `seen` / `failed`) of a restart.
 
         `verifying` is the live progress of the one verifier thread; `seen` is a
-        header observation of that same run. After a restart no thread owns
-        them, yet the persisted `verifying` slot made `progress()` refuse every
-        new branch and the panel showed an old tip waiting for a check that
-        will never run. A fresh sync re-observes and recreates the candidate.
-        Returns how many stale candidates were dropped.
+        header observation of that same run; `failed` is written just before a
+        candidate is forgotten or was left by an interrupted run. After a
+        restart no thread owns them, yet the persisted `verifying` slot made
+        `progress()` refuse every new branch and the panel showed an old tip
+        waiting for a check that will never run. A fresh sync re-observes and
+        recreates the candidate. Returns how many stale candidates were dropped.
         """
         with self._lock:
             data = self._load(element_dir)
             branches = data["branches"]
             stale = [tip for tip, branch in branches.items()
                      if isinstance(branch, dict)
-                     and branch.get("status") in ("verifying", "seen")]
+                     and branch.get("status") in ("verifying", "seen",
+                                                  "failed")]
             for tip in stale:
                 branches.pop(tip, None)
             if stale:
@@ -640,6 +668,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         # remembering it only polluted the panel/forks.json with candidates
         # that can never win (and dropped any earlier stale entry for it).
         app_forks().forget(element_dir, tip_block_id=tip)
+        app_forks().forget(element_dir, peer=peer, ancestor=int(ancestor))
         return {"ok": True, "ancestor": int(ancestor), "work": work,
                 "local_work": local_work, "local_verified": local_verified,
                 "provisional_work": provisional, "better": False,
@@ -763,6 +792,7 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
     if not better:
         # Lighter than our CP2K-verified work: ignore, do not remember.
         app_forks().forget(element_dir, tip_block_id=tip)
+        app_forks().forget(element_dir, peer=peer, ancestor=int(ancestor))
         return {"ok": True, "ancestor": ancestor, "remote": remote,
                 "tip_block_id": tip, "work": work, "local_work": local_work,
                 "local_verified": local_verified,

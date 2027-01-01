@@ -100,8 +100,9 @@ def block_and_state(branch_dir, seq, raw_dir):
     return block_bytes, state_bytes
 
 
-def receiver(local_dir, run_fork_reorg=None, bad_peers=None, max_state=None):
-    kw = {}
+def receiver(local_dir, run_fork_reorg=None, bad_peers=None,
+             max_state=None, **extra):
+    kw = dict(extra)
     if max_state is not None:
         kw["max_state"] = max_state
     return push.PushSync(
@@ -212,6 +213,22 @@ def receiver_tests(tmp):
           and pulled.get("candidate") is None
           and forks.app_forks().list(heavy_local) == [], pulled)
 
+    # An OLD tip of the same peer/ancestor is obsolete too: a lighter
+    # observation must clear every candidate of that branch, not only
+    # the one with the exact same tip.
+    forks.app_forks().record(heavy_local, chain.forkid(heavy_local), {
+        "peer": sync2._peer_label("10.0.0.5"), "ancestor": 1,
+        "tip_seq": 2, "tip_block_id": "old-branch-tip", "work": 99999,
+        "local_work": 192, "local_verified": 192, "headers": [],
+        "status": "failed", "reason": "block 911: system: old failure",
+    })
+    ans2b = sync2.push_headers(header_payload(heavy_local, light_branch),
+                               "10.0.0.5")
+    check("a lighter branch clears every old candidate of same peer/ancestor",
+          ans2b.get("ok") and ans2b.get("better") is False
+          and forks.app_forks().list(heavy_local) == [],
+          (ans2b, forks.app_forks().list(heavy_local)))
+
     # a broken prev chain is rejected
     broken = json.loads(json.dumps(payload))
     broken["headers"][1]["prev_id"] = "00" * 32
@@ -283,6 +300,40 @@ def receiver_tests(tmp):
     check("A-2: a busy verifier keeps the staged branch for retry",
           wait_for(lambda: sync_b._fork_running is False)
           and os.path.isdir(stage_b), stage_b)
+
+    # The verify slot is already taken: the push worker must not run the
+    # fork reorg at all. Otherwise its precheck publishes 10+ state blobs
+    # into blobs/ only to drop them again when the deep pass says busy.
+    local_v = make_chain(tmp, "vslot_local", [2, 2])
+    branch_v = make_chain(tmp, "vslot_branch", [4, 2, 2])
+    vcalled = threading.Event()
+
+    def vreorg(peer, ancestor, remote, *, fetch_block=None, fetch_blob=None):
+        vcalled.set()
+        return {"accepted": 0, "errors": []}
+
+    blobs_v = os.path.join(local_v, "blobs")
+    blobs_before = (set(os.listdir(blobs_v))
+                    if os.path.isdir(blobs_v) else set())
+    sync_v = receiver(local_v, run_fork_reorg=vreorg,
+                      verify_slot_free=lambda: False)
+    av = sync_v.push_headers(header_payload(local_v, branch_v), "10.0.0.5")
+    stage_v = sync_v._stage_dir(av["tip"])
+    for seq in (2, 3, 4):
+        bb, sb = block_and_state(branch_v, seq, tmp)
+        sync_v.push_candidate_block(seq, av["tip"],
+                                    push.build_bundle(bb, sb), "10.0.0.5")
+    check("a busy verify slot keeps the staged branch without running reorg",
+          wait_for(lambda: sync_v._fork_running is False)
+          and os.path.isdir(stage_v) and not vcalled.is_set()
+          and float((sync_v._read_meta(stage_v) or {}).get("next_retry_at") or 0)
+          > time.time(),
+          (vcalled.is_set(), os.path.isdir(stage_v)))
+    blobs_after = (set(os.listdir(blobs_v))
+                   if os.path.isdir(blobs_v) else set())
+    check("the busy branch never publishes state blobs into blobs/",
+          blobs_after == blobs_before,
+          sorted(blobs_after - blobs_before))
 
     # A-2: budget_exceeded keeps the stage, but repeated headers wait for
     # the retry cooldown instead of re-running precheck immediately.
