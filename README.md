@@ -833,6 +833,19 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   (lazy verification), the local CP2K process is force-stopped (`verify_cancel`,
   the child is killed); a claim for another `block_id` at the same height does
   not touch the running verification.
+- **Node health warnings**: `/admin/status -> warnings` feeds a red banner at the
+  top of the panel. (1) Low RAM: the node's RAM (swap is not counted) is below
+  the conservative need of one verification of the largest recent block (about
+  `(3 + 0.35·n) GB · 1.2` at 600 Ry) - such a node kills 23-atom blocks with
+  OOM/timeout forever. (2) Wait for trust: after 3 local system failures
+  (SIGKILL/OOM, timeout) of the SAME block the lazy verifier never starts CP2K
+  for it again (`wait_trust` in `dft_status.json`); the block waits for a CP2K
+  claim of a trusted master, and the task gate stays closed until the claim
+  arrives. The reorg deep pass accepts a trusted master's claim per exact
+  block (`/chain/block-meta`), recorded as `trusted:*` (not as a local CP2K
+  claim); `branch_backup.pending()` counts only heights above the fork, and a
+  tail that fails only with system errors does not block a heavier reorg for
+  ever.
 - **Secure panel/exchange channel**: a wallet/exchange panel talks to the
   master with the same signed envelope (`X-Secure: 1`) and pins the master key
   from `/secure/hello` (TOFU, re-pin refusal as for peers). The master

@@ -805,7 +805,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, fetch_block=None, 
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
-        tr=tr, trf=trf, fetch_blob=fetch_blob or FETCH_BLOB, fetch_block=fetch_block)
+        tr=tr, trf=trf, fetch_blob=fetch_blob or FETCH_BLOB, fetch_block=fetch_block, fetch_claim=lambda p, s: peer_http.fetch_block_claim(p, s, element=str(CONFIG.get("element") or ""), client=_peer_client()))
     if res.get("accepted") or res.get("reset"):
         canonical = {int(b["seq"]): str(b["block_id"])
                      for b in chain_mod.list_blocks(CONFIG["output_dir"])}

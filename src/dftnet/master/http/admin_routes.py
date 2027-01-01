@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 from dftnet.core import log
 from dftnet.core import version as build_version
-from dftnet.master import acceptance, verify_bar
+from dftnet.master import acceptance, health, verify_bar
 from dftnet.protocol import consensus
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
@@ -128,6 +128,8 @@ def admin_status():
             "completed": 0,
             "failed": 0,
             "workers": workers,
+            "warnings": health.master_warnings(
+                _CTX.cfg, _CTX.cfg.get("dft_status")),
             "config": {k: _CTX.cfg.get(k) for k in _CTX.settings},
         }
 

@@ -126,6 +126,74 @@ class DftStatus:
             self._save()
             return True
 
+    def mark_system_failure(self, seq: int, block_id: str, reason: str, *,
+                            source: str | None = None,
+                            limit: int = 0) -> int:
+        """Record one local CP2K SYSTEM failure (OOM/timeout) for this block.
+
+        Returns the number of consecutive system failures recorded for this
+        exact block_id. `limit > 0` turns the record into a WAIT-FOR-TRUST
+        record once the count reaches it: the lazy verifier stops running
+        CP2K for this block (a small node cannot verify a 23-atom block at
+        600 Ry at all - live 2027-01-01, 94.249: -9 / timeout 600 s forever)
+        and only a trusted master's CP2K claim (or a checkpoint) can mark the
+        block verified. A different block_id starts a fresh count.
+        """
+        with self.lock:
+            key = str(int(seq))
+            old = self.blocks.get(key, {})
+            same = (str(old.get("block_id") or "") == str(block_id)
+                    and not old.get("verified"))
+            count = (int(old.get("system_failures") or 0) + 1) if same else 1
+            rec = {
+                "block_id": str(block_id),
+                "verified": False,
+                "source": (source if source is not None
+                           else old.get("source")),
+                "checked_at": time.time(),
+                "reason": str(reason),
+                "system_failures": count,
+            }
+            if same and old.get("wait_trust"):
+                rec["wait_trust"] = True
+            if int(limit or 0) > 0 and count >= int(limit):
+                rec["wait_trust"] = True
+            self.blocks[key] = rec
+            self._save()
+            return count
+
+    def is_system_failed(self, seq: int, block_id: str | None = None) -> bool:
+        """Is this unverified block known to fail locally on the machine's side?
+
+        A SYSTEM failure (OOM/SIGKILL, timeout, CP2K missing) is not a verdict
+        on the block; the record carries its reason ("system: ...") or the
+        wait-for-trusted-claim mark. Used by the reorg guard: waiting for such
+        a block to be verified locally would wait forever.
+        """
+        rec = self.get(seq)
+        if not rec or rec.get("verified"):
+            return False
+        if block_id is not None and str(rec.get("block_id")) != str(block_id):
+            return False
+        text = str(rec.get("reason") or "").strip().lower()
+        return text.startswith("system:") or bool(rec.get("wait_trust"))
+
+    def waiting_trust(self, seq: int, block_id: str | None = None) -> bool:
+        """Does this unverified block wait for a trusted master's CP2K claim?"""
+        rec = self.get(seq)
+        if not rec or rec.get("verified") or not rec.get("wait_trust"):
+            return False
+        return block_id is None or str(rec.get("block_id")) == str(block_id)
+
+    def waiting_trust_seqs(self, blocks: list[dict]) -> list[int]:
+        """Heights of the current chain that gave up on local CP2K (panel)."""
+        out: list[int] = []
+        for b in blocks:
+            seq = int(b["seq"])
+            if self.waiting_trust(seq, b.get("block_id")):
+                out.append(seq)
+        return out
+
     def mark_many(self, items: list[tuple[int, str, bool, str]],
                   source: str | None = None) -> int:
         """Apply several (seq, block_id, verified, reason) records, ONE save.

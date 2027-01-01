@@ -84,6 +84,9 @@
   .pill.off { background: #edf2f7; color: var(--muted); }
   .pill.err { background: #fff5f5; color: var(--red); }
   .pill.warn { background: #fffaf0; color: var(--amber); }
+  .alerts { margin: 0 0 14px; }
+  .alert { border-radius: 6px; padding: 9px 12px; margin-bottom: 8px; font-size: 13px; border: 1px solid; line-height: 1.45; }
+  .alert.err { background: #fff5f5; border-color: #feb2b2; color: #9b2c2c; }
   .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
   .log {
     background: #0f1720; color: #d5e2ee; font-family: ui-monospace, Consolas, monospace;
@@ -229,6 +232,8 @@
 </nav>
 
 <main>
+
+<div id="master-alerts" class="alerts" hidden></div>
 
 <!-- ==================== MASTER ==================== -->
 <section class="tab active" id="tab-master">
@@ -875,10 +880,27 @@ $$('nav.tabs button').forEach((btn) => {
 
 /* ==================== overview ==================== */
 
+function renderMasterAlerts(data) {
+  const box = document.getElementById('master-alerts');
+  if (!box) return;
+  const items = [];
+  for (const m of (data.masters || [])) {
+    const info = (m && m.info) || {};
+    for (const w of (info.warnings || [])) items.push(w);
+  }
+  if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = items.map((w) => {
+    const text = t(w.text || '', w.vars || {});
+    return `<div class="alert err" role="alert"><b>${esc(t('Warning:'))}</b> ${esc(text)}</div>`;
+  }).join('');
+}
+
 async function refreshOverview() {
   const data = await api('/api/overview');
   if (!data.ok) return;
   overview = data;
+  renderMasterAlerts(data);
 
   // A dead record must not be drawn as a second card next to the live one
   const masters = data.processes.filter((p) => p.kind === 'master' && p.alive);

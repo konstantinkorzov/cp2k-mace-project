@@ -25,7 +25,7 @@ from ..core import log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol.block import validate_header
-from ..protocol.hashing import dft_sha256, tx_root_of, txid_of
+from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from . import acceptance, frames
 from . import blocks as block_assembly
 from . import memory as memory_mod
@@ -320,6 +320,27 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                                            genesis_id=cfg.get("genesis_id"))
                 if not v["ok"]:
                     return False, v["problems"][:4]
+
+            if trusted_claim and not write and int(seq) != 1:
+                # Reorg deep pass with a trusted master: its CP2K claim for
+                # THIS exact block stands for the result - the structural
+                # rules above already ran. An 8 GB node cannot verify 23-atom
+                # blocks at 600 Ry at all (live 2027-01-01: 94.249 kept
+                # failing -9 / timeout 600 s and froze on an old fork), while
+                # the trusted master has recomputed the block. Nothing is
+                # written and no status record is touched here.
+                try:
+                    computed_id = str(block_id_of(header))
+                except Exception as e:  # noqa: BLE001
+                    return False, [f"block_id cannot be computed: {e}"]
+                if computed_id.strip().lower() != matched_id:
+                    return False, ["block_id does not match the header"]
+                log.event(f"[Reorg] block {seq} from trusted master "
+                          f"{trusted_host}: CP2K claim accepted for the branch "
+                          f"deep check (no local CP2K)",
+                          event="reorg.branch_claim", level="info",
+                          peer=peer, seq=seq, host=trusted_host)
+                return True, []
 
             if not os.path.exists(blob_path):
                 if ctx.fetch_blob(peer, sha, n_atoms) is None:
@@ -633,13 +654,20 @@ class PeerBlockWiring:
 
     def check_branch_block(self, peer: str, seq: int, head: str,
                            block_bytes: bytes,
-                           forkid: str | None = None) -> tuple[bool, list[str]]:
-        """The reorg deep pass: verify one branch block, write nothing."""
+                           forkid: str | None = None,
+                           peer_verified: str = "") -> tuple[bool, list[str]]:
+        """The reorg deep pass: verify one branch block, write nothing.
+
+        `peer_verified` is the CP2K claim read from a trusted master for this
+        exact block (fetch_block_claim): accepted instead of a local CP2K run
+        by `accept_peer_block` when the peer is in `trusted_masters`.
+        """
         return accept_peer_block(peer, seq, head, block_bytes,
                                  ctx=self.ctx(charge=False), write=False,
                                  forkid=forkid,
                                  structure_checked=True,
-                                 mark_status=False)
+                                 mark_status=False,
+                                 peer_verified=peer_verified)
 
     def store_branch_block(self, peer: str, seq: int,
                            block_bytes: bytes) -> list[str]:

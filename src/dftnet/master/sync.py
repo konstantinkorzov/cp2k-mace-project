@@ -113,7 +113,8 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  ancestor_block_id: str | None = None,
                  branch_verified: bool = True,
                  verified_from: int | None = None,
-                 verified_seqs: set[int] | None = None) -> dict:
+                 verified_seqs: set[int] | None = None,
+                 trusted_seqs: set[int] | None = None) -> dict:
     """Apply an already verified branch under the chain lock (caller holds it).
 
     Pass 3 of the reorg: the hashes were checked by `reorg.precheck_branch` and
@@ -242,7 +243,18 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 except Exception:  # noqa: BLE001 - no status claim without a header
                     bid = ""
                 if bid:
-                    status.mark(int(seq), bid, verified_here, source=peer)
+                    if (verified_here and trusted_seqs is not None
+                            and int(seq) in trusted_seqs):
+                        # Verified by a TRUSTED master's CP2K claim during the
+                        # deep pass, not by this node's own CP2K: record the
+                        # trusted source so cp2k_verified stays false and we
+                        # never re-advertise it as our own CP2K claim.
+                        status.mark_trusted(
+                            int(seq), bid,
+                            source=f"trusted:{trusted_mod.host_of(peer)}",
+                            reason="cp2k claim of a trusted master")
+                    else:
+                        status.mark(int(seq), bid, verified_here, source=peer)
             accepted += 1
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
@@ -1155,11 +1167,21 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, **kwargs) -> dict:
                     "reason": "another unverified long branch is being verified"}
     try:
         if branch_backup.pending(cfg, chain_handle):
-            log.event(f"[Reorg] {peer}: the previous long branch is still "
-                      f"being verified - waited",
-                      event="reorg.backup_pending", level="info", peer=peer)
-            return {"accepted": 0, "errors": [], "busy": True,
-                    "reason": "the previous long branch is still being verified"}
+            if not branch_backup.pending_hopeless(cfg, chain_handle):
+                log.event(f"[Reorg] {peer}: the previous long branch is still "
+                          f"being verified - waited",
+                          event="reorg.backup_pending", level="info", peer=peer)
+                return {"accepted": 0, "errors": [], "busy": True,
+                        "reason": "the previous long branch is still being verified"}
+            # The previous long branch waits only on blocks that fail local
+            # CP2K with system errors (OOM/timeout) and will never be verified
+            # here: waiting for them froze the node on a fork it cannot check
+            # (live 2027-01-01: 94.249 on an 8 GB box). Let a heavy branch
+            # through; _reorg_from_peer_impl still refuses a lighter one.
+            log.event(f"[Reorg] {peer}: the previous long branch waits only "
+                      f"on blocks that fail with a local system error - not "
+                      f"waiting for them", event="reorg.backup_hopeless",
+                      level="info", peer=peer)
         return _reorg_from_peer_impl(peer, ancestor, remote, **kwargs)
     finally:
         if acquired:
@@ -1174,7 +1196,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                           branch_check=None, store_block=None,
                           charge_branch=None,
                           deep_deadline_sec: float | None = None,
-                          fetch_block: Callable | None = None) -> dict:
+                          fetch_block: Callable | None = None,
+                          fetch_claim: Callable | None = None) -> dict:
     """Switch to a peer branch in THREE passes: hashes, physics, apply.
 
     Pass 1 (fast): download the branch and check everything that is a hash or a
@@ -1388,6 +1411,12 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
             plan = sorted(((int(seq), data) for seq, data in branch),
                           key=lambda item: item[0], reverse=True)
             verified_seqs = set()
+            # Heights verified by a TRUSTED master's CP2K claim instead of a
+            # local CP2K run: the apply step records them as trusted:* (they
+            # are not this node's own CP2K result and must not be re-advertised
+            # as one).
+            claim_seqs: set[int] = set()
+            trusted_peer = trusted_mod.is_trusted(cfg, peer)
             started = time.time()
             for seq, data in plan:
                 if seq < verify_from and charge_branch is not None:
@@ -1412,8 +1441,25 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "errors": [trf("branch deep check {sec} s exceeded",
                                            sec=deep_deadline)],
                             "reason_code": rc.BRANCH_PRECHECK}
-                ok, why = branch_check(peer, seq, prev_of(seq), data,
-                                       forkid=branch_id if seq > 1 else None)
+                claim = ""
+                if fetch_claim is not None and trusted_peer:
+                    try:
+                        claim = str(fetch_claim(peer, seq) or "").strip().lower()
+                    except Exception as e:  # noqa: BLE001 - no claim is normal
+                        claim = ""
+                        log.event(f"[Reorg] {peer}: claim of block {seq} was "
+                                  f"not read: {e}",
+                                  event="reorg.claim_failed", level="debug",
+                                  peer=peer, seq=seq)
+                if fetch_claim is not None:
+                    ok, why = branch_check(
+                        peer, seq, prev_of(seq), data,
+                        forkid=branch_id if seq > 1 else None,
+                        peer_verified=claim)
+                else:
+                    ok, why = branch_check(
+                        peer, seq, prev_of(seq), data,
+                        forkid=branch_id if seq > 1 else None)
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
                     # slot or a budget miss must not blame the peer. A state
@@ -1448,6 +1494,9 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "reason_code": rc.BRANCH_PRECHECK}
                 done += 1
                 verified_seqs.add(seq)
+                if (claim and trusted_peer
+                        and claim == str(header.get("block_id") or "").strip().lower()):
+                    claim_seqs.add(int(seq))
                 verified_work += forks.block_work(header)
                 _progress(cfg, peer=peer, ancestor=int(ancestor),
                           remote=int(remote), tip_block_id=tip_id or None,
@@ -1491,7 +1540,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 ancestor_block_id=ancestor_block_id,
                 branch_verified=branch_verified,
                 verified_from=(verify_from if branch_check is not None else None),
-                verified_seqs=verified_seqs)
+                verified_seqs=verified_seqs,
+                trusted_seqs=claim_seqs)
         if result.get("accepted"):
             _progress(cfg, peer=peer, ancestor=int(ancestor),
                       remote=int(remote), tip_block_id=tip_id or None,

@@ -778,11 +778,94 @@ def checks_for_saved_blob_pinning():
             blobs_mod.app_blobs = saved_app_blobs
 
 
+def checks_for_pending_and_hopeless():
+    """pending counts only heights above the fork; hopeless waits allow a reorg."""
+    print("--- 2e. pending above the fork and hopeless system failures ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        elem = os.path.join(tmp, "Cu")
+        blocks_dir = os.path.join(elem, "blocks")
+        os.makedirs(blocks_dir, exist_ok=True)
+        orphan = os.path.join(elem, "orphan", "old")
+        os.makedirs(orphan, exist_ok=True)
+        op = os.path.join(orphan, "000004_Cu_3.zip")
+        with open(op, "wb") as f:
+            f.write(b"old4")
+        status = DftStatus(elem)
+        chain_blocks = []
+        for seq in range(1, 7):
+            name = f"{seq:06d}_Cu_3.zip"
+            path = os.path.join(blocks_dir, name)
+            with open(path, "wb") as f:
+                f.write(f"b{seq}".encode())
+            chain_blocks.append({"seq": seq, "name": name, "path": path,
+                                 "block_id": f"id{seq}", "n_atoms": 3})
+            status.mark(seq, f"id{seq}", True, source="peer")
+        # Block 2 is below the ancestor (3) and unverified; 4..6 verified.
+        status.mark(2, "id2", False, source="peer",
+                    reason="system: CP2K exited with code -9")
+        branch_backup.save(elem, ancestor=3, old_height=4,
+                           peer="http://old:8000",
+                           removed=[{"seq": 4, "name": "000004_Cu_3.zip",
+                                     "orphan_path": op, "block_id": "id4"}],
+                           status=status)
+        cfg = {"output_dir": elem, "dft_status": status}
+        chain = FakeLeakChain(elem, chain_blocks)
+        check("an unverified block below the ancestor does not hold pending",
+              branch_backup.pending(cfg, chain) is False)
+        # An unverified block ABOVE the ancestor holds pending.
+        status.mark(6, "id6", False, source="peer",
+                    reason="system: timeout 600 s while verifying the state")
+        check("an unverified block above the ancestor holds pending",
+              branch_backup.pending(cfg, chain) is True)
+        check("a system-failed tail is a hopeless wait",
+              branch_backup.pending_hopeless(cfg, chain) is True)
+        status.mark(6, "id6", False, source="peer",
+                    reason="DFT check: energy differs")
+        check("a real verdict on the tail keeps the wait",
+              branch_backup.pending(cfg, chain) is True
+              and branch_backup.pending_hopeless(cfg, chain) is False)
+        status.mark(6, "id6", False, source="peer")
+        check("a never-tried tail block keeps the wait too",
+              branch_backup.pending_hopeless(cfg, chain) is False)
+        status.mark(6, "id6", False, source="peer",
+                    reason="system: CP2K exited with code -9")
+        called = []
+        orig_impl = sync._reorg_from_peer_impl
+        saved_chain = sync.chain_handle
+
+        def fake_impl(peer, ancestor, remote, **kw):
+            called.append((peer, ancestor, remote))
+            return {"accepted": 0, "errors": [], "probe": True}
+
+        sync._reorg_from_peer_impl = fake_impl
+        sync.chain_handle = chain
+        try:
+            res = sync.reorg_from_peer("http://peer:8000", 3, 40, cfg=cfg)
+        finally:
+            sync._reorg_from_peer_impl = orig_impl
+            sync.chain_handle = saved_chain
+        check("the reorg guard lets a branch through when the wait is hopeless",
+              res.get("probe") is True and called, res)
+        status.mark(6, "id6", False, source="peer",
+                    reason="DFT check: energy differs")
+        called.clear()
+        sync._reorg_from_peer_impl = fake_impl
+        sync.chain_handle = chain
+        try:
+            res2 = sync.reorg_from_peer("http://peer:8000", 3, 40, cfg=cfg)
+        finally:
+            sync._reorg_from_peer_impl = orig_impl
+            sync.chain_handle = saved_chain
+        check("a real verdict on the old tail still blocks the next long reorg",
+              res2.get("busy") is True and not called, res2)
+
+
 def main():
     checks_for_candidate_store()
     checks_for_reorg_and_restore()
     checks_for_tail_failure_keeps_verified_prefix()
     checks_for_saved_branch_expiry()
+    checks_for_pending_and_hopeless()
     checks_for_reorg_locked_backup()
     checks_for_long_slot()
     checks_for_long_branch_observer()

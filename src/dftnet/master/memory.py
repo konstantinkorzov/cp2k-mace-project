@@ -186,3 +186,77 @@ def fits(n_atoms: int, cutoff: float | None = 600,
     if free is None:
         return True, need, None
     return int(free) >= need, need, int(free)
+
+
+def _cgroup_ram_limit() -> int | None:
+    """Container RAM limit only (no swap), or None when unlimited/absent."""
+    for max_path, _used_path in _CGROUP_FILES:
+        try:
+            with open(max_path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+        except OSError as e:
+            log.event(f"[Master] cgroup RAM limit is not readable: {e}",
+                      event="memory.cgroup_ram_failed", level="debug",
+                      path=max_path)
+            continue
+        if raw in ("", "max"):
+            continue
+        try:
+            limit = int(raw)
+        except ValueError as e:
+            log.event(f"[Master] cgroup RAM limit is not a number: {e}",
+                      event="memory.cgroup_ram_bad", level="debug",
+                      path=max_path, value=raw)
+            continue
+        if 0 < limit < (1 << 60):
+            return limit
+    return None
+
+
+def ram_total_bytes() -> int | None:
+    """Total RAM of this node in bytes (cgroup-capped), None when unknown.
+
+    Swap is NOT counted: it is a spill area, not what a 23-atom block at the
+    600 Ry grid needs to finish inside its timeout. A node whose RAM is below
+    one verification run will keep failing with OOM/timeout (live 2027-01-01:
+    94.249, 8 GB, Cu23 blocks) - the panel shows that as a red warning.
+    """
+    ram = _meminfo_bytes("MemTotal")
+    if ram is None:
+        return None
+    limit = _cgroup_ram_limit()
+    if limit is not None:
+        ram = min(ram, limit)
+    return max(0, int(ram))
+
+
+def low_memory_warning(max_n_atoms: int, cutoff: float | None = None,
+                       *, capacity_probe=None) -> dict | None:
+    """A low-RAM warning for the panel, or None when the node fits.
+
+    Compares the node's RAM (not swap) with the conservative need of one
+    verification run of the largest recent block. Returns a warning dict
+    {"id", "level", "text", "vars"} that the panel renders as a red banner.
+    """
+    try:
+        n = int(max_n_atoms or 0)
+    except (TypeError, ValueError):
+        return None
+    if n < 2:
+        return None
+    cut = float(cutoff if cutoff is not None else REFERENCE_CUTOFF_RY)
+    need = needed_bytes(n, cut)
+    cap = (ram_total_bytes if capacity_probe is None else capacity_probe)()
+    if cap is None or int(cap) >= need:
+        return None
+    return {
+        "id": "low_memory", "level": "error",
+        "text": ("Not enough RAM for a CP2K verification: the node has "
+                 "{have} GB, a block with n={n} needs about {need} GB "
+                 "(peak RSS at {cut} Ry). Verifications of this size will "
+                 "be killed (OOM/timeout); add RAM or rely on trusted "
+                 "masters' CP2K claims."),
+        "vars": {"have": f"{int(cap) / GiB:.1f}",
+                 "need": f"{need / GiB:.1f}", "n": n,
+                 "cut": f"{cut:.0f}"},
+    }

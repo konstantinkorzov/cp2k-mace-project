@@ -190,15 +190,36 @@ def pin_saved(element_dir: str, blobs_book: Any = None) -> list[str]:
     return paths
 
 
+def _unverified_above(status: Any, blocks: list[dict],
+                      ancestor: int) -> list[int]:
+    """Heights ABOVE the common ancestor whose current block is unverified."""
+    out: list[int] = []
+    for b in blocks:
+        seq = int(b["seq"])
+        if seq <= int(ancestor):
+            continue
+        if not status.is_verified(seq, b.get("block_id")):
+            out.append(seq)
+    return out
+
+
 def pending(cfg: dict, chain) -> bool:
     """Is there a saved branch while the active chain still has unverified blocks?
 
     At most one unverified long branch is allowed: while this is true another
     long reorg would keep a second unverified history in memory and spend the
     node's CP2K budget twice.
+
+    Only heights ABOVE the common ancestor count: the saved branch replaces
+    the tail above the fork, and an unverified block below it never belongs
+    to that tail (live 2027-01-01: block 864 below ancestor 873 kept 94.249's
+    saved branch pending for ever).
     """
     element_dir = cfg.get("output_dir")
-    if not element_dir or load(str(element_dir)) is None:
+    if not element_dir:
+        return False
+    backup = load(str(element_dir))
+    if backup is None:
         return False
     status = cfg.get("dft_status")
     if status is None:
@@ -207,7 +228,47 @@ def pending(cfg: dict, chain) -> bool:
         blocks = chain.list_blocks(str(element_dir))
     except Exception:  # noqa: BLE001 - an unreadable chain stays pending
         return True
-    return bool(status.unverified(blocks))
+    ancestor = int(backup.get("ancestor") or 0)
+    return bool(_unverified_above(status, blocks, ancestor))
+
+
+def pending_hopeless(cfg: dict, chain) -> bool:
+    """Does `pending` wait only on blocks this node keeps failing to verify?
+
+    Every unverified block above the ancestor must already carry a local
+    SYSTEM failure record (OOM/SIGKILL, timeout, CP2K missing) or the
+    wait-for-trusted-claim mark. Such blocks are not verdicts: the lazy
+    verifier would retry them for ever, so waiting for them freezes the node
+    on a fork it cannot check (live 2027-01-01: 94.249, 8 GB, 23-atom Cu
+    blocks: -9 / timeout 600 s and every reorg of the heavier 5.175 branch
+    was refused as "still being verified"). A heavier branch may replace it
+    anyway: `_reorg_from_peer_impl` re-checks the work and refuses a lighter
+    branch there. A block never tried yet, or failed with a real verdict,
+    keeps the wait.
+    """
+    element_dir = cfg.get("output_dir")
+    if not element_dir:
+        return False
+    backup = load(str(element_dir))
+    if backup is None:
+        return False
+    status = cfg.get("dft_status")
+    if status is None:
+        return False
+    try:
+        blocks = chain.list_blocks(str(element_dir))
+    except Exception:  # noqa: BLE001 - an unreadable chain stays pending
+        return False
+    ancestor = int(backup.get("ancestor") or 0)
+    waiting = _unverified_above(status, blocks, ancestor)
+    if not waiting:
+        return False
+    by_seq = {int(b["seq"]): b for b in blocks}
+    for seq in waiting:
+        bid = (by_seq.get(seq) or {}).get("block_id")
+        if not status.is_system_failed(seq, bid):
+            return False
+    return True
 
 
 def metadata(element_dir: str) -> dict | None:

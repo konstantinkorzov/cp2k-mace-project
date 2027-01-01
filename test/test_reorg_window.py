@@ -182,7 +182,7 @@ class Env:
 
 
 def run_reorg(env, *, local, ancestor, remote, branch_check, store_block=None,
-              status=None):
+              status=None, fetch_claim=None, trusted=None):
     stored = []
 
     def store(peer, seq, data):
@@ -193,7 +193,8 @@ def run_reorg(env, *, local, ancestor, remote, branch_check, store_block=None,
 
     res = sync.reorg_from_peer(
         "http://peer:8000", ancestor, remote,
-        cfg={"output_dir": env.tmp, "element": "Cu", "dft_status": status},
+        cfg={"output_dir": env.tmp, "element": "Cu", "dft_status": status,
+             "trusted_masters": list(trusted or [])},
         busy=threading.Event(), chain_lock=threading.RLock(),
         bad_peer=lambda peer, why: None,
         local_head=lambda: (env.chain.local, branch_id(env.chain.local)),
@@ -203,7 +204,8 @@ def run_reorg(env, *, local, ancestor, remote, branch_check, store_block=None,
         deadline_sec=10.0, deep_deadline_sec=60.0,
         tr=lambda text: text, trf=lambda text, **kw: text.format(**kw),
         fetch_blob=lambda *a, **k: None,
-        branch_check=branch_check, store_block=store_block or store)
+        branch_check=branch_check, store_block=store_block or store,
+        fetch_claim=fetch_claim)
     return res, stored
 
 
@@ -627,6 +629,62 @@ def main():
               "before CP2K",
               not swapped.get("ok") and cp2k_swap == [],
               (swapped, cp2k_swap, seen_s))
+
+    print("--- trust: the deep pass forwards a trusted master's CP2K claim")
+    with tempfile.TemporaryDirectory() as tmp:
+        status = DftStatus(tmp)
+        for s in range(1, 11):
+            status.mark(s, local_id(s), True, source="local")
+        with Env(tmp, 10, status) as env:
+            seen = []
+            asked = []
+
+            def check_block(peer, seq, prev, data, *, forkid=None,
+                            peer_verified=""):
+                seen.append((seq, peer_verified))
+                return True, []
+
+            def fetch_claim(peer, seq):
+                asked.append(int(seq))
+                return branch_id(seq) if int(seq) == 40 else ""
+
+            res, stored = run_reorg(
+                env, local=10, ancestor=1, remote=40,
+                branch_check=check_block, status=status,
+                fetch_claim=fetch_claim, trusted=["peer"])
+        check("the deep pass asks the trusted master for the block claim",
+              res.get("accepted") == 39 and asked and asked[0] == 40
+              and seen and seen[0] == (40, branch_id(40)),
+              (res, seen[:2], asked[:2]))
+        rec = status.get(40) or {}
+        check("a claim-verified branch block is recorded as trusted, not local CP2K",
+              status.is_verified(40, branch_id(40)) is True
+              and status.is_trusted(40, branch_id(40)) is True
+              and status.cp2k_verified(40, branch_id(40)) is False
+              and str(rec.get("source")) == "trusted:peer", rec)
+    with tempfile.TemporaryDirectory() as tmp:
+        status = DftStatus(tmp)
+        for s in range(1, 11):
+            status.mark(s, local_id(s), True, source="local")
+        with Env(tmp, 10, status) as env:
+            seen2 = []
+
+            def boom(peer, seq):
+                raise AssertionError("claim must not be asked for an untrusted peer")
+
+            def check_block2(peer, seq, prev, data, *, forkid=None,
+                             peer_verified=""):
+                seen2.append((seq, peer_verified))
+                return True, []
+
+            res2, _stored2 = run_reorg(
+                env, local=10, ancestor=1, remote=40,
+                branch_check=check_block2, status=status,
+                fetch_claim=boom, trusted=[])
+        check("an untrusted peer's deep pass asks for no claim",
+              res2.get("accepted") == 39 and seen2
+              and seen2[0] == (40, ""),
+              (res2, seen2[:2]))
 
     check("the window constant is 30 everywhere",
           dft_status.RECENT_WINDOW == 30

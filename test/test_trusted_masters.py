@@ -299,6 +299,47 @@ def main():
                   res.get("ok") is True and st.is_trusted(2, ids[2]) is True,
                   (res.get("problems", [])[:2], st.get(2)))
 
+        print("--- 4b. the reorg deep pass accepts a trusted master's claim ---")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src", "Cu")
+            blocks, by = make_chain(src, 2)
+            ids = {s: str(b["block_id"]) for s, b in by.items()}
+            with open(by[2]["path"], "rb") as f:
+                data2 = f.read()
+            dst = os.path.join(tmp, "dst", "Cu")
+            v301.write_genesis(dst, name="Cu")
+            st = dft_status.DftStatus(dst)
+            st.mark(1, str(chain.list_blocks(dst)[0]["block_id"]), True,
+                    source="local")
+            calls = []
+            base = peer_ctx(dst, st, [TRUSTED_IP])
+            ctx = peer_blocks.PeerBlockContext(
+                cfg=base.cfg, chain_lock=base.chain_lock,
+                bad_peer=base.bad_peer, fetch_blob=base.fetch_blob,
+                peer_run=lambda *a, **k: calls.append(a) or {"ok": True},
+                blobs=base.blobs, verify_busy=base.verify_busy,
+                tol_prop=base.tol_prop,
+                tol_force_ev_ang=base.tol_force_ev_ang,
+                dft_status=st)
+            wiring = object.__new__(peer_blocks.PeerBlockWiring)
+            object.__setattr__(wiring, "ctx", lambda charge=False: ctx)
+            ok, why = wiring.check_branch_block(
+                TRUSTED_URL, 2, ids[1], data2, forkid=ids[1],
+                peer_verified=ids[2])
+            check("a trusted claim passes the deep pass without CP2K",
+                  ok is True and not calls, (ok, why, calls))
+            check("the deep pass touches no status record",
+                  st.get(2) == {} and st.is_verified(2, ids[2]) is False,
+                  st.get(2))
+            ok_mismatch, why_mismatch = wiring.check_branch_block(
+                TRUSTED_URL, 2, ids[1], data2, forkid=ids[1],
+                peer_verified="f" * 64)
+            check("a claim for another block id is not accepted",
+                  ok_mismatch is False and any(
+                      w in str(why_mismatch)
+                      for w in ("blob", "DFT", "busy")),
+                  (ok_mismatch, why_mismatch))
+
         print("--- 5. /chain/block stamps its own CP2K verification ---")
         with tempfile.TemporaryDirectory() as tmp:
             d = os.path.join(tmp, "Cu")

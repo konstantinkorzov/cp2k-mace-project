@@ -738,5 +738,9 @@
   "could not remove the key": "не удалось удалить ключ",
   "applied to the running master": "применено к работающему мастеру",
   "master is stopped: saved keys apply at the next start": "мастер остановлен: сохранённые ключи применятся при следующем старте",
+  "Warning:": "Внимание:",
+  "Not enough RAM for a CP2K verification: the node has {have} GB, a block with n={n} needs about {need} GB (peak RSS at {cut} Ry). Verifications of this size will be killed (OOM/timeout); add RAM or rely on trusted masters' CP2K claims.": "Недостаточно RAM для CP2K-проверки: у узла {have} ГБ, блоку с n={n} нужно около {need} ГБ (пик RSS при {cut} Ry). Проверки такого размера будут падать (OOM/таймаут); добавьте RAM или полагайтесь на CP2K-claim'ы доверенных мастеров.",
+  "Block(s) {seqs} failed local CP2K verification {n} time(s) with a system error (OOM/timeout): CP2K is not retried for them; waiting for a CP2K claim from a trusted master.": "Блок(и) {seqs} не прошли локальную CP2K-проверку {n} раз(а) по системной ошибке (OOM/таймаут): CP2K для них больше не запускается; ждём CP2K-claim от доверенного мастера.",
+  "Block(s) {seqs} failed local CP2K verification {n} time(s) with a system error (OOM/timeout): CP2K is not retried for them; waiting for a CP2K claim from a trusted master, but no trusted masters are configured (config.json -> trusted_masters).": "Блок(и) {seqs} не прошли локальную CP2K-проверку {n} раз(а) по системной ошибке (OOM/таймаут): CP2K для них больше не запускается; ждём CP2K-claim от доверенного мастера, но доверенные мастера не настроены (config.json -> trusted_masters).",
   "step": "шаг"
 }

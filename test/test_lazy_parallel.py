@@ -25,7 +25,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master import dft_status, lazy_verify, verification  # noqa: E402
+from dftnet.master import dft_status, health, lazy_verify, memory, verification  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -330,6 +330,78 @@ def test_fresh_tail_priority():
               verifier._claim(blocks) == 2)
 
 
+def test_system_failure_wait_trust():
+    """Repeated system failures stop local CP2K; a trusted claim ends the wait."""
+    print("--- 3f. system failures stop local CP2K; trusted claim ends the wait")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 3)
+        fake = FakeWiring(delay=0.0, system=True)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        verifier.SYSTEM_FAILURE_LIMIT = 3
+        events = []
+        orig_event = lazy_verify.log.event
+        lazy_verify.log.event = lambda message="", *a, **k: events.append(
+            (str(message), k.get("event")))
+        try:
+            for _ in range(3):
+                verifier._verify(2, blocks)
+        finally:
+            lazy_verify.log.event = orig_event
+        check("after 3 system failures the block waits for a trusted claim",
+              status.waiting_trust(2, "id2") is True
+              and int((status.get(2) or {}).get("system_failures") or 0) == 3,
+              status.get(2))
+        check("the give-up is logged as verify.wait_trust",
+              any(ev == "verify.wait_trust" and "trusted master" in msg
+                  for msg, ev in events), events[-3:])
+        calls_before = dict(fake.calls)
+        status.mark(3, "id3", True, source="local")
+        check("the lazy verifier does not claim a wait-for-trust block",
+              verifier._claim(blocks) is None and fake.calls == calls_before,
+              (fake.calls, calls_before))
+        status.mark_trusted(2, "id2", source="trusted:10.0.0.5",
+                            reason="cp2k claim of a trusted master")
+        check("a trusted master's claim marks it verified and ends the wait",
+              status.is_verified(2, "id2") is True
+              and status.waiting_trust(2, "id2") is False
+              and status.cp2k_verified(2, "id2") is False,
+              status.get(2))
+
+        st = dft_status.DftStatus(os.path.join(tmp, "w"))
+        st.mark(1, "id1", True, source="local")
+        for _ in range(3):
+            st.mark_system_failure(2, "id2", "system: timeout 600 s", limit=3)
+        pair = [{"seq": 1, "block_id": "id1"},
+                {"seq": 2, "block_id": "id2"}]
+        w = health.wait_trust_warning({"trusted_masters": []}, st, pair)
+        check("a wait-for-trust block gives a red warning (no trusted masters called out)",
+              w is not None and w.get("level") == "error"
+              and "no trusted masters" in w["text"].lower()
+              and w["vars"].get("seqs") == "2", w)
+        w2 = health.wait_trust_warning({"trusted_masters": ["10.0.0.5"]},
+                                       st, pair)
+        check("with a trusted master configured the warning is shorter",
+              w2 is not None and "no trusted masters" not in w2["text"].lower(),
+              w2)
+        low = memory.low_memory_warning(23, 600,
+                                        capacity_probe=lambda: 8 * memory.GiB)
+        check("a small node gets a low-RAM red warning",
+              low is not None and low.get("id") == "low_memory"
+              and low["vars"].get("n") == 23
+              and low["vars"].get("have") == "8.0", low)
+        fits = memory.low_memory_warning(23, 600,
+                                         capacity_probe=lambda: 16 * memory.GiB)
+        check("a node whose RAM fits needs no warning", fits is None, fits)
+        pair_big = [{"seq": 1, "block_id": "id1", "n_atoms": 2},
+                    {"seq": 2, "block_id": "id2", "n_atoms": 23}]
+        ids = [x.get("id") for x in health.master_warnings(
+            {"output_dir": tmp, "trusted_masters": ["10.0.0.5"],
+             "cutoff": 600}, status=st, blocks=pair_big,
+            capacity_probe=lambda: 8 * memory.GiB)]
+        check("the master warnings list carries both kinds",
+              ids == ["low_memory", "wait_trust"], ids)
+
+
 def test_limits():
     """0/None mean one run; a typo cannot spawn an army of threads."""
     print("--- 4. the limit is clamped")
@@ -353,6 +425,7 @@ def main():
     test_full_verification_stops_the_counter()
     test_older_block_retried_after_backoff()
     test_fresh_tail_priority()
+    test_system_failure_wait_trust()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

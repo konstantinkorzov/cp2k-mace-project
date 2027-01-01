@@ -30,6 +30,11 @@ from ..core import log
 from . import branch_backup, verification
 from .dft_status import RECENT_WINDOW
 
+# Local CP2K system failures (SIGKILL/OOM, timeout) for one block after which
+# this node stops trying to verify it: the block waits for a trusted master's
+# CP2K claim (a small node cannot verify a 23-atom block at 600 Ry at all).
+SYSTEM_FAILURE_LIMIT = 3
+
 
 def _work_of_block(chain_impl, element_dir: str, block: dict) -> int:
     """n^3 of one block (header read when list_blocks had no n_atoms)."""
@@ -68,6 +73,10 @@ class LazyVerifier:
     # the counters are dropped, and only a heavier fork from a common ancestor
     # may reset the chain.
     MAX_TRANSIENT_TRIES = 12
+    # How many local system failures (OOM/SIGKILL, timeout) of the SAME block
+    # mark it as "waiting for a trusted master's CP2K claim": after that the
+    # lazy verifier does not start CP2K for it again (_claim skips it).
+    SYSTEM_FAILURE_LIMIT = SYSTEM_FAILURE_LIMIT
     # Every CP2K slot busy (an acceptance run, a reorg, another verifier) is
     # not a verdict: retry soon and do not count it toward the drop limit.
     # Otherwise a busy node would "reject" a perfectly good chain in an hour.
@@ -271,9 +280,13 @@ class LazyVerifier:
             return None
         now = time.time()
         with self._state_lock:
+            waiting = getattr(status, "waiting_trust", None)
             pending = [b for b in blocks
                        if not status.is_verified(int(b["seq"]),
-                                                 b.get("block_id"))]
+                                                 b.get("block_id"))
+                       and not (callable(waiting)
+                                and waiting(int(b["seq"]),
+                                            b.get("block_id")))]
             if not pending:
                 # Fully verified here: the error counter stops working, only
                 # a heavier fork from a common ancestor can reset the chain.
@@ -463,17 +476,41 @@ class LazyVerifier:
             # is the machine's failure, not a verdict on the block. It is
             # retried with backoff and is NOT counted toward the drop limit:
             # repeated OOM on a small node must never turn into a chain reset.
+            # After SYSTEM_FAILURE_LIMIT failures of the SAME block the node
+            # stops trying: the block waits for a trusted master's CP2K claim
+            # (refresh_trusted_claims or a push marks it verified without CP2K).
+            block_id = str(block.get("block_id") or "")
+            limit = max(1, int(getattr(self, "SYSTEM_FAILURE_LIMIT",
+                                        SYSTEM_FAILURE_LIMIT)))
             wait = self._system_backoff(seq, blocks)
+            count = 0
+            mark_fail = getattr(status, "mark_system_failure", None)
+            wait_q = getattr(status, "waiting_trust", None)
+            if not status.is_verified(seq, block_id):
+                if callable(mark_fail):
+                    count = mark_fail(seq, block_id, text, source=source,
+                                      limit=limit)
+                else:
+                    status.mark(seq, block_id, False, source=source,
+                                reason=text)
+            if count >= limit and callable(wait_q) and wait_q(seq, block_id):
+                with self._state_lock:
+                    self._next_try.pop(seq, None)
+                    self._random_tried.discard(int(seq))
+                log.event(f"[Verify] block {seq}: {count} local system "
+                          f"failure(s) ({text[:80]}) - CP2K is not retried "
+                          f"for this block any more; waiting for a CP2K "
+                          f"claim from a trusted master",
+                          event="verify.wait_trust", level="warn", seq=seq,
+                          failures=count, reason=text)
+                return
             with self._state_lock:
                 self._next_try[seq] = time.time() + wait
                 self._random_tried.discard(int(seq))
-            if not status.is_verified(seq, block.get("block_id")):
-                status.mark(seq, block.get("block_id"), False, source=source,
-                            reason=text)
             log.event(f"[Verify] block {seq}: local system failure ({text}) "
-                      f"- not a verdict, retry in {wait} s",
+                      f"- not a verdict, retry {count}/{limit} in {wait} s",
                       event="verify.system_failure", level="warn", seq=seq,
-                      reason=text)
+                      reason=text, failures=count)
             return
         with self._state_lock:
             self._next_try[seq] = time.time() + self.backoff_sec
@@ -613,13 +650,14 @@ class LazyVerifier:
         if backup is None:
             return False
         ancestor = int(backup.get("ancestor") or 0)
-        unverified = self._unverified_seqs(blocks)
+        # Only heights ABOVE the common ancestor can be restored/marked: an
+        # unverified block below the fork (live 2027-01-01: block 864 below
+        # ancestor 873) does not belong to the adopted branch and must not keep
+        # the old copy alive for ever (same rule as branch_backup.pending).
+        unverified = [s for s in self._unverified_seqs(blocks) if s > ancestor]
         if not unverified:
             return True
-        lowest = min(unverified)
-        if lowest <= ancestor:
-            return False
-        keep_at = lowest - 1
+        keep_at = min(unverified) - 1
         if keep_at <= ancestor:
             return False
         chain_impl = self.chain if self.chain is not None else chain_mod
@@ -722,7 +760,12 @@ class LazyVerifier:
                 # prefix above the common ancestor. A bad block at the tail
                 # must drop only the unverified suffix, not throw the verified
                 # prefix away for the old (possibly much lighter) branch.
-                keep_at = int(lowest_unverified) - 1
+                # Only unverified heights ABOVE the ancestor count: a stale
+                # unverified block below the fork is not the adopted branch's
+                # tail and must not force a restore of the old branch.
+                above = [s for s in unverified if s > ancestor]
+                keep_at = (int(min(above)) - 1 if above
+                           else int(lowest_unverified) - 1)
                 prefix_work = 0
                 for b in blocks_now:
                     seq = int(b["seq"])
