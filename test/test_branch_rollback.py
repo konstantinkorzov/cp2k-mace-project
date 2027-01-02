@@ -194,6 +194,36 @@ def checks_for_candidate_store():
               [b.get("tip_block_id") for b in rp.list(replace_dir)]
               == ["new-tip"], rp.list(replace_dir))
 
+        # A system/busy progress retry must not fabricate a zero-work ghost
+        # candidate when the branch is no longer in the store.
+        ghost_dir = os.path.join(tmp, "Cu-ghost")
+        ghost = forks.ForkStore()
+        ghost_res = ghost.progress(
+            ghost_dir, peer="http://push:123.101.99.227",
+            ancestor=902, tip_seq=920, tip_block_id="ghost-tip",
+            status="seen", reason="block 920: system: timeout 600 s")
+        check("a seen system retry creates no zero-work ghost candidate",
+              ghost_res is None and ghost.list(ghost_dir) == [],
+              (ghost_res, ghost.list(ghost_dir)))
+
+        # The push: label and the normalized http://push: label must be the
+        # same candidate owner, otherwise a lighter observation cannot
+        # clean up the branch.
+        norm_dir = os.path.join(tmp, "Cu-norm")
+        norm = forks.ForkStore()
+        norm.record(norm_dir, "fk", {
+            "peer": "http://push:123.101.99.227", "ancestor": 902,
+            "tip_seq": 919, "tip_block_id": "t919", "work": 0,
+            "local_work": 0, "local_verified": 0, "headers": [],
+            "status": "seen",
+        }, now=10.0)
+        removed_norm = norm.forget(norm_dir,
+                                   peer="push:123.101.99.227",
+                                   ancestor=902)
+        check("forget matches push: with the normalized http:// peer",
+              removed_norm == 1 and norm.list(norm_dir) == [],
+              (removed_norm, norm.list(norm_dir)))
+
 
 def checks_for_reorg_and_restore():
     print("--- 2. the old verified branch is saved and restored on a fake ---")

@@ -38,7 +38,14 @@ from ..core import durable, log
 from ..protocol import consensus
 from ..protocol.block import parse_block_time, validate_header
 from ..protocol.hashing import ZERO_HASH, block_id_of
-from . import branch_backup, reorg
+from . import branch_backup, peers, reorg
+
+
+def _peer_key(peer: object) -> str:
+    """One canonical peer form for the fork store (`push:...` and
+    `http://push:...` must be the same candidate owner).
+    """
+    return peers.normalize(peer)
 
 FORK_MAX_BRANCHES = 8
 FORK_MAX_HEADERS = 64
@@ -284,12 +291,17 @@ class ForkStore:
         tip = str(candidate.get("tip_block_id") or "")
         if not tip:
             return candidate
+        candidate = dict(candidate)
+        if candidate.get("peer") is not None:
+            candidate["peer"] = _peer_key(candidate.get("peer"))
         with self._lock:
             data = self._load(element_dir)
             data["forkid"] = forkid
             branches = data["branches"]
             old = branches.get(tip)
             if old is not None:
+                if candidate.get("peer") is not None:
+                    old["peer"] = _peer_key(candidate.get("peer"))
                 old["last_seen"] = now
                 old["work"] = max(int(old.get("work") or 0),
                                   int(candidate.get("work") or 0))
@@ -312,7 +324,6 @@ class ForkStore:
                 self._prune(data, now)
                 self._save(element_dir, data)
                 return old
-            candidate = dict(candidate)
             candidate["first_seen"] = now
             candidate["last_seen"] = now
             candidate["status"] = str(candidate.get("status") or "seen")
@@ -321,7 +332,7 @@ class ForkStore:
             # SAME peer above the SAME ancestor is obsolete; keeping it left
             # old "failed" rows in the panel. Unrelated candidates of the
             # same peer/ancestor (a different competing fork) stay.
-            peer_key = str(candidate.get("peer") or "")
+            peer_key = _peer_key(candidate.get("peer"))
             try:
                 anc_key = int(candidate.get("ancestor"))
             except (TypeError, ValueError):
@@ -332,7 +343,7 @@ class ForkStore:
             if peer_key and anc_key is not None and new_ids:
                 for key, other in list(branches.items()):
                     if (key != tip and key in new_ids
-                            and str(other.get("peer") or "") == peer_key
+                            and _peer_key(other.get("peer")) == peer_key
                             and int(other.get("ancestor") or 0) == anc_key):
                         branches.pop(key, None)
             branches[tip] = candidate
@@ -351,6 +362,7 @@ class ForkStore:
         cannot be found and has no tip id).
         """
         now = time.time()
+        peer_key = _peer_key(peer)
         with self._lock:
             data = self._load(element_dir)
             branches = data["branches"]
@@ -358,7 +370,7 @@ class ForkStore:
             branch = branches.get(tip) if tip else None
             if branch is None:
                 for key, cand in branches.items():
-                    if (str(cand.get("peer") or "") == str(peer)
+                    if (_peer_key(cand.get("peer")) == peer_key
                             and int(cand.get("ancestor") or 0) == int(ancestor)
                             and int(cand.get("tip_seq") or 0) == int(tip_seq)):
                         branch = cand
@@ -371,7 +383,16 @@ class ForkStore:
             if branch is None:
                 if not tip:
                     return None
-                branch = {"peer": peer, "ancestor": int(ancestor),
+                # A system/busy retry writes only "seen"; if the branch
+                # is no longer a candidate (it became lighter and was
+                # forgotten), do not fabricate a zero-work ghost row in
+                # the panel - it would look like a queued branch with
+                # work=0/heavier=false for ever.
+                if (str(fields.get("status") or "seen") == "seen"
+                        and not fields.get("work")
+                        and not fields.get("headers")):
+                    return None
+                branch = {"peer": peer_key, "ancestor": int(ancestor),
                           "tip_seq": int(tip_seq), "tip_block_id": tip,
                           "work": int(fields.get("work") or 0),
                           "local_work": int(fields.get("local_work") or 0),
@@ -412,7 +433,8 @@ class ForkStore:
                     if key == str(tip_block_id):
                         dead.append(key)
                     continue
-                if peer is not None and str(cand.get("peer") or "") != str(peer):
+                if (peer is not None
+                        and _peer_key(cand.get("peer")) != _peer_key(peer)):
                     continue
                 if (ancestor is not None
                         and int(cand.get("ancestor") or 0) != int(ancestor)):
