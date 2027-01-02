@@ -4237,21 +4237,15 @@ async function explorerRefreshAll() {
   if (!element) return;
   stopExplorerRefresh();
   const token = explorerSyncToken;
-  if (!network.length) {
-    try { await refreshNetwork(); } catch (e) { /* best effort */ }
-  }
-  // 1. Show the last local snapshot at once.
+  // 1. Show the last local snapshot at once. Never wait for /api/network:
+  //    its live probes of dead masters take many seconds and used to
+  //    leave the tab empty while waiting.
   refreshExplorerChains();
   await explorerRecent();
   if (token !== explorerSyncToken) return;
-  // 2. Ask masters for the current height and refresh the view in the
-  //    background while showing the download progress.
+  // 2. Ask the backend to refresh the view in the background; it knows
+  //    the configured masters itself if the page's list is not loaded.
   const masters = explorerMasters();
-  if (!masters.length) {
-    exSetProgress({ phase: 'error', percent: 0,
-      error: t('no masters found - start one on the Master tab') });
-    return;
-  }
   exSetProgress({ phase: 'connecting', percent: 0 });
   const started = await api('/api/explorer/refresh', { element, masters });
   if (token !== explorerSyncToken) return;

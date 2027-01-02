@@ -1253,6 +1253,29 @@ function explorerProgressPath(element) {
         `cp2k-explorer-${explorerSafeName(element)}.json`);
 }
 
+// Fast master list for the background refresh: configured peers, the
+// address book and running local masters. /api/network does many live
+// probes (dead masters time out); the explorer must not wait for it.
+function explorerKnownMasters() {
+    const out = [];
+    const add = (u) => {
+        const c = normaliseUrl(u);
+        if (c && out.indexOf(c) < 0) out.push(c);
+    };
+    try {
+        for (const rec of procs.list()
+            .filter((r) => r.kind === 'master' && r.alive)) {
+            add(`http://127.0.0.1:${rec.port}`);
+        }
+    } catch (e) { /* best effort */ }
+    try { for (const u of configuredPeers()) add(u); } catch (e) { /* */ }
+    try { for (const u of storedPeerUrls()) add(u); } catch (e) { /* */ }
+    try {
+        for (const url of Object.keys(knownMasters.load() || {})) add(url);
+    } catch (e) { /* best effort */ }
+    return out.slice(0, 32);
+}
+
 function explorerWriteProgress(file, data) {
     try {
         fs.writeFileSync(file, JSON.stringify(data));
@@ -1268,7 +1291,8 @@ async function onExplorerRefreshStart(req, res) {
         const query = req.query || {};
         const element = String(body.element || query.element || '').trim();
         if (!element) return bad(res, 400, 'element required');
-        const masters = explorerMasterList(req);
+        const sent = explorerMasterList(req);
+        const masters = sent.length ? sent : explorerKnownMasters();
         if (!masters.length) {
             return res.json({ ok: false, code: 'no_masters',
                 error: 'no masters known' });

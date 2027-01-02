@@ -237,11 +237,12 @@ function main() {
             reqSrc.includes('function explorerMasterList')
             && reqSrc.includes("app.post('/api/explorer/chains'")
             && reqSrc.includes("'/api/explorer/refresh'"));
-        check('the explorer waits for network masters and polls while open',
-            /if \(!network\.length\)[\s\S]{0,160}refreshNetwork\(\)/
+        check('the explorer shows the snapshot first and polls while open',
+            /refreshExplorerChains\(\);\s*await explorerRecent\(\);/
                 .test(html)
             && /activeTab === 'explorer'\) explorerRefreshAll\(\);/
-                .test(html));
+                .test(html)
+            && reqSrc.includes('function explorerKnownMasters'));
         check('the explorer shows a staged progress bar with percent',
             html.includes('id="ex-progress"')
             && html.includes('id="ex-progress-fill"')
