@@ -583,6 +583,11 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     local_by_seq = {int(b["seq"]): str(b["block_id"]) for b in local_blocks}
     local_height = max(local_by_seq) if local_by_seq else 0
     if str(peer_head or "") == local_by_seq.get(local_height, ""):
+        # The peer is on OUR head: no competing branch of it is active.
+        # A cached row may be from a fork that lost or from a node that
+        # was on another chain during downtime - drop every old row of
+        # this peer, not just the one with a matching ancestor.
+        app_forks().forget(element_dir, peer=peer)
         return {"ok": True, "same": True}
     ours = chain.forkid(element_dir)
     peer_id = str(expected_forkid or "")
@@ -690,7 +695,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         # remembering it only polluted the panel/forks.json with candidates
         # that can never win (and dropped any earlier stale entry for it).
         app_forks().forget(element_dir, tip_block_id=tip)
-        app_forks().forget(element_dir, peer=peer, ancestor=int(ancestor))
+        app_forks().forget(element_dir, peer=peer)
         return {"ok": True, "ancestor": int(ancestor), "work": work,
                 "local_work": local_work, "local_verified": local_verified,
                 "provisional_work": provisional, "better": False,
@@ -727,6 +732,7 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
     local_by_seq = {int(b["seq"]): str(b["block_id"]) for b in local_blocks}
     local_height = max(local_by_seq) if local_by_seq else 0
     if peer_head and str(peer_head) == local_by_seq.get(local_height, ""):
+        app_forks().forget(element_dir, peer=peer)
         return {"ok": True, "same": True}
     ours = chain.forkid(element_dir)
     peer_id = str(expected_forkid or "")
@@ -814,7 +820,7 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
     if not better:
         # Lighter than our CP2K-verified work: ignore, do not remember.
         app_forks().forget(element_dir, tip_block_id=tip)
-        app_forks().forget(element_dir, peer=peer, ancestor=int(ancestor))
+        app_forks().forget(element_dir, peer=peer)
         return {"ok": True, "ancestor": ancestor, "remote": remote,
                 "tip_block_id": tip, "work": work, "local_work": local_work,
                 "local_verified": local_verified,

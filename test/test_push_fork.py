@@ -213,6 +213,42 @@ def receiver_tests(tmp):
           and pulled.get("candidate") is None
           and forks.app_forks().list(heavy_local) == [], pulled)
 
+    # A peer that is on OUR head has no active competing branch: its
+    # stale fork rows must be dropped (a fork seen during downtime used
+    # to stay in the panel until the 24 h TTL).
+    stale_peer = "http://54.39.17.90:8000"
+    forks.app_forks().record(heavy_local, chain.forkid(heavy_local), {
+        "peer": stale_peer, "ancestor": 1, "tip_seq": 3,
+        "tip_block_id": "stale-934", "work": 88835,
+        "local_work": 88482, "local_verified": 88482,
+        "headers": [], "status": "seen",
+    })
+    same = forks.observe_peer_tip(
+        cfg={"output_dir": heavy_local, "element": "Cu"}, chain=chain,
+        peer=stale_peer, remote=4,
+        peer_head=chain.local_head(heavy_local)[1],
+        fetch_header=lambda _p, seq: None)
+    check("a peer on our head clears its stale fork candidates",
+          same.get("same") is True
+          and forks.app_forks().list(heavy_local) == [],
+          (same, forks.app_forks().list(heavy_local)))
+    # A lighter observation clears stale rows of that peer from OLDER
+    # ancestors too, not only the exact ancestor of this observation.
+    forks.app_forks().record(heavy_local, chain.forkid(heavy_local), {
+        "peer": "http://p:8000", "ancestor": 900, "tip_seq": 934,
+        "tip_block_id": "stale-934b", "work": 88835,
+        "local_work": 88482, "local_verified": 88482,
+        "headers": [], "status": "seen",
+    })
+    pulled2 = forks.observe_peer_tip(
+        cfg={"output_dir": heavy_local, "element": "Cu"}, chain=chain,
+        peer="http://p:8000", remote=3, peer_head=light_tip,
+        fetch_header=lambda _p, seq: light_headers.get(int(seq)))
+    check("a lighter observation clears old-ancestor candidates of the peer",
+          pulled2.get("ok") and pulled2.get("better") is False
+          and forks.app_forks().list(heavy_local) == [],
+          (pulled2, forks.app_forks().list(heavy_local)))
+
     # An OLD tip of the same peer/ancestor is obsolete too: a lighter
     # observation must clear every candidate of that branch, not only
     # the one with the exact same tip.
