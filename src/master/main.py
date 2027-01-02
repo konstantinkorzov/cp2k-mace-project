@@ -788,8 +788,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, fetch_block=None, 
     """Switch to a branch (see sync): hashes, physics, apply (staged or HTTP)."""
     peer = peer_liveness.normalize(peer)
     if fetch_block is None:
-        fetch_block = lambda p, s: peer_http.fetch_block(  # noqa: E731
-            p, s, limit_bytes=_block_max_bytes(),
+        fetch_block = lambda p, s, limit_bytes=None: peer_http.fetch_block(  # noqa: E731
+            p, s, limit_bytes=limit_bytes or _block_max_bytes(),
             element=str(CONFIG.get("element") or ""), client=_peer_client())
     wiring = _peer_wiring(charge=False, fetch_blob=fetch_blob)
     res = sync.reorg_from_peer(
@@ -825,8 +825,8 @@ def sync_from_peer(peer: str) -> dict:
     peer = peer_liveness.normalize(peer)
     return sync.sync_from_peer(
         peer, cfg=CONFIG, client=_peer_client,
-        fetch_block=lambda p, s: peer_http.fetch_block(
-            p, s, limit_bytes=_block_max_bytes(),
+        fetch_block=lambda p, s, limit_bytes=None: peer_http.fetch_block(
+            p, s, limit_bytes=limit_bytes or _block_max_bytes(),
             element=str(CONFIG.get("element") or ""),
             client=_peer_client()),
         accept_block=lambda p, s, h, b: _peer_wiring().accept(

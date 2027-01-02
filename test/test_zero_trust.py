@@ -1961,6 +1961,32 @@ def sync_smoke_tests():
     finally:
         peer_http.get, peer_http.fetch_block = saved_get, saved_fetch
 
+    # The master's default branch fetch must accept the keyword that
+    # sync.reorg_from_peer passes (`limit_bytes`). Without it a fork
+    # observed by sync_from_peer raised TypeError and quarantined an
+    # honest peer (live 2027-01-02, 5.175).
+    captured = {}
+    saved_fb = peer_http.fetch_block
+    def _probe_fetch(peer, seq, **kw):
+        captured["kw"] = kw
+        return b"pb"
+    peer_http.fetch_block = _probe_fetch
+    saved_reorg = main.sync.reorg_from_peer
+    def _fake_reorg(peer, ancestor, remote, **kw):
+        fb = kw.get("fetch_block")
+        captured["data"] = fb(peer, 2, limit_bytes=1024)
+        return {"accepted": 0, "errors": []}
+    main.sync.reorg_from_peer = _fake_reorg
+    try:
+        main.reorg_from_peer("http://peer:8000", 1, 2)
+    finally:
+        main.sync.reorg_from_peer = saved_reorg
+        peer_http.fetch_block = saved_fb
+    check("the master's default branch fetch accepts limit_bytes",
+          captured.get("data") == b"pb"
+          and int((captured.get("kw") or {}).get("limit_bytes") or 0)
+          == 1024, captured)
+
 
 def registration_guard_tests():
     print("\n--- 60. Registration guard: the per-IP limit is applied ---")
