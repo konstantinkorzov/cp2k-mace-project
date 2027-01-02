@@ -4110,6 +4110,9 @@ function applyExplorerChains(chains, current) {
 async function refreshExplorerChains() {
   const sel = document.getElementById('ex-chain');
   if (!sel) return;
+  if (!network.length) {
+    try { await refreshNetwork(); } catch (e) { /* best effort */ }
+  }
   const data = await api('/api/explorer/chains', {
     masters: explorerMasters(),
   });
@@ -4143,6 +4146,9 @@ function exRecentTable(blocks) {
 async function explorerRecent() {
   const box = document.getElementById('ex-recent');
   if (!box) return;
+  if (!network.length) {
+    try { await refreshNetwork(); } catch (e) { /* best effort */ }
+  }
   const sel = document.getElementById('ex-chain');
   const element = (sel && sel.value) ? sel.value : null;
   const data = await api('/api/explorer/recent', {
@@ -4171,6 +4177,9 @@ async function explorerSearch() {
   }
   if (status) status.textContent = t('Searching the chain...');
   box.innerHTML = '';
+  if (!network.length) {
+    try { await refreshNetwork(); } catch (e) { /* best effort */ }
+  }
   const chainSel = document.getElementById('ex-chain');
   const element = (chainSel && chainSel.value) ? chainSel.value : null;
   const data = await api('/api/explorer/search', {
@@ -4356,6 +4365,13 @@ setInterval(() => {
 setInterval(() => {
   if (activeTab === 'worker' || activeTab.startsWith('wallet')) refreshNetwork();
 }, 15000);
+
+// The Explorer is an independent client like the wallet: while the tab is
+// open it refreshes its chain view from masters and re-indexes the tail,
+// so a page left open does not freeze at the height fetched on opening.
+setInterval(() => {
+  if (activeTab === 'explorer') explorerRecent();
+}, 20000);
 </script>
 </body>
 </html>

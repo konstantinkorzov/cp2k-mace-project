@@ -237,6 +237,11 @@ function main() {
         check('the panel passes explorer masters to every explorer route',
             reqSrc.includes('function explorerMasterList')
             && reqSrc.includes("app.post('/api/explorer/chains'"));
+        check('the explorer waits for network masters and polls while open',
+            /if \(!network\.length\)[\s\S]{0,160}refreshNetwork\(\)/
+                .test(html)
+            && /activeTab === 'explorer'\) explorerRecent\(\);/
+                .test(html));
         check('the panel forces a GitHub update check on page load',
             /checkUpdate\(true\)\;/.test(html)
             && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));
