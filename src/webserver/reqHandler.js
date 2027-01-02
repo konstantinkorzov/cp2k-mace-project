@@ -159,6 +159,7 @@ exports.handle = function (app) {
 
     // local block explorer
     app.get('/api/explorer/chains', onExplorerChains);
+    app.post('/api/explorer/chains', onExplorerChains);
     app.get('/api/explorer/recent', onExplorerRecent);
     app.post('/api/explorer/recent', onExplorerRecent);
     app.get('/api/explorer/search', onExplorerSearch);
@@ -1238,11 +1239,32 @@ async function onWalletTx(req, res) {
 
 // ---------- Block explorer ----------
 
+// Master URLs the explorer may use for its own chain view (same list as
+// the Wallet tab). They arrive in the POST body or the query string.
+function explorerMasterList(req) {
+    const body = (req && req.body) || {};
+    const query = (req && req.query) || {};
+    let raw = body.masters !== undefined ? body.masters : query.masters;
+    if (typeof raw === 'string') {
+        try { raw = JSON.parse(raw); } catch (e) { raw = raw.split(','); }
+    }
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const url of raw.slice(0, 32)) {
+        const u = String(url || '').trim();
+        if (u) out.push(u);
+    }
+    return out;
+}
+
 // Chains (elements) available in the results directory, with heights.
 async function onExplorerChains(req, res) {
     try {
         const args = ['src/explorer/explorer.py', 'chains',
             '--results-root', global.paths.RESULTS_DIR];
+        for (const url of explorerMasterList(req)) {
+            args.push('--master', url);
+        }
         const out = await runPython(args, {}, 60000);
         res.json(out);
     } catch (e) {
@@ -1264,10 +1286,8 @@ async function onExplorerRecent(req, res) {
         const element = String(body.element || query.element || '').trim();
         if (element) args.push('--element', element);
         // Masters may feed the wallet chain view (same list as the Wallet tab).
-        const masters = Array.isArray(body.masters) ? body.masters : [];
-        for (const url of masters.slice(0, 32)) {
-            const u = String(url || '').trim();
-            if (u) args.push('--master', u);
+        for (const url of explorerMasterList(req)) {
+            args.push('--master', url);
         }
         const out = await runPython(args, {}, 60000);
         res.json(out);
@@ -1291,6 +1311,9 @@ async function onExplorerSearch(req, res) {
             '--results-root', global.paths.RESULTS_DIR,
             '--query', query];
         if (element) args.push('--element', element);
+        for (const url of explorerMasterList(req)) {
+            args.push('--master', url);
+        }
         const out = await runPython(args, {}, 60000);
         res.json(out);
     } catch (e) {

@@ -19,6 +19,7 @@ import sqlite3
 import sys
 
 from . import chain
+from .core import log
 from .protocol.block import parse_block_time
 from .protocol.hashing import txid_of
 from .protocol.tx import policy_addresses, primary_address
@@ -208,8 +209,51 @@ def _chain_dir_for(root: str, system: str,
     return _chain_view_dir(root, system, local)
 
 
-def chains(results_root: str) -> dict:
-    """Chains (systems) available under results, with their display height."""
+def _masters_by_system(masters: list[str] | None,
+                       root: str) -> dict[str, list[str]]:
+    """{system: [master URL]} from one /chain/height probe per master.
+
+    A master serves ONE chain (its element). Probing once here keeps
+    `chains` from asking every master about every element (a dead
+    master costs one timeout, not one per element).
+    """
+    out: dict[str, list[str]] = {}
+    if not masters:
+        return out
+    try:
+        from .wallet import transport as wallet_transport
+    except Exception:  # noqa: BLE001
+        return out
+    for url in masters:
+        u = str(url or "").strip().rstrip("/")
+        if not u:
+            continue
+        try:
+            r = wallet_transport.get(u + "/chain/height", timeout=4,
+                                     root=root)
+            if r.status_code != 200:
+                continue
+            info = r.json() or {}
+            element = str(info.get("element") or "")
+            if (element and SYSTEM_RE.match(element)
+                    and element not in (".", "..")):
+                out.setdefault(element, []).append(u)
+        except Exception as e:  # noqa: BLE001 - unreachable master
+            log.event(f"explorer: master {u} did not answer: {e}",
+                      event="explorer.master_probe", level="debug",
+                      url=u)
+            continue
+    return out
+
+
+def chains(results_root: str, masters: list[str] | None = None,
+           *, refresh: bool = True) -> dict:
+    """Chains (systems) available under results, with their display height.
+
+    With `masters` the wallet chain view of every chain a master serves
+    is refreshed first (the same independent view as the wallet), so a
+    stopped local master no longer freezes the Explorer heights.
+    """
     root = os.path.abspath(results_root or _default_root())
     names = []
     seen = set()
@@ -227,9 +271,19 @@ def chains(results_root: str) -> dict:
             continue
         names.append(name)
         seen.add(name)
+    served = _masters_by_system(masters, root) if (refresh and masters) else {}
+    for name in sorted(served):
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
     out = []
     for name in sorted(names):
-        where = _chain_view_dir(root, name, os.path.join(root, name))
+        local = os.path.join(root, name)
+        m_for = list(served.get(name) or [])
+        if refresh and m_for:
+            where = _chain_dir_for(root, name, m_for, refresh=True)
+        else:
+            where = _chain_view_dir(root, name, local)
         out.append({"name": name, "height": _blocks_height(where)})
     return {"ok": True, "kind": "chains",
             "element": _default_system(), "chains": out}
@@ -772,7 +826,8 @@ def search(results_root: str, query: str, system: str | None = None,
             con = open_index(db_path)
             try:
                 if name:
-                    where = _chain_dir_for(root, name, masters)
+                    where = _chain_dir_for(root, name, masters,
+                                           refresh=bool(masters))
                     sync_index(con, root, {name: where})
                 else:
                     sync_index(con, root)
@@ -847,7 +902,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     root = os.path.abspath(args.results_root or _default_root())
     if args.action == "chains":
-        out = chains(root)
+        out = chains(root, masters=args.master)
         _emit(out)
         return 0 if out.get("ok") else 1
     if args.action == "recent":
@@ -858,10 +913,17 @@ def main(argv=None) -> int:
     if args.action == "sync":
         db_path = os.path.join(root, "explorer.db")
         try:
+            overrides: dict = {}
+            if args.master:
+                served = _masters_by_system(args.master, root)
+                for name, m_for in served.items():
+                    overrides[name] = _chain_dir_for(
+                        root, name, m_for, refresh=True)
             with _FileLock(db_path + ".lock"):
                 con = open_index(db_path)
                 try:
-                    out = {"ok": True, **sync_index(con, root)}
+                    out = {"ok": True, **sync_index(
+                        con, root, overrides or None)}
                 finally:
                     con.close()
         except Exception as e:  # noqa: BLE001 - report instead of traceback

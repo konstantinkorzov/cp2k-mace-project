@@ -4110,7 +4110,9 @@ function applyExplorerChains(chains, current) {
 async function refreshExplorerChains() {
   const sel = document.getElementById('ex-chain');
   if (!sel) return;
-  const data = await api('/api/explorer/chains');
+  const data = await api('/api/explorer/chains', {
+    masters: explorerMasters(),
+  });
   if (!data || data.ok === false) return;
   applyExplorerChains(data.chains || [], data.element || null);
 }
@@ -4171,7 +4173,9 @@ async function explorerSearch() {
   box.innerHTML = '';
   const chainSel = document.getElementById('ex-chain');
   const element = (chainSel && chainSel.value) ? chainSel.value : null;
-  const data = await api('/api/explorer/search', { query: q, element });
+  const data = await api('/api/explorer/search', {
+    query: q, element, masters: explorerMasters(),
+  });
   if (status) status.textContent = '';
   if (!data || data.ok === false) {
     const map = {

@@ -227,12 +227,16 @@ function main() {
         check('the panel exposes /api/explorer/chains',
             reqSrc.includes("'/api/explorer/chains'"));
         check('the explorer has a chain selector like the wallet',
-            html.includes("api('/api/explorer/chains')")
-            && html.includes('id="ex-chain"'));
+            /api\('\/api\/explorer\/chains', \{[\s\S]{0,120}masters: explorerMasters\(\)/
+                .test(html) && html.includes('id="ex-chain"'));
         check('explorer recent and search send the selected chain',
-            html.includes("{ query: q, element }")
+            /api\('\/api\/explorer\/search', \{[\s\S]{0,160}query: q, element, masters: explorerMasters\(\)/
+                .test(html)
             && /api\('\/api\/explorer\/recent', \{[\s\S]{0,120}element,/
                 .test(html));
+        check('the panel passes explorer masters to every explorer route',
+            reqSrc.includes('function explorerMasterList')
+            && reqSrc.includes("app.post('/api/explorer/chains'"));
         check('the panel forces a GitHub update check on page load',
             /checkUpdate\(true\)\;/.test(html)
             && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));

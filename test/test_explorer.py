@@ -6,9 +6,12 @@ builds its index and answers queries. Run: python3 test/test_explorer.py
 """
 
 import os
+import re
 import shutil
 import sys
 import tempfile
+
+import requests
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
@@ -218,6 +221,99 @@ def main():
               and any(c.get("name") == "Cu" and c.get("height") == 5
                       for c in parsed.get("chains") or []),
               (rc, buf.getvalue()[:120]))
+
+        print("--- explorer refreshes its view from masters on its own")
+        remote = os.path.join(tmp, "remote_Cu")
+        shutil.copytree(view, remote)
+        v301.append_block(remote, worker=worker, assembler=assembler,
+                          n=3, nonce=15)
+        v301.append_block(remote, worker=worker, assembler=assembler,
+                          n=3, nonce=16)
+        remote_paths = {int(b["seq"]): b["path"]
+                        for b in chain.list_blocks(remote)}
+        remote_fork = chain.forkid(remote)
+        master = "http://master:8000"
+
+        class _Resp:
+            def __init__(self, code, body=b"", payload=None):
+                self.status_code = code
+                self.content = body
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        def fake_get(url, timeout=None):
+            u = str(url)
+            if u.endswith("/chain/height"):
+                return _Resp(200, payload={
+                    "element": "Cu", "height": 7, "forkid": remote_fork})
+            m = re.search(r"/chain/header/(\d+)$", u)
+            if m:
+                seq = int(m.group(1))
+                path = remote_paths.get(seq)
+                if path and os.path.exists(path):
+                    header, _d, _t, _n = chain.read_block(path)
+                    return _Resp(200, payload={
+                        "header": header,
+                        "block_id": str(header.get("block_id") or "")})
+                return _Resp(404)
+            m = re.search(r"/chain/block/(\d+)$", u)
+            if m:
+                path = remote_paths.get(int(m.group(1)))
+                if path and os.path.exists(path):
+                    with open(path, "rb") as f:
+                        return _Resp(200, body=f.read())
+                return _Resp(404)
+            return _Resp(404)
+
+        def drop_view_tail():
+            for seq in (6, 7):
+                for name in os.listdir(os.path.join(view, "blocks")):
+                    if name.startswith(f"{seq:06d}_"):
+                        os.remove(os.path.join(view, "blocks", name))
+
+        saved_get = requests.get
+        requests.get = fake_get
+        try:
+            ch2 = explorer.chains(results, masters=[master])
+            h2 = {c["name"]: c["height"]
+                  for c in ch2.get("chains") or []}
+            check("chains refreshes the wallet view from the masters",
+                  h2.get("Cu") == 7, (h2, ch2))
+            check("the refreshed view contains the fetched blocks",
+                  len(os.listdir(os.path.join(view, "blocks"))) == 7)
+            drop_view_tail()
+            found7 = explorer.search(results, "7", system="Cu",
+                                     masters=[master])
+            check("search refreshes the view from masters too",
+                  found7.get("ok") is True
+                  and found7.get("block", {}).get("seq") == 7,
+                  (found7, len(os.listdir(os.path.join(view, "blocks")))))
+            drop_view_tail()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = explorer.main(["chains", "--results-root", results,
+                                    "--master", master])
+            parsed = json.loads(buf.getvalue())
+            check("the CLI chains --master refreshes and reports height 7",
+                  rc == 0 and any(c.get("name") == "Cu"
+                                  and c.get("height") == 7
+                                  for c in parsed.get("chains") or []),
+                  (rc, buf.getvalue()[:160]))
+            drop_view_tail()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = explorer.main(["sync", "--results-root", results,
+                                    "--master", master])
+            parsed = json.loads(buf.getvalue())
+            check("the CLI sync --master refreshes the view before indexing",
+                  rc == 0 and parsed.get("ok") is True
+                  and len(os.listdir(os.path.join(view, "blocks"))) == 7,
+                  (rc, buf.getvalue()[:160],
+                   len(os.listdir(os.path.join(view, "blocks")))))
+        finally:
+            requests.get = saved_get
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")
