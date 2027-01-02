@@ -48,6 +48,27 @@ from dftnet.worker.template_http import (  # noqa: E402
 from dftnet.worker.template_runner import TemplateRunner  # noqa: E402
 
 
+def _is_private_worker_refusal(exc: Exception) -> bool:
+    """Did the master refuse THIS worker by policy (HTTP 403)?
+
+    A private master accepts only its own workers and answers
+    `{"detail": "Private worker policy"}`. That is not a network
+    failure (do not advance the no-response ladder) and not a broken
+    registration: put it on a long cooldown instead of logging the
+    same warning every registration cycle.
+    """
+    resp = getattr(exc, "response", None)
+    if resp is None or int(getattr(resp, "status_code", 0) or 0) != 403:
+        return False
+    try:
+        body = resp.json() or {}
+    except Exception:  # noqa: BLE001 - fall back to the text body
+        body = {}
+    detail = (body.get("detail") if isinstance(body, dict) else body) \
+        or getattr(resp, "text", "") or ""
+    return "private worker policy" in str(detail).lower()
+
+
 def _safe_name(name: str) -> str:
     """A file-name-safe worker label (the outbox is per worker)."""
     cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", str(name or ""))[:40]
@@ -193,6 +214,11 @@ def main() -> int:
                                            public_key, wallet=wallet)
             except Exception as exc:  # noqa: BLE001 - one dead master
                 text = str(exc)
+                if _is_private_worker_refusal(exc):
+                    worker_masters.note_policy_refusal(
+                        master, logger,
+                        reason="HTTP 403: Private worker policy")
+                    continue
                 if quarantine.is_no_response(text):
                     res = worker_masters.note_failure(
                         master, logger, reason=quarantine.short_reason(text))

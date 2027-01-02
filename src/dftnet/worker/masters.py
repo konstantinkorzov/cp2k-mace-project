@@ -72,6 +72,11 @@ MASTER_ALIVE_SEC = int(os.environ.get("WORKER_MASTER_ALIVE_SEC") or 180)
 MASTER_QUARANTINE_FAILS = int(
     os.environ.get("WORKER_MASTER_QUARANTINE_FAILS") or 3)
 MASTER_QUARANTINE_SCHEDULE = quarantine.NO_RESPONSE_BACKOFF
+# A master that answers and refuses THIS worker by policy (HTTP 403
+# "Private worker policy") is not dead and is not a signature bug:
+# wait this long before trying again, log once per transition.
+POLICY_REFUSAL_SEC = max(60, int(
+    os.environ.get("WORKER_POLICY_REFUSAL_SEC") or 3600))
 # Kept for callers/tests that only need the first delay.
 MASTER_QUARANTINE_SEC = MASTER_QUARANTINE_SCHEDULE[0]
 GOSSIP_PER_MASTER = 8    # how many addresses to ask one master for
@@ -176,6 +181,32 @@ def note_failure(url: str, logger=None, reason: str = "",
             f"{st['fails']} failed attempt(s){why} "
             f"(level {level}/{len(MASTER_QUARANTINE_SCHEDULE)})")
     return out
+
+
+def note_policy_refusal(url: str, logger=None,
+                        reason: str = "worker policy refused",
+                        now: float | None = None) -> dict:
+    """The master answered but refuses this worker by policy (HTTP 403).
+
+    Not a dead address: back off for POLICY_REFUSAL_SEC (1 h) and log
+    once per transition. Unlike the no-response ladder this does not
+    remove the address: the operator may open the policy, and a later
+    registration success clears the cooldown.
+    """
+    now = time.time() if now is None else now
+    st = _state(url)
+    was = float(st.get("down_until") or 0.0) > now
+    st["fails"] = int(st.get("fails") or 0) + 1
+    st["level"] = max(1, int(st.get("level") or 0))
+    st["down_until"] = now + POLICY_REFUSAL_SEC
+    changed = not was
+    if changed and logger is not None:
+        logger.warning(
+            f"Master {url}: {reason} - registration skipped for "
+            f"{POLICY_REFUSAL_SEC} s")
+    return {"fails": st["fails"], "level": st["level"],
+            "wait": POLICY_REFUSAL_SEC, "quarantined": True,
+            "removed": False, "changed": changed}
 
 
 def _master_is_alive(url: str, now: float | None = None) -> bool:

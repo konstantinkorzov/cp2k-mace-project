@@ -711,6 +711,32 @@ def quarantine_tests():
         hello_urls = [u for u, _t in http.calls if u.endswith("/secure/hello")]
         check("a quarantined master is not probed with /secure/hello",
               not any("213.189" in u for u in hello_urls), hello_urls)
+        pol = "http://private:8000"
+        log.warnings.clear()
+        pres = wm.note_policy_refusal(
+            pol, log, reason="HTTP 403: Private worker policy")
+        check("a private-worker 403 backs off for an hour and logs once",
+              pres.get("quarantined") is True
+              and pres.get("wait") == wm.POLICY_REFUSAL_SEC
+              and wm.is_quarantined(pol)
+              and wm.usable_masters(["http://good:8000", pol])
+              == ["http://good:8000"]
+              and sum("Private worker policy" in w
+                      for w in log.warnings) == 1,
+              (pres, log.warnings[-2:]))
+        pres2 = wm.note_policy_refusal(
+            pol, log, reason="HTTP 403: Private worker policy")
+        check("a repeated policy refusal does not spam the log",
+              pres2.get("changed") is False
+              and sum("Private worker policy" in w
+                      for w in log.warnings) == 1,
+              log.warnings)
+        wm.note_success(pol, log)
+        check("a success clears a policy refusal cooldown",
+              not wm.is_quarantined(pol)
+              and wm.usable_masters([pol]) == [pol],
+              wm._MASTER_STATE.get(pol))
+
         check("a registration success clears the quarantine",
               wm.note_success(reg[0], log)
               and not wm.is_quarantined(reg[0])
