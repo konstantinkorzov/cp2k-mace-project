@@ -100,6 +100,15 @@
   table.tbl td.num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
   table.tbl tr.ex-row { cursor: pointer; }
   table.tbl tr.ex-row:hover td { background: #f7fafc; }
+  .ex-progress-head { display: flex; justify-content: space-between; gap: 10px;
+    font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .ex-progress-head b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .ex-progress-bar { height: 10px; background: #e2e8f0; border-radius: 999px;
+    overflow: hidden; }
+  .ex-progress-bar i { display: block; height: 100%; width: 0%;
+    background: var(--accent); border-radius: inherit;
+    transition: width .2s ease; }
+  #ex-progress.err .ex-progress-head span { color: var(--red); }
   .proc { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
   .proc .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
   .proc .head b { font-size: 13px; }
@@ -585,6 +594,13 @@
       </div>
     </div>
     <div class="muted" id="ex-status" style="margin-top:6px"></div>
+    <div id="ex-progress" hidden style="margin-top:8px">
+      <div class="ex-progress-head">
+        <span id="ex-progress-text"></span>
+        <b id="ex-progress-pct" class="mono"></b>
+      </div>
+      <div class="ex-progress-bar"><i id="ex-progress-fill"></i></div>
+    </div>
   </div>
   <div class="card">
     <h2 style="font-size:15px"><%= T("Recent blocks") %></h2>
@@ -874,7 +890,7 @@ $$('nav.tabs button').forEach((btn) => {
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); syncWorkerFilterFromRunning(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') { refreshMaceReport(); refreshMaceFinal(); }
-    if (activeTab === 'explorer') { refreshExplorerChains(); explorerRecent(); }
+    if (activeTab === 'explorer') { explorerRefreshAll(); }
   });
 });
 
@@ -4108,14 +4124,11 @@ function applyExplorerChains(chains, current) {
 }
 
 async function refreshExplorerChains() {
+  // Cached heights only (view/local): fast, so the last snapshot is shown
+  // at once. The network refresh runs in the background with progress.
   const sel = document.getElementById('ex-chain');
   if (!sel) return;
-  if (!network.length) {
-    try { await refreshNetwork(); } catch (e) { /* best effort */ }
-  }
-  const data = await api('/api/explorer/chains', {
-    masters: explorerMasters(),
-  });
+  const data = await api('/api/explorer/chains');
   if (!data || data.ok === false) return;
   applyExplorerChains(data.chains || [], data.element || null);
 }
@@ -4143,26 +4156,136 @@ function exRecentTable(blocks) {
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+function explorerChainElement() {
+  const sel = document.getElementById('ex-chain');
+  return (sel && sel.value) ? sel.value : null;
+}
+
+function exSetProgress(data) {
+  const box = document.getElementById('ex-progress');
+  if (!box) return;
+  if (!data) { box.hidden = true; return; }
+  box.hidden = false;
+  const text = document.getElementById('ex-progress-text');
+  const pct = document.getElementById('ex-progress-pct');
+  const fill = document.getElementById('ex-progress-fill');
+  const phase = String(data.phase || '');
+  let percent = Number(data.percent);
+  if (!Number.isFinite(percent)) percent = 0;
+  percent = Math.max(0, Math.min(100, Math.round(percent)));
+  let label = '';
+  if (phase === 'connecting') {
+    label = t('Checking the network height...');
+  } else if (phase === 'height') {
+    label = t('Current network height: {n}', {
+      n: data.target == null ? '?' : numText(data.target),
+    });
+  } else if (phase === 'download') {
+    label = t('Downloading blocks {done} / {total} (height {n})', {
+      done: numText(data.done == null ? 0 : data.done),
+      total: numText(data.total == null ? 0 : data.total),
+      n: data.target == null ? '?' : numText(data.target),
+    });
+  } else if (phase === 'index') {
+    label = t('Indexing new blocks...');
+    percent = 100;
+  } else if (phase === 'done') {
+    label = t('Done');
+    percent = 100;
+  } else if (phase === 'error') {
+    label = data.error
+      ? t('Explorer refresh failed: {err}', { err: data.error })
+      : t('Explorer refresh failed');
+    percent = 0;
+  } else {
+    label = t('Checking the network height...');
+  }
+  if (text) text.textContent = label;
+  if (pct) pct.textContent = percent + '%';
+  if (fill) fill.style.width = percent + '%';
+  box.classList.toggle('err', phase === 'error');
+}
+
+let explorerSyncToken = 0;
+let explorerSyncTimer = null;
+
+function stopExplorerRefresh() {
+  explorerSyncToken += 1;
+  if (explorerSyncTimer) {
+    clearTimeout(explorerSyncTimer);
+    explorerSyncTimer = null;
+  }
+}
+
 async function explorerRecent() {
+  // The cached snapshot: the view/explorer.db as they are right now.
   const box = document.getElementById('ex-recent');
   if (!box) return;
-  if (!network.length) {
-    try { await refreshNetwork(); } catch (e) { /* best effort */ }
-  }
   const sel = document.getElementById('ex-chain');
   const element = (sel && sel.value) ? sel.value : null;
-  const data = await api('/api/explorer/recent', {
-    element,
-    masters: explorerMasters(),
-  });
+  const data = await api('/api/explorer/recent', { element });
   if (!data || data.ok === false) {
     const msg = (data && data.error) || t('Search failed');
     box.innerHTML = `<span class="muted">${esc(msg)}</span>`;
     return;
   }
   box.innerHTML = exRecentTable(data.blocks || []);
-  // The chain view may have grown while syncing: refresh the chain heights.
+}
+
+async function explorerRefreshAll() {
+  const element = explorerChainElement();
+  if (!element) return;
+  stopExplorerRefresh();
+  const token = explorerSyncToken;
+  if (!network.length) {
+    try { await refreshNetwork(); } catch (e) { /* best effort */ }
+  }
+  // 1. Show the last local snapshot at once.
   refreshExplorerChains();
+  await explorerRecent();
+  if (token !== explorerSyncToken) return;
+  // 2. Ask masters for the current height and refresh the view in the
+  //    background while showing the download progress.
+  const masters = explorerMasters();
+  if (!masters.length) {
+    exSetProgress({ phase: 'error', percent: 0,
+      error: t('no masters found - start one on the Master tab') });
+    return;
+  }
+  exSetProgress({ phase: 'connecting', percent: 0 });
+  const started = await api('/api/explorer/refresh', { element, masters });
+  if (token !== explorerSyncToken) return;
+  if (!started || started.ok === false) {
+    exSetProgress({ phase: 'error', percent: 0,
+      error: (started && started.error) || t('Search failed') });
+    return;
+  }
+  const poll = async () => {
+    if (token !== explorerSyncToken) return;
+    const st = await api('/api/explorer/refresh?element='
+      + encodeURIComponent(element));
+    if (token !== explorerSyncToken) return;
+    if (!st || st.ok === false) {
+      exSetProgress({ phase: 'error', percent: 0,
+        error: (st && st.error) || t('Search failed') });
+      return;
+    }
+    exSetProgress(st);
+    if (st.phase === 'done') {
+      // 3. At 100% the fresh view is indexed: show the new blocks.
+      await refreshExplorerChains();
+      await explorerRecent();
+      if (token === explorerSyncToken) {
+        explorerSyncTimer = setTimeout(() => {
+          if (token === explorerSyncToken) exSetProgress(null);
+        }, 1500);
+      }
+      return;
+    }
+    if (st.phase === 'error') return;
+    explorerSyncTimer = setTimeout(poll, 350);
+  };
+  explorerSyncTimer = setTimeout(poll, 200);
 }
 
 async function explorerSearch() {
@@ -4177,14 +4300,9 @@ async function explorerSearch() {
   }
   if (status) status.textContent = t('Searching the chain...');
   box.innerHTML = '';
-  if (!network.length) {
-    try { await refreshNetwork(); } catch (e) { /* best effort */ }
-  }
   const chainSel = document.getElementById('ex-chain');
   const element = (chainSel && chainSel.value) ? chainSel.value : null;
-  const data = await api('/api/explorer/search', {
-    query: q, element, masters: explorerMasters(),
-  });
+  const data = await api('/api/explorer/search', { query: q, element });
   if (status) status.textContent = '';
   if (!data || data.ok === false) {
     const map = {
@@ -4219,9 +4337,12 @@ function wireExplorer() {
     if (box) box.innerHTML = '';
     const status = document.getElementById('ex-status');
     if (status) status.textContent = '';
-    explorerRecent();
+    stopExplorerRefresh();
+    exSetProgress(null);
+    explorerRefreshAll();
   });
-  refreshExplorerChains().then(() => explorerRecent());
+  if (activeTab === 'explorer') explorerRefreshAll();
+  else refreshExplorerChains();
 }
 
 document.addEventListener('click', (ev) => {
@@ -4370,7 +4491,7 @@ setInterval(() => {
 // open it refreshes its chain view from masters and re-indexes the tail,
 // so a page left open does not freeze at the height fetched on opening.
 setInterval(() => {
-  if (activeTab === 'explorer') explorerRecent();
+  if (activeTab === 'explorer') explorerRefreshAll();
 }, 20000);
 </script>
 </body>

@@ -202,8 +202,14 @@ def _local_prefix(local_by_seq: dict, source: str,
 
 def ensure_view(root: str, system: str, masters, *,
                 local_dir: str | None = None,
-                max_new: int = MAX_NEW_BLOCKS) -> dict:
+                max_new: int = MAX_NEW_BLOCKS,
+                progress=None) -> dict:
     """Bring the wallet's chain view up to the best reachable master.
+
+    `progress` (optional callable) receives phase events while working:
+    {"phase":"height","target":N} after the best master is known and
+    {"phase":"download","target":N,"have":H,"done":D,"total":T,
+     "percent":P} before and after every fetched block.
 
     Returns {"ok", "dir", "height", "forkid", "fetched", "linked", "source",
     "reason"}. ok=False means "use the local chain as before": no master
@@ -239,6 +245,9 @@ def ensure_view(root: str, system: str, masters, *,
 
     targets.sort(key=lambda t: t[0], reverse=True)
     target_height, target_fork, source = targets[0]
+    if progress is not None:
+        progress({"phase": "height", "target": int(target_height),
+                  "source": source})
 
     # Another genesis in the view: the wallet follows the master's chain.
     view_blocks = _blocks_in(where)
@@ -279,6 +288,10 @@ def ensure_view(root: str, system: str, masters, *,
                          system=system, seq=min(stale_height or 1,
                                                 target_height))
     if view_ok and view_height > target_height:
+        if progress is not None:
+            progress({"phase": "download", "target": int(view_height),
+                      "have": int(view_height), "done": 0, "total": 0,
+                      "percent": 100})
         return {"ok": True, "dir": where, "height": view_height,
                 "forkid": _forkid_of(where) or target_fork, "fetched": 0,
                 "linked": 0, "source": source, "reason": ""}
@@ -302,6 +315,12 @@ def ensure_view(root: str, system: str, masters, *,
     fetched = 0
     rebuilt = False
     budget = max(1, int(max_new))
+    total_missing = max(0, int(height) - int(head_seq))
+    if progress is not None:
+        progress({"phase": "download", "target": int(height),
+                  "have": int(head_seq), "done": 0,
+                  "total": int(total_missing),
+                  "percent": 100 if total_missing == 0 else 0})
     seq = head_seq + 1
     while seq <= height and fetched < budget:
         # Fetch the missing tail in parallel: the HTTP round trip of one block
@@ -351,6 +370,7 @@ def ensure_view(root: str, system: str, masters, *,
                              event="wallet.sync_rebuild", level="warn",
                              system=system, seq=n)
                 head_seq, prev_id, fetched, seq = 0, chain_mod.ZERO_HASH, 0, 1
+                total_missing = int(height)
                 restart = True
                 break
             name = (f"{n:06d}_{str(header.get('system') or system)}_"
@@ -363,6 +383,14 @@ def ensure_view(root: str, system: str, masters, *,
             head_seq = n
             fetched += 1
             seq = n + 1
+            if progress is not None:
+                progress({
+                    "phase": "download", "target": int(height),
+                    "have": int(head_seq), "done": int(fetched),
+                    "total": int(total_missing),
+                    "percent": (min(100, int(100 * fetched / total_missing))
+                                if total_missing else 100),
+                })
         if restart:
             continue
 

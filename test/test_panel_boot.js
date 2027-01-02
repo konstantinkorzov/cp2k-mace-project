@@ -227,21 +227,32 @@ function main() {
         check('the panel exposes /api/explorer/chains',
             reqSrc.includes("'/api/explorer/chains'"));
         check('the explorer has a chain selector like the wallet',
-            /api\('\/api\/explorer\/chains', \{[\s\S]{0,120}masters: explorerMasters\(\)/
-                .test(html) && html.includes('id="ex-chain"'));
+            html.includes("api('/api/explorer/chains')")
+            && html.includes('id="ex-chain"'));
         check('explorer recent and search send the selected chain',
-            /api\('\/api\/explorer\/search', \{[\s\S]{0,160}query: q, element, masters: explorerMasters\(\)/
-                .test(html)
-            && /api\('\/api\/explorer\/recent', \{[\s\S]{0,120}element,/
+            html.includes("{ query: q, element }")
+            && /api\('\/api\/explorer\/recent', \{[\s\S]{0,120}element/
                 .test(html));
-        check('the panel passes explorer masters to every explorer route',
+        check('the panel passes explorer masters to the refresh route',
             reqSrc.includes('function explorerMasterList')
-            && reqSrc.includes("app.post('/api/explorer/chains'"));
+            && reqSrc.includes("app.post('/api/explorer/chains'")
+            && reqSrc.includes("'/api/explorer/refresh'"));
         check('the explorer waits for network masters and polls while open',
             /if \(!network\.length\)[\s\S]{0,160}refreshNetwork\(\)/
                 .test(html)
-            && /activeTab === 'explorer'\) explorerRecent\(\);/
+            && /activeTab === 'explorer'\) explorerRefreshAll\(\);/
                 .test(html));
+        check('the explorer shows a staged progress bar with percent',
+            html.includes('id="ex-progress"')
+            && html.includes('id="ex-progress-fill"')
+            && html.includes('id="ex-progress-pct"')
+            && html.includes('ex-progress-bar')
+            && html.includes('function explorerRefreshAll'));
+        check('the panel exposes the background refresh with spawn',
+            reqSrc.includes("app.post('/api/explorer/refresh'")
+            && reqSrc.includes("app.get('/api/explorer/refresh'")
+            && reqSrc.includes('onExplorerRefreshStatus')
+            && reqSrc.includes('spawn('));
         check('the panel forces a GitHub update check on page load',
             /checkUpdate\(true\)\;/.test(html)
             && html.includes("?force=1&t=") && !/setTimeout\(checkUpdate/.test(html));

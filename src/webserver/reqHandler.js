@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const presets = require('./presets');
 const Money = require('./static_pages/money.js');
@@ -164,6 +164,8 @@ exports.handle = function (app) {
     app.post('/api/explorer/recent', onExplorerRecent);
     app.get('/api/explorer/search', onExplorerSearch);
     app.post('/api/explorer/search', onExplorerSearch);
+    app.post('/api/explorer/refresh', onExplorerRefreshStart);
+    app.get('/api/explorer/refresh', onExplorerRefreshStatus);
 
     // MACE
     app.get('/api/mace/plan', onMacePlan);
@@ -1238,6 +1240,110 @@ async function onWalletTx(req, res) {
 }
 
 // ---------- Block explorer ----------
+
+const explorerJobs = new Map();
+
+function explorerSafeName(element) {
+    return String(element || 'all').replace(/[^A-Za-z0-9_.+-]/g, '_')
+        .slice(0, 64) || 'all';
+}
+
+function explorerProgressPath(element) {
+    return path.join(os.tmpdir(),
+        `cp2k-explorer-${explorerSafeName(element)}.json`);
+}
+
+function explorerWriteProgress(file, data) {
+    try {
+        fs.writeFileSync(file, JSON.stringify(data));
+    } catch (e) { /* best effort progress */ }
+}
+
+// Start a background refresh of the explorer's independent chain view.
+// The Python process writes its phase/progress to a JSON file; the UI
+// polls /api/explorer/refresh while showing the last snapshot.
+async function onExplorerRefreshStart(req, res) {
+    try {
+        const body = req.body || {};
+        const query = req.query || {};
+        const element = String(body.element || query.element || '').trim();
+        if (!element) return bad(res, 400, 'element required');
+        const masters = explorerMasterList(req);
+        if (!masters.length) {
+            return res.json({ ok: false, code: 'no_masters',
+                error: 'no masters known' });
+        }
+        const existing = explorerJobs.get(element);
+        if (existing && existing.child && existing.child.exitCode === null) {
+            return res.json({ ok: true, element, started: true,
+                already: true });
+        }
+        const progressPath = explorerProgressPath(element);
+        explorerWriteProgress(progressPath, {
+            phase: 'connecting', element, target: null, have: null,
+            done: 0, total: 0, percent: 0, ts: Date.now() / 1000,
+        });
+        const args = ['src/explorer/explorer.py', 'refresh',
+            '--results-root', global.paths.RESULTS_DIR,
+            '--element', element, '--progress', progressPath];
+        for (const url of masters) args.push('--master', url);
+        const child = spawn('python3', args, {
+            cwd: procs.ROOT,
+            env: Object.assign({}, process.env),
+            stdio: 'ignore',
+        });
+        const rec = { child, progressPath, startedAt: Date.now() };
+        explorerJobs.set(element, rec);
+        child.on('error', (err) => {
+            if (explorerJobs.get(element) === rec) explorerJobs.delete(element);
+            explorerWriteProgress(progressPath, {
+                phase: 'error', element, percent: 0,
+                error: String((err && err.message) || err),
+                ts: Date.now() / 1000,
+            });
+        });
+        child.on('exit', (code) => {
+            if (explorerJobs.get(element) === rec) explorerJobs.delete(element);
+            if (code === 0) return;
+            let last = null;
+            try {
+                last = JSON.parse(fs.readFileSync(progressPath, 'utf8'));
+            } catch (e) { last = null; }
+            if (!last || (last.phase !== 'done' && last.phase !== 'error')) {
+                explorerWriteProgress(progressPath, {
+                    phase: 'error', element, percent: 0,
+                    error: `refresh failed (exit code ${code})`,
+                    ts: Date.now() / 1000,
+                });
+            }
+        });
+        res.json({ ok: true, element, started: true });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onExplorerRefreshStatus(req, res) {
+    try {
+        const body = req.body || {};
+        const query = req.query || {};
+        const element = String(body.element || query.element || '').trim();
+        if (!element) return bad(res, 400, 'element required');
+        const progressPath = explorerProgressPath(element);
+        let data = null;
+        try {
+            data = JSON.parse(fs.readFileSync(progressPath, 'utf8'));
+        } catch (e) { data = null; }
+        if (!data || typeof data !== 'object') {
+            data = { phase: 'idle', element, target: null, percent: 0 };
+        }
+        const rec = explorerJobs.get(element);
+        const active = Boolean(rec && rec.child && rec.child.exitCode === null);
+        res.json(Object.assign({ ok: true, active }, data, { element }));
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
 
 // Master URLs the explorer may use for its own chain view (same list as
 // the Wallet tab). They arrive in the POST body or the query string.

@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 
 from . import chain
 from .core import log
@@ -883,12 +884,117 @@ def recent(results_root: str, limit: int = 10, system: str | None = None,
                 "error": f"{type(e).__name__}: {e}"}
 
 
+def refresh(results_root: str, system: str | None,
+            masters: list[str] | None, *, progress=None) -> dict:
+    """Refresh the independent chain view from masters and re-index it.
+
+    `progress` receives the phases the panel shows: height (target height
+    from the best master), download (done/total/percent while fetching),
+    index (re-indexing the new tail), done/error.
+    """
+    try:
+        name = _system_arg(system)
+    except ValueError as e:
+        return {"ok": False, "code": "bad_system", "error": str(e)}
+    if not name:
+        return {"ok": False, "code": "bad_system",
+                "error": "a chain (system) is required"}
+    urls = [str(u).strip().rstrip("/") for u in (masters or [])
+            if str(u).strip()]
+    if not urls:
+        err = "no masters known"
+        if progress is not None:
+            progress({"phase": "error", "element": name, "percent": 0,
+                      "error": err})
+        return {"ok": False, "code": "no_masters", "error": err}
+    root = os.path.abspath(results_root or _default_root())
+    local = os.path.join(root, name)
+    target = [0]
+
+    def on_progress(ev: dict) -> None:
+        if str(ev.get("phase") or "") == "height":
+            try:
+                target[0] = int(ev.get("target") or 0)
+            except (TypeError, ValueError):
+                target[0] = 0
+        if progress is not None:
+            progress(ev)
+
+    if progress is not None:
+        progress({"phase": "connecting", "element": name, "target": None,
+                  "percent": 0})
+    try:
+        from .wallet import sync as wallet_sync
+    except Exception as e:  # noqa: BLE001
+        err = f"wallet sync unavailable: {e}"
+        if progress is not None:
+            progress({"phase": "error", "element": name, "percent": 0,
+                      "error": err})
+        return {"ok": False, "code": "sync_error", "error": err}
+    report: dict = {}
+    for _attempt in range(16):
+        try:
+            report = wallet_sync.ensure_view(
+                root, name, urls, local_dir=local, progress=on_progress)
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+            if progress is not None:
+                progress({"phase": "error", "element": name, "percent": 0,
+                          "error": err})
+            return {"ok": False, "code": "sync_error", "error": err}
+        if not report.get("ok"):
+            break
+        height_now = int(report.get("height") or 0)
+        if (not target[0] or height_now >= target[0]
+                or int(report.get("fetched") or 0) <= 0):
+            break
+    if not report.get("ok"):
+        err = str(report.get("reason") or "sync failed")
+        if progress is not None:
+            progress({"phase": "error", "element": name, "percent": 0,
+                      "error": err})
+        return {"ok": False, "code": "sync_error", "error": err}
+    where = str(report.get("dir") or "")
+    height = int(report.get("height") or 0)
+    if progress is not None:
+        progress({"phase": "index", "element": name,
+                  "target": int(target[0] or height), "have": height,
+                  "percent": 100})
+    db_path = os.path.join(root, "explorer.db")
+    try:
+        with _FileLock(db_path + ".lock"):
+            con = open_index(db_path)
+            try:
+                sync_index(con, root, {name: where})
+            finally:
+                con.close()
+    except Exception as e:  # noqa: BLE001
+        err = f"{type(e).__name__}: {e}"
+        if progress is not None:
+            progress({"phase": "error", "element": name, "percent": 0,
+                      "error": err})
+        return {"ok": False, "code": "index_error", "error": err}
+    out = {"ok": True, "kind": "refresh", "element": name,
+           "target": int(target[0] or height), "height": height,
+           "fetched": int(report.get("fetched") or 0),
+           "source": report.get("source"),
+           "reason": report.get("reason") or ""}
+    if progress is not None:
+        progress({"phase": "done", "element": name,
+                  "target": out["target"], "have": height,
+                  "done": out["fetched"], "total": out["fetched"],
+                  "percent": 100, "reason": out["reason"]})
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Local chain explorer (JSON)")
     ap.add_argument("action", nargs="?", default="search",
-                    choices=["search", "sync", "recent", "chains"],
+                    choices=["search", "sync", "recent", "chains",
+                             "refresh"],
                     help="search (default): answer one query; sync: update "
-                         "index; recent: newest blocks; chains: list chains")
+                         "index; recent: newest blocks; chains: list chains; "
+                         "refresh: fetch the view from masters with progress")
     ap.add_argument("--results-root", default=None,
                     help="results directory (default: <repo>/results)")
     ap.add_argument("--query", default=None,
@@ -899,6 +1005,8 @@ def main(argv=None) -> int:
                     help="chain (system) to read; default: all chains")
     ap.add_argument("--master", action="append", default=None,
                     help="master URL that may feed the wallet chain view")
+    ap.add_argument("--progress", default=None,
+                    help="refresh: write JSON progress events to this file")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.results_root or _default_root())
     if args.action == "chains":
@@ -908,6 +1016,33 @@ def main(argv=None) -> int:
     if args.action == "recent":
         out = recent(root, args.limit, system=args.element,
                      masters=args.master)
+        _emit(out)
+        return 0 if out.get("ok") else 1
+    if args.action == "refresh":
+        cb = None
+        if args.progress:
+            progress_path = str(args.progress)
+            last = [0.0]
+
+            def cb(ev: dict) -> None:
+                now = time.time()
+                final = str(ev.get("phase") or "") in ("done", "error")
+                if not final and now - last[0] < 0.05:
+                    return
+                last[0] = now
+                try:
+                    os.makedirs(os.path.dirname(progress_path) or ".",
+                                exist_ok=True)
+                    tmp = progress_path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(dict(ev, ts=now), f, ensure_ascii=False)
+                    os.replace(tmp, progress_path)
+                except OSError as e:
+                    log.event(f"explorer: progress file write failed: {e}",
+                              event="explorer.progress_failed",
+                              level="debug")
+        out = refresh(root, args.element or _default_system(),
+                      args.master or [], progress=cb)
         _emit(out)
         return 0 if out.get("ok") else 1
     if args.action == "sync":

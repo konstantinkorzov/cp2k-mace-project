@@ -312,6 +312,48 @@ def main():
                   and len(os.listdir(os.path.join(view, "blocks"))) == 7,
                   (rc, buf.getvalue()[:160],
                    len(os.listdir(os.path.join(view, "blocks")))))
+            # The background refresh reports height, download percent and
+            # leaves the SQLite index at the new height (the UI flow).
+            drop_view_tail()
+            events = []
+            refreshed = explorer.refresh(
+                results, "Cu", [master],
+                progress=lambda ev: events.append(dict(ev)))
+            phases = [e.get("phase") for e in events]
+            downloads = [e for e in events
+                         if e.get("phase") == "download"]
+            check("refresh reports height, download percent and done",
+                  refreshed.get("ok") is True
+                  and refreshed.get("target") == 7
+                  and "height" in phases
+                  and any(e.get("percent") == 50 for e in downloads)
+                  and downloads
+                  and downloads[-1].get("percent") == 100
+                  and "index" in phases and phases[-1] == "done",
+                  (refreshed,
+                   [(e.get("phase"), e.get("percent"))
+                    for e in events]))
+            found_after = explorer.search(results, "7", system="Cu")
+            check("refresh leaves the index at the new height",
+                  found_after.get("ok") is True
+                  and found_after.get("block", {}).get("seq") == 7,
+                  found_after)
+            drop_view_tail()
+            out_path = os.path.join(tmp, "progress.json")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = explorer.main([
+                    "refresh", "--results-root", results,
+                    "--element", "Cu", "--master", master,
+                    "--progress", out_path])
+            parsed = json.loads(buf.getvalue())
+            with open(out_path, encoding="utf-8") as f:
+                final_progress = json.load(f)
+            check("the CLI refresh writes the final 100% progress",
+                  rc == 0 and parsed.get("kind") == "refresh"
+                  and final_progress.get("phase") == "done"
+                  and final_progress.get("percent") == 100,
+                  (rc, parsed, final_progress))
         finally:
             requests.get = saved_get
     finally:
